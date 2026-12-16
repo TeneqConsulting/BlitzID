@@ -504,7 +504,10 @@ class _BrokenStore(MemoryJobStore):
     def submit(
         self, job_id: str, image: bytes, types: list[str], org: str | None = None
     ) -> None:
-        raise redis.ConnectionError("Redis is down")
+        raise redis.ConnectionError("redis://internal-host:6379 secret detail")
+
+    def get(self, job_id: str, org: str | None = None) -> tuple[str, Any]:
+        raise redis.ConnectionError("redis://internal-host:6379 secret detail")
 
 
 def _image_bytes(img: np.ndarray, ext: str = ".png") -> bytes:
@@ -1052,6 +1055,12 @@ class TestSubmitValidation:
             response = _submit(client)
             assert response.status_code == 503
             assert response.headers["Retry-After"] == "1"
+            assert "internal-host" not in response.json()["detail"]
+            assert "secret" not in response.json()["detail"]
+            poll = client.get(f"{_API}/jobs/{'a' * 32}")
+            assert poll.status_code == 503
+            assert poll.headers["Retry-After"] == "1"
+            assert "internal-host" not in poll.json()["detail"]
 
     def test_engine_unavailable_400(self) -> None:
         engines = Engines(detector=None, ocr_reader=None, mrz_reader=None)

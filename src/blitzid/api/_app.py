@@ -590,8 +590,11 @@ def _submit_safely(
     except QueueFullError as e:
         raise HTTPException(503, str(e), headers={"Retry-After": "1"}) from e
     except redis.RedisError as e:
+        _LOG.warning("job store unavailable: %s", type(e).__name__)
         raise HTTPException(
-            503, f"job store unavailable: {e}", headers={"Retry-After": "1"}
+            503,
+            "job store unavailable; retry shortly",
+            headers={"Retry-After": "1"},
         ) from e
 
 
@@ -714,8 +717,11 @@ def _register_routes(app: FastAPI) -> None:
         try:
             snapshot = request.app.state.store.get(job_id, org)
         except redis.RedisError as e:
+            _LOG.warning("job store unavailable: %s", type(e).__name__)
             raise HTTPException(
-                503, f"job store unavailable: {e}", headers={"Retry-After": "1"}
+                503,
+                "job store unavailable; retry shortly",
+                headers={"Retry-After": "1"},
             ) from e
         return _job_response(snapshot)
 
