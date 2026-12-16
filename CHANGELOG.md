@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Dependency cleanup: core now depends on `pydantic-ai-slim[openai]`
+  instead of the `pydantic-ai` metapackage, dropping unused MCP,
+  Anthropic, Google, evals, CLI, and web packages (including
+  `fastmcp-slim`); `omegaconf` moved from core to the `scripts` extra.
+
 ## [0.5.3] - 2026-12-16
 
 ### Added

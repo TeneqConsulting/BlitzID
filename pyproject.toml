@@ -42,13 +42,13 @@ dependencies = [
     # OCR / MRZ and the LLM-backed structured reader ship in the core
     # install; they are not optional features.
     "rapidocr",
-    "pydantic-ai>=2.71",
+    # Core agent plus OpenAI-compatible provider only; the slim extra
+    # avoids unused MCP/Anthropic/Google/evals/logfire/CLI/web packages.
+    "pydantic-ai-slim[openai]>=2.71",
     "httpx2",
     "langfuse",
     # PDF417 decoding for AAMVA driver's-license payloads.
     "zxing-cpp",
-    # Used by scripts/download_models.py to pre-fetch RapidOCR weights.
-    "omegaconf",
 ]
 
 # ── Optional dependency groups ─────────────────────────────
@@ -76,6 +76,8 @@ scripts = [
     "tqdm",
     # api_smoke.py's in-process job store double (scripts/ diagnostics).
     "fakeredis",
+    # Used by scripts/download_models.py to pre-fetch RapidOCR weights.
+    "omegaconf",
 ]
 dev = [
     "pytest",

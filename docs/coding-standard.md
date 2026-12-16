@@ -58,10 +58,11 @@ Inputs are file paths, NumPy arrays (BGR), or PIL Images. Face outputs are
   src layout, `py.typed`).
 - Core deps: numpy, onnxruntime (CPU), opencv-python-headless>=5,
   pillow (header-only encoded-image size checks before decode),
-  platformdirs, pydantic, rapidocr, pydantic-ai, httpx2, langfuse,
-  zxing-cpp, omegaconf.
-- Extras: `api` (FastAPI service), `scripts` (demo/benchmark tools), `dev`
-  (tests, lint, types, API test deps). See `pyproject.toml` for exact lists.
+  platformdirs, pydantic, rapidocr, pydantic-ai-slim[openai], httpx2,
+  langfuse, zxing-cpp.
+- Extras: `api` (FastAPI service), `scripts` (demo/benchmark tools;
+  includes omegaconf for weight downloads), `dev` (tests, lint, types, API
+  test deps). See `pyproject.toml` for exact lists.
 - Tooling: mypy strict; ruff (line-length 88, target py312; E, W, F, I, UP, B,
   SIM, RUF); pytest; pre-commit.
 - Use uv for all Python development workflows; never pip or system Python for
