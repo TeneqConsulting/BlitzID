@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-16
+
 ### Added
 
 - Hosted API uploads use a bounded in-memory multipart parser that
