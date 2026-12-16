@@ -34,19 +34,19 @@ services:
   migrate:
     # One-shot schema migration; web and api wait for it.
     <<: *web-image
-    command: ["alembic", "upgrade", "head"]
+    command: ["sh", "-c", "alembic upgrade head >> /var/log/blitzid/migrate.log 2>&1"]
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in Coolify Environment}@postgres:5432/${POSTGRES_DB:-blitzid}
     depends_on:
       postgres:
         condition: service_healthy
+    volumes:
+      - blitzid_logs:/var/log/blitzid
     restart: "no"
     healthcheck:
       disable: true
     logging:
-      options:
-        max-size: "10m"
-        max-file: "3"
+      driver: none
 
   models:
     # One-shot weight downloader. The API image carries no model weights;
@@ -55,18 +55,17 @@ services:
     # mounts the same volume read-write so request-time crop downloads
     # can write into it when enabled.
     image: ghcr.io/malvavisc0/blitzid:${BLITZID_IMAGE_TAG:-latest}
-    command: ["python", "scripts/download_models.py", "--models-dir", "/models"]
+    command: ["sh", "-c", "python scripts/download_models.py --models-dir /models >> /var/log/blitzid/models.log 2>&1"]
     environment:
       BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
     volumes:
       - blitzid_models:/models
+      - blitzid_logs:/var/log/blitzid
     restart: "no"
     healthcheck:
       disable: true
     logging:
-      options:
-        max-size: "10m"
-        max-file: "3"
+      driver: none
 
   web:
     <<: *web-image
@@ -90,6 +89,8 @@ services:
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       STRIPE_PRICE_STARTER_MONTHLY: ${STRIPE_PRICE_STARTER_MONTHLY:-}
       STRIPE_PRICE_PRO_MONTHLY: ${STRIPE_PRICE_PRO_MONTHLY:-}
+    volumes:
+      - blitzid_logs:/var/log/blitzid
     depends_on:
       postgres:
         condition: service_healthy
@@ -107,9 +108,7 @@ services:
       caddy_0.reverse_proxy: "{{upstreams 8080}}"
     mem_limit: 768m
     logging:
-      options:
-        max-size: "10m"
-        max-file: "3"
+      driver: none
     restart: unless-stopped
     healthcheck:
       test:
@@ -163,14 +162,13 @@ services:
       BLITZID_API_AUTH_REQUIRED: ${BLITZID_API_AUTH_REQUIRED:-1}
     mem_limit: 8g
     logging:
-      options:
-        max-size: "10m"
-        max-file: "3"
+      driver: none
     restart: unless-stopped
     volumes:
       # Read-write: the models service populates weights, and
       # BLITZID_API_CROP_ALLOW_DOWNLOADS=1 can fetch missing crop weights.
       - blitzid_models:/models
+      - blitzid_logs:/var/log/blitzid
     depends_on:
       redis:
         condition: service_healthy
@@ -199,6 +197,26 @@ services:
       start_period: 30s
       retries: 3
 
+  logs:
+    # Rotating API/web/migration log files are deleted by age after 14 days
+    # (Privacy Notice section 4.7); container stdout is disabled for the
+    # other services so no unrotated runtime copy is retained.
+    image: alpine:3.20
+    command:
+      [
+        "sh",
+        "-c",
+        "while true; do find /var/log/blitzid -type f -mmin +19800 -delete; sleep 3600; done",
+      ]
+    volumes:
+      - blitzid_logs:/var/log/blitzid
+    mem_limit: 32m
+    logging:
+      driver: none
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+
   postgres:
     image: postgres:17-alpine
     environment:
@@ -209,9 +227,7 @@ services:
       - blitzid_pgdata:/var/lib/postgresql/data
     mem_limit: 2g
     logging:
-      options:
-        max-size: "10m"
-        max-file: "3"
+      driver: none
     restart: unless-stopped
     healthcheck:
       test:
@@ -239,9 +255,7 @@ services:
       ]
     mem_limit: 2.5g
     logging:
-      options:
-        max-size: "10m"
-        max-file: "3"
+      driver: none
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -257,3 +271,4 @@ networks:
 volumes:
   blitzid_pgdata:
   blitzid_models:
+  blitzid_logs:

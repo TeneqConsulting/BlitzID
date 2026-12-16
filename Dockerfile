@@ -15,6 +15,7 @@ COPY README.md LICENSE THIRD_PARTY_NOTICES.md pyproject.toml uv.lock ./
 COPY LICENSES/ LICENSES/
 COPY src/ src/
 COPY scripts/ scripts/
+COPY deploy/ deploy/
 # Every runtime feature ships in the image: the HTTP API (api), face
 # detection/verification, OCR, MRZ, barcode reading, and LLM-backed
 # structured extraction in the core, plus the bundled scripts (scripts).
@@ -51,10 +52,10 @@ ENV PATH=/app/.venv/bin:$PATH
 # smoke tests run from the repo root.
 WORKDIR /app
 RUN useradd --create-home appuser \
-    && mkdir -p /models \
-    && chown appuser:appuser /models
+    && mkdir -p /models /var/log/blitzid \
+    && chown -R appuser:appuser /models /var/log/blitzid
 USER appuser
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD ["python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/v1/health', timeout=3).status == 200 else 1)"]
-CMD ["uvicorn", "blitzid.api:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "blitzid.api:app", "--host", "0.0.0.0", "--port", "8000", "--log-config", "/app/deploy/logging-api.json"]

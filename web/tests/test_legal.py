@@ -32,13 +32,16 @@ def _assert_published(text: str) -> None:
     assert "(Draft)" not in text
     assert "to be confirmed" not in text.lower()
     assert "publication blocker" not in text.lower()
-    assert "Last updated: 8 December 2026" in text
+    assert "Last updated: 16 December 2026" in text
 
 
 def _assert_privacy_claims(text: str) -> None:
     assert "<title>Privacy Notice | BlitzID</title>" in text
     assert "740 ILCS 14" in text
-    assert "Requesty" in text
+    assert "Requesty" not in text
+    assert "EU-based model providers" in text
+    assert "about 14 days" in text
+    assert "racial" not in text.lower()
     assert "up to 15 minutes" in text
     assert "self-hosted" in text.lower()
     assert "Retention and destruction schedule" in text
@@ -55,6 +58,7 @@ def _assert_terms_claims(text: str) -> None:
     assert "automatically renew each month" in text
     assert "Wyoming" in text
     assert "genuine" in text
+    assert "EU-based model providers" in text
     assert "no service level agreement applies" in text.lower()
 
 

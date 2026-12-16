@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.db import Database
-from app.models import Identity, Membership, Organization, User
+from app.models import Identity, Membership, Organization, User, utcnow
 
 _LOG = logging.getLogger(__name__)
 
@@ -24,6 +24,9 @@ _SESSION_ORG = "org_id"
 _SESSION_CSRF = "csrf_token"
 
 CSRF_ERROR = "Invalid or missing CSRF token."
+
+#: Version recorded on accounts accepting the published Terms of Service.
+TERMS_VERSION = "2026-12-16"
 
 
 class AuthError(RuntimeError):
@@ -248,6 +251,13 @@ def personal_org(db: Session, user: User) -> Organization:
     return org
 
 
+def _record_terms_acceptance(user: User) -> None:
+    """Record acceptance of the current Terms when not already recorded."""
+    if user.terms_accepted_at is None:
+        user.terms_accepted_at = utcnow()
+        user.terms_version = TERMS_VERSION
+
+
 def provision_user(db: Session, profile: OAuthProfile) -> tuple[User, Organization]:
     """Sign in by provider identity, linking only on a verified email."""
     identity = db.scalar(
@@ -259,6 +269,7 @@ def provision_user(db: Session, profile: OAuthProfile) -> tuple[User, Organizati
     if identity is not None:
         user = db.get(User, identity.user_id)
         if user is not None:
+            _record_terms_acceptance(user)
             return user, personal_org(db, user)
         db.delete(identity)
         db.flush()
@@ -278,6 +289,7 @@ def provision_user(db: Session, profile: OAuthProfile) -> tuple[User, Organizati
         db.flush()
     elif not user.name and profile.name:
         user.name = profile.name
+    _record_terms_acceptance(user)
     db.add(
         Identity(
             user_id=user.id,

@@ -27,6 +27,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY web/app ./app
 COPY web/alembic.ini ./
 COPY web/migrations ./migrations
+COPY deploy/ ./deploy/
 COPY --from=schema /openapi.json ./app/static/openapi.json
 
 # Pin the reference bundle; it is served locally, no runtime CDN request.
@@ -38,11 +39,13 @@ RUN python -c "import urllib.request; urllib.request.urlretrieve( \
 ARG BLITZID_WEB_VERSION=dev
 ENV BLITZID_WEB_VERSION=${BLITZID_WEB_VERSION} \
     PATH="/app/.venv/bin:${PATH}"
-RUN useradd --create-home appuser && chown -R appuser:appuser /app
+RUN useradd --create-home appuser \
+    && mkdir -p /var/log/blitzid \
+    && chown -R appuser:appuser /app /var/log/blitzid
 USER appuser
 
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD ["python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).status == 200 else 1)"]
 
-CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8080 --proxy-headers --forwarded-allow-ips '*' --no-server-header"]
+CMD ["sh", "-c", "alembic upgrade head >> /var/log/blitzid/web-start.log 2>&1 && exec uvicorn app.main:app --host 0.0.0.0 --port 8080 --proxy-headers --forwarded-allow-ips '*' --no-server-header --log-config /app/deploy/logging-web.json"]

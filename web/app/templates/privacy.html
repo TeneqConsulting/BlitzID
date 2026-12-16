@@ -12,7 +12,7 @@
         <div class="container legal-copy">
           <h1>Privacy Notice</h1>
           <p class="legal-copy__meta">
-            Last updated: 8 December 2026. Operated by Teneq Consulting LLC.
+            Last updated: 16 December 2026. Operated by Teneq Consulting LLC.
           </p>
 
           <p class="lead">
@@ -105,8 +105,10 @@
             email address, name, profile picture (avatar), and the provider’s
             account identifier. We do not receive or store a password. On first
             sign-in we create a user record, a linked identity record, and a
-            personal organization with you as owner. Accounts with different
-            providers are linked only when the verified email matches.
+            personal organization with you as owner. We also record the
+            version and time of your acceptance of the Terms of Service.
+            Accounts with different providers are linked only when the
+            verified email matches.
           </p>
           <p>
             <strong>Purpose:</strong> authenticate you, create and secure your
@@ -123,7 +125,7 @@
             terms); our hosting provider (infrastructure).
           </p>
           <p>
-            <strong>Locations:</strong> United States (planned hosting); the
+            <strong>Locations:</strong> United States (hosting infrastructure); the
             identity providers process under their own global practices.
           </p>
           <p>
@@ -245,8 +247,10 @@
             <strong>Purpose:</strong> security, abuse prevention, diagnostics.
           </p>
           <p>
-            <strong>Retention:</strong> operational logs are kept on a short
-            rolling basis — up to 14 days — and overwritten automatically.
+            <strong>Retention:</strong> application logs are written to
+            rotating files and deleted by age after about 14 days by a
+            scheduled cleaner; container runtime logging is disabled for the
+            API and website, so no separate runtime copy is kept.
           </p>
 
           <h3>4.8 Usage analytics</h3>
@@ -267,7 +271,7 @@
             on their instructions. What the service handles:
           </p>
 
-          <h3>5.1 Uploaded documents and temporary files</h3>
+          <h3>5.1 Uploaded documents</h3>
           <p>
             <strong>What:</strong> images of identity documents (JPEG, PNG,
             WebP, BMP, TIFF) and PDFs (up to 10 pages), limited to 20 MB per
@@ -277,12 +281,9 @@
           </p>
           <p>
             <strong>How it is held:</strong> uploads are processed in memory
-            and are not written to any document store. The upload is deleted
-            as soon as processing finishes and, in any case, automatically
-            after a short period — currently up to 15 minutes. While a request
-            is being handled, a short-lived temporary copy of the upload can
-            briefly exist on the server; it is deleted the moment the request
-            ends. Temporary copies are never kept or backed up.
+            and are not written to temporary files or any document store. The
+            upload is deleted as soon as processing finishes and, in any case,
+            automatically after a short period — currently up to 15 minutes.
           </p>
           <p>
             <strong>Purpose:</strong> provide the extraction and verification
@@ -395,15 +396,14 @@
           </p>
           <p>
             <strong>Where it goes:</strong> the model used by the hosted
-            service is chosen and configured by Teneq. The hosted service
-            routes these calls through Requesty (router.requesty.ai), an
-            OpenAI-compatible routing provider; the text travels to Requesty
-            and to the model provider behind it. Their handling of that text
-            is governed by their own terms and privacy notices (see
-            requesty.ai), which cover provider-side retention and whether
-            content is used for training. Do not enable structured extraction
-            if that processing is not acceptable for your use — or self-host,
-            where the endpoint is yours and nothing is sent to us.
+            service is chosen and configured by Teneq and runs through
+            EU-based model providers that operate under the GDPR. The
+            recognized text is sent to those providers for the requested
+            extraction and is processed in the European Union under their
+            GDPR-compliant data processing terms and privacy notices. Do not
+            enable structured extraction if that processing is not acceptable
+            for your use — or self-host, where the endpoint is yours and
+            nothing is sent to us.
           </p>
           <p>
             <strong>Optional tracing:</strong> if diagnostic tracing of model
@@ -422,9 +422,10 @@
             </li>
             <li>
               <strong>Logs:</strong> operational logs (section 4.7) are
-              separate from processing and can survive past the 15-minute
-              window until they are overwritten on a rolling basis. Error logs
-              can carry small fragments of document data.
+              separate from processing and kept in rotating files deleted
+              after about 14 days; container runtime logging is disabled for
+              the API and website. Error logs can carry small fragments of
+              document data.
             </li>
             <li>
               <strong>Backups:</strong> the in-memory processing holds no disk
@@ -509,8 +510,8 @@
             <li>payments are processed by Stripe (United States);</li>
             <li>
               recognized text from structured extraction and consistency
-              checks is sent to the model and its provider (locations per that
-              provider; section 5.7); and
+              checks is sent to EU-based model providers (European Union;
+              section 5.7); and
             </li>
             <li>optional diagnostic tracing may send text to a tracing provider (disabled in the hosted service; section 5.7).</li>
           </ul>
@@ -534,9 +535,8 @@
             </li>
             <li>
               any special category data (biometric data used for unique
-              identification; racial or ethnic origin inferred by attribute
-              analysis) requires an Art. 9 condition — normally the explicit
-              consent of the individual, obtained by the customer.
+              identification) requires an Art. 9 condition — normally the
+              explicit consent of the individual, obtained by the customer.
             </li>
           </ul>
           <p>
@@ -569,8 +569,8 @@
             </li>
             <li>
               <strong>Art. 9</strong> where special category data is involved
-              (biometric identification, inferred racial origin): the customer
-              must establish an Art. 9 condition, normally explicit consent.
+              (biometric identification): the customer must establish an
+              Art. 9 condition, normally explicit consent.
             </li>
           </ul>
 
@@ -643,7 +643,7 @@
           </p>
           <ul>
             <li>a data processing agreement and Standard Contractual Clauses with customers subject to GDPR/UK GDPR;</li>
-            <li>a published subprocessor list;</li>
+            <li>a subprocessor list;</li>
             <li>biometric notices and written consents from individuals (BIPA, Texas, Washington) obtained by the customer;</li>
             <li>data protection or AI impact assessments where required; and</li>
             <li>records of processing activities where required.</li>
@@ -659,7 +659,7 @@
           </p>
 
           <p class="legal-copy__meta">
-            Last updated: 8 December 2026. Operated by Teneq Consulting LLC.
+            Last updated: 16 December 2026. Operated by Teneq Consulting LLC.
           </p>
         </div>
       </section>

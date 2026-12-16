@@ -317,13 +317,20 @@ def test_oauth_callback_creates_one_user_and_org(app: Any, client: TestClient) -
         assert db.scalar(select(func.count()).select_from(User)) == 1
         assert db.scalar(select(func.count()).select_from(Organization)) == 1
         assert db.scalar(select(func.count()).select_from(Identity)) == 1
+        user = db.scalars(select(User)).one()
+        assert user.terms_accepted_at is not None
+        assert user.terms_version == auth.TERMS_VERSION
+        accepted_at = user.terms_accepted_at
 
-    # Signing in again links to the same account.
+    # Signing in again links to the same account and keeps the original record.
     client.get("/auth/login/google", follow_redirects=False)
     client.get("/auth/callback/google?code=x&state=y", follow_redirects=False)
     with app.state.db.session_factory() as db:
         assert db.scalar(select(func.count()).select_from(User)) == 1
         assert db.scalar(select(func.count()).select_from(Organization)) == 1
+        same = db.scalars(select(User)).one()
+        assert same.terms_accepted_at == accepted_at
+        assert same.terms_version == auth.TERMS_VERSION
 
 
 def test_oauth_failure_redirects_with_error(app: Any, client: TestClient) -> None:
@@ -665,6 +672,8 @@ def test_account_export_downloads_everything_but_secrets(
     payload = response.json()
     assert payload["format"] == "blitzid-account-export"
     assert payload["user"]["email"] == "dev@example.com"
+    assert payload["user"]["terms_version"] == auth.TERMS_VERSION
+    assert payload["user"]["terms_accepted_at"] is not None
     assert payload["identities"][0]["provider"] == "google"
     assert payload["organizations"][0]["plan"] == "starter"
     assert any(key["name"] == "Prod" for key in payload["api_keys"])

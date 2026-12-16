@@ -6,6 +6,16 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Hosted accounts now record Terms of Service acceptance (`terms_accepted_at`,
+  `terms_version`) at account creation via migration `d1a6f0c9b2e4`; the
+  account export includes the record. Privacy Notice and Terms updated
+  (16 December 2026): removed stale race/temp-file wording, describe
+  EU-based GDPR model providers without naming the routing vendor, and
+  document the new log retention.
+- Application logs now write to daily-rotating files in the shared
+  `blitzid_logs` volume with a `logs` sidecar pruning files older than
+  14 days; container runtime stdout logging is disabled for the stack so
+  no unrotated log copy is retained.
 - OCR runtime: OpenVINO is now a core dependency (Apache-2.0, free) and
   the default CPU backend for RapidOCR, cutting OCR median latency on
   the audit specimen from ~492 ms to ~297 ms; onnxruntime remains

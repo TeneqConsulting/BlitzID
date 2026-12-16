@@ -489,6 +489,8 @@ def _account_export(db: Session, ctx: auth.SessionContext) -> dict[str, Any]:
             "name": user.name,
             "avatar_url": user.avatar_url,
             "created_at": _iso(user.created_at),
+            "terms_accepted_at": _iso(user.terms_accepted_at),
+            "terms_version": user.terms_version,
         },
         "identities": [
             {

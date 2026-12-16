@@ -207,4 +207,7 @@ The session cookie is host-only. HTML responses are `no-store` because the
 shared header shows the session's navigation and logout form; the one-time key
 page is never cached. Keep `/static/` and `/openapi.json` cacheable as usual.
 The web container serves the schema locally, so docs don't need to reach the
-API at runtime.
+API at runtime. API and website logs are written to rotating files in the
+shared `blitzid_logs` volume (`api.log`, `web.log`, plus start/model logs);
+a lightweight `logs` service deletes files older than 14 days and container
+runtime stdout logging is disabled for the stack.
