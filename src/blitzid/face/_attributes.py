@@ -1,20 +1,21 @@
-"""Face attributes — age group, gender, and race from face crops.
+"""Face attributes — age group and gender from face crops.
 
-Wraps the FairFace attribute model (one CNN with three heads) behind
+Wraps the FastFace age/gender model (MobileNetV3-Large, 128x128) behind
 the package's engine conventions: ModelManager-backed weights with a
 pinned digest, an optional shared detector, and plain frozen records
-out. Preprocessing matches the model's reference implementation
-(bbox crop with a 25% margin, 224x224, ImageNet normalization).
+out. Preprocessing matches the model's reference implementation (bbox
+crop with a 20% margin, 128x128, RGB, ImageNet normalization).
 
-The labels are the model's own vocabulary: nine age bands, Male/Female,
-and seven coarse race groups. They are descriptive metadata, not facts.
-In particular the race label is a model opinion over coarse groups and
-must never decide anything about a person.
+Age is reported as one of the bands in :data:`AGE_GROUPS`, derived from
+the model's 0-100 age distribution; gender is ``"Male"`` or
+``"Female"`` from the binary head. They are descriptive metadata, not
+facts.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,16 +29,17 @@ from blitzid.exceptions import ImageError, ModelError
 from blitzid.face._face import Face
 from blitzid.face.detector import FaceDetectorDNN
 
-__all__ = ["AGE_GROUPS", "GENDERS", "RACES", "FaceAttributeReader", "FaceAttributes"]
+__all__ = ["AGE_GROUPS", "GENDERS", "FaceAttributeReader", "FaceAttributes"]
 
-ATTRIBUTE_MODEL_FILENAME = "fairface.onnx"
+ATTRIBUTE_MODEL_FILENAME = "fastface_large_128.onnx"
 ATTRIBUTE_MODEL_URL = (
-    "https://github.com/yakhyo/fairface-onnx/releases/download/weights/fairface.onnx"
+    "https://huggingface.co/iFurySt/fastface/resolve/main/"
+    "models/fastface-large-128/model_fp32.onnx"
 )
 ATTRIBUTE_MODEL_SHA256 = (
-    "9c8c47d437cd310538d233f2465f9ed0524cb7fb51882a37f74e8bc22437fdbf"
+    "359532121277eed67423c91b1b68eb45fbb80e2f6172ce0605da423afc6dced8"
 )
-ATTRIBUTE_INPUT_SIZE = (224, 224)
+ATTRIBUTE_INPUT_SIZE = (128, 128)
 
 AGE_GROUPS = (
     "0-2",
@@ -51,57 +53,57 @@ AGE_GROUPS = (
     "70+",
 )
 GENDERS = ("Male", "Female")
-RACES = (
-    "White",
-    "Black",
-    "Latino_Hispanic",
-    "East Asian",
-    "Southeast Asian",
-    "Indian",
-    "Middle Eastern",
+_FASTFACE_GENDER_LABELS = ("Female", "Male")
+_AGE_GROUP_RANGES = (
+    (0, 2),
+    (3, 9),
+    (10, 19),
+    (20, 29),
+    (30, 39),
+    (40, 49),
+    (50, 59),
+    (60, 69),
+    (70, 100),
 )
+_AGE_BIN_COUNT = 101
 
-_CROP_MARGIN = 0.25
+_CROP_MARGIN = 0.2
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 
 @dataclass(frozen=True)
 class FaceAttributes:
-    """Age group, gender, and race predicted for one face.
+    """Age group and gender predicted for one face.
 
     Attributes:
         bbox: The face's ``(x, y, w, h)`` box in image pixels.
         confidence: The detector's score for this face.
         age: Age band, e.g. ``"20-29"`` (one of :data:`AGE_GROUPS`).
         gender: ``"Male"`` or ``"Female"``.
-        race: One of the seven coarse groups in :data:`RACES`.
-        age_confidence: Softmax score of the winning age band.
-        gender_confidence: Softmax score of the winning gender.
-        race_confidence: Softmax score of the winning race group.
+        age_confidence: Probability mass of the predicted age band.
+        gender_confidence: Softmax score of the predicted gender.
     """
 
     bbox: tuple[int, int, int, int]
     confidence: float
     age: str
     gender: str
-    race: str
     age_confidence: float
     gender_confidence: float
-    race_confidence: float
 
 
 def to_blob(
     img: NDArray[np.uint8], bbox: tuple[int, int, int, int]
 ) -> NDArray[np.float32]:
-    """Crop one face (25% margin) and build the model's input blob.
+    """Crop one face (20% margin) and build the model's input blob.
 
     Args:
         img: BGR image array.
         bbox: The face's ``(x, y, w, h)`` box in image pixels.
 
     Returns:
-        ``(1, 3, 224, 224)`` float32 blob, ImageNet-normalized.
+        ``(1, 3, 128, 128)`` float32 blob, ImageNet-normalized.
     """
     crop = crop_with_padding(img, bbox, _CROP_MARGIN)
     try:
@@ -133,12 +135,26 @@ def _winning(
 ) -> tuple[str, float]:
     """Return the highest-scoring label and its softmax score."""
     scores = _softmax(logits)
+    if scores.shape != (len(labels),):
+        raise ModelError("Model produced malformed gender logits")
     best = int(np.argmax(scores))
     return labels[best], float(scores[best])
 
 
+def _age_group(logits: NDArray[np.floating]) -> tuple[str, float]:
+    """Aggregate the 0-100 age distribution into the winning age band."""
+    scores = _softmax(logits)
+    if scores.shape != (_AGE_BIN_COUNT,):
+        raise ModelError("Model produced malformed age distribution")
+    band_scores = [
+        float(scores[low : high + 1].sum()) for low, high in _AGE_GROUP_RANGES
+    ]
+    best = int(np.argmax(band_scores))
+    return AGE_GROUPS[best], band_scores[best]
+
+
 class FaceAttributeReader:
-    """Predicts age group, gender, and race for every detected face.
+    """Predicts age group and gender for every detected face.
 
     Args:
         detector: The ``FaceDetectorDNN`` supplying face boxes. An
@@ -184,15 +200,14 @@ class FaceAttributeReader:
         outputs = self.session.get_outputs()
         if len(outputs) != 3:
             raise ModelError(
-                f"Expected 3 heads (race, gender, age), got {len(outputs)}"
+                "Expected 3 outputs (gender_logits, age_logits, age), got "
+                f"{len(outputs)}"
             )
         names = [output.name for output in outputs]
-        wanted = ("race_output", "gender_output", "age_output")
-        self._head_order = (
-            [names.index(name) for name in wanted]
-            if all(name in names for name in wanted)
-            else [0, 1, 2]
-        )
+        wanted = ("gender_logits", "age_logits", "age")
+        if not all(name in names for name in wanted):
+            raise ModelError("FastFace model is missing expected outputs")
+        self._output_indices = [names.index(name) for name in wanted]
         self._input_name = self.session.get_inputs()[0].name
 
     def read(self, image_input: ImageInput) -> list[FaceAttributes]:
@@ -225,29 +240,32 @@ class FaceAttributeReader:
         bbox: tuple[int, int, int, int],
         confidence: float,
     ) -> FaceAttributes:
-        """Run the three heads for one face crop."""
+        """Run the age and gender heads for one face crop."""
         blob = to_blob(img, bbox)
         try:
             results = self.session.run(None, {self._input_name: blob})
-            race_logits = results[self._head_order[0]]
-            gender_logits = results[self._head_order[1]]
-            age_logits = results[self._head_order[2]]
-            race, race_score = _winning(RACES, race_logits[0])
-            gender, gender_score = _winning(GENDERS, gender_logits[0])
-            age, age_score = _winning(AGE_GROUPS, age_logits[0])
+            if len(results) < 3:
+                raise ModelError("FastFace inference failed (incomplete outputs)")
+            gender_logits = np.asarray(results[self._output_indices[0]])[0]
+            age_logits = np.asarray(results[self._output_indices[1]])[0]
+            age_value = float(
+                np.asarray(results[self._output_indices[2]]).reshape(-1)[0]
+            )
+            if not math.isfinite(age_value) or not 0.0 <= age_value <= 100.0:
+                raise ModelError("FastFace model produced an invalid age estimate")
+            gender, gender_score = _winning(_FASTFACE_GENDER_LABELS, gender_logits)
+            age, age_score = _age_group(age_logits)
         except ModelError:
             raise
         except Exception as exc:
             raise ModelError(
-                f"FairFace inference failed ({type(exc).__name__})"
+                f"FastFace inference failed ({type(exc).__name__})"
             ) from exc
         return FaceAttributes(
             bbox=bbox,
             confidence=confidence,
             age=age,
             gender=gender,
-            race=race,
             age_confidence=round(age_score, 4),
             gender_confidence=round(gender_score, 4),
-            race_confidence=round(race_score, 4),
         )

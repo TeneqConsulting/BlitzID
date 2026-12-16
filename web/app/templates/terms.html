@@ -122,7 +122,7 @@
             compare two face images, check liveness through a challenge
             (turn head, smile, move closer), score presentation attacks
             (anti-spoofing), and — only when explicitly requested — estimate
-            age band, gender, and coarse race/ethnicity labels from a face.
+            an age band and a gender label from a face.
             The hosted Service is in preview: features, models, and limits may
             change.
           </p>
@@ -147,15 +147,13 @@
               the basis of automated outputs;
             </li>
             <li>
-              use age, gender, or race/ethnicity attribute estimates for any
-              decision about a person — they are model opinions over coarse
-              categories, can be wrong for any individual, and are restricted
-              by biometric and AI laws in several jurisdictions. In
-              particular, systems that infer race from biometric data are a
-              prohibited practice in the EU, and such outputs are restricted
-              in consequential-decision contexts under Illinois employment law
-              (effective 1 January 2026) and Colorado’s automated
-              decision-making law (effective 1 January 2027);
+              use age or gender attribute estimates for any decision about a
+              person — they are model opinions over coarse categories, can be
+              wrong for any individual, and are restricted by biometric and AI
+              laws in several jurisdictions, including consequential-decision
+              contexts under Illinois employment law (effective 1 January 2026)
+              and Colorado’s automated decision-making law (effective
+              1 January 2027);
             </li>
             <li>
               use the Service to build or expand facial recognition databases
@@ -311,8 +309,8 @@
             returns a similarity score, not a proof of identity. Liveness and
             anti-spoofing scores are advisory and cannot detect every attack
             (for example, sophisticated replay or synthetic media). Attribute
-            estimates (age, gender, race/ethnicity) are unreliable for
-            individuals and must not drive decisions about people.
+            estimates (age band and gender) are unreliable for individuals and
+            must not drive decisions about people.
           </p>
           <p>
             You must implement appropriate human review and your own decision

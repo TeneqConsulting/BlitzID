@@ -194,7 +194,7 @@ _UPLOAD_BODY_REFS: Mapping[str, str] = MappingProxyType(
 _JOB_ID_RE = re.compile(r"[0-9a-f]{32}")
 
 
-def _build_engines() -> Engines:
+def _build_engines(config: ApiConfig) -> Engines:
     """Start the engine singletons; unavailable engines degrade to None."""
     try:
         detector = FaceDetectorDNN(log_level=logging.WARNING, enable_cache=False)
@@ -224,7 +224,11 @@ def _build_engines() -> Engines:
     ocr_reader = None
     mrz_reader = None
     try:
-        ocr_reader = RapidOCRReader(log_level=logging.WARNING)
+        ocr_reader = RapidOCRReader(
+            log_level=logging.WARNING,
+            engine=config.ocr_engine,
+            model_type=config.ocr_model_type,
+        )
         mrz_reader = MRZReader(reader=ocr_reader, log_level=logging.WARNING)
     except BlitzIDError as e:
         _LOG.warning("ocr/mrz engines unavailable: %s", e)
@@ -328,7 +332,7 @@ def create_app(
                 config.lease_seconds,
             )
         )
-        app_engines = engines if engines is not None else _build_engines()
+        app_engines = engines if engines is not None else _build_engines(config)
         app.state.config = config
         app.state.ingest_semaphore = BoundedSemaphore(config.max_ingest_concurrency)
         app.state.upload_parse_semaphore = asyncio.Semaphore(
@@ -567,7 +571,7 @@ def _ensure_engines(types: list[str], engines: Engines, request: Request) -> Non
             f"analysis engine(s) unavailable: {', '.join(unavailable)}; "
             "ocr/mrz need the RapidOCR engine, barcode the zxing-cpp engine, "
             "face/attributes/antispoof need the YuNet weights "
-            "(attributes also FairFace, antispoof also MiniFASNet), and "
+            "(attributes also FastFace, antispoof also MiniFASNet), and "
             "structured/consistency need the OCR engine plus BLITZID_LLM_* "
             "config",
         )

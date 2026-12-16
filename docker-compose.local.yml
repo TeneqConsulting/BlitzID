@@ -12,3 +12,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+  models:
+    build:
+      context: .
+      dockerfile: Dockerfile

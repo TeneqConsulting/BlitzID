@@ -433,10 +433,8 @@ def _face_attributes() -> Any:
         confidence=0.9,
         age="30-39",
         gender="Male",
-        race="White",
         age_confidence=0.6,
         gender_confidence=0.95,
-        race_confidence=0.7,
     )
 
 
@@ -1687,7 +1685,14 @@ class TestAttributesJob:
         assert first["bbox"] == [10, 10, 60, 60]
         assert first["age"] == "30-39"
         assert first["gender"] == "Male"
-        assert first["race"] == "White"
+        assert set(first) == {
+            "bbox",
+            "confidence",
+            "age",
+            "gender",
+            "age_confidence",
+            "gender_confidence",
+        }
 
     def test_attributes_error_is_section_error(self) -> None:
         engines = _stub_engines(attributes=ModelError("weights not loaded"))
@@ -2589,3 +2594,28 @@ def test_job_deadline_is_enforced() -> None:
     result = run_job(b"not-an-image", ["face"], engines, deadline=time.monotonic() - 1)
     assert result["state"] == "failed"
     assert "deadline" in result["error"]
+
+
+class TestOcrConfig:
+    def test_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("BLITZID_OCR_ENGINE", raising=False)
+        monkeypatch.delenv("BLITZID_OCR_MODEL_TYPE", raising=False)
+        config = ApiConfig.from_env()
+        assert config.ocr_engine == "auto"
+        assert config.ocr_model_type == "small"
+
+    def test_env_overrides_and_invalid_values(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("BLITZID_OCR_ENGINE", "ONNXRUNTIME")
+        monkeypatch.setenv("BLITZID_OCR_MODEL_TYPE", "medium")
+        config = ApiConfig.from_env()
+        assert config.ocr_engine == "onnxruntime"
+        assert config.ocr_model_type == "medium"
+        monkeypatch.setenv("BLITZID_OCR_ENGINE", "bogus")
+        with pytest.raises(ValueError, match="BLITZID_OCR_ENGINE"):
+            ApiConfig.from_env()
+        monkeypatch.setenv("BLITZID_OCR_ENGINE", "auto")
+        monkeypatch.setenv("BLITZID_OCR_MODEL_TYPE", "large")
+        with pytest.raises(ValueError, match="BLITZID_OCR_MODEL_TYPE"):
+            ApiConfig.from_env()

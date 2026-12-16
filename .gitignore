@@ -48,6 +48,14 @@ models/**
 !models/.gitkeep
 !models/README.md
 
+# Model weights are never tracked, wherever they land
+*.onnx
+*.pt
+*.pth
+*.safetensors
+*.tflite
+*.gguf
+
 # Logs
 *.log
 

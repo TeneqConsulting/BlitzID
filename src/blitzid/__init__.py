@@ -12,7 +12,7 @@ Public API
 - ``verify_action``, ``LivenessAction``, ``MotionEvidence``,
   ``LIVENESS_ACTIONS`` — challenge-response liveness verification over
   three detected faces.
-- ``FaceAttributeReader`` — age group, gender, and race per face.
+- ``FaceAttributeReader`` — age group and gender per face.
 - ``FaceAttributes`` — one face's predicted attributes.
 - ``AntiSpoofReader`` — passive live-vs-spoof scores per face.
 - ``AntiSpoofResult`` — one face's spoof scores (paper, real, screen).

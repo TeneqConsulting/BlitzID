@@ -4,6 +4,21 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from typing import Literal, cast
+
+OCREngine = Literal["auto", "onnxruntime", "openvino"]
+OCRModelType = Literal["small", "medium"]
+_OCR_ENGINES = frozenset({"auto", "onnxruntime", "openvino"})
+_OCR_MODEL_TYPES = frozenset({"small", "medium"})
+
+
+def _env_choice(name: str, default: str, allowed: frozenset[str]) -> str:
+    """Read a lower-cased environment choice, failing fast when invalid."""
+    value = os.environ.get(name, default).strip().lower()
+    if value not in allowed:
+        raise ValueError(f"{name} must be one of {sorted(allowed)}, got {value!r}")
+    return value
+
 
 #: Default cap on cache-miss key lookups per minute, shared across all
 #: tenants. Protects Postgres from key-spray floods; sized above the
@@ -29,6 +44,8 @@ class ApiConfig:
     crop_allow_downloads: bool = False
     auth_lookup_limit_per_minute: int = DEFAULT_LOOKUP_LIMIT_PER_MINUTE
     cv_threads: int = 8
+    ocr_engine: OCREngine = "auto"
+    ocr_model_type: OCRModelType = "small"
 
     @classmethod
     def from_env(cls) -> ApiConfig:
@@ -73,5 +90,13 @@ class ApiConfig:
             cv_threads=max(
                 1,
                 int(os.environ.get("BLITZID_API_CV_THREADS", "8")),
+            ),
+            ocr_engine=cast(
+                OCREngine,
+                _env_choice("BLITZID_OCR_ENGINE", "auto", _OCR_ENGINES),
+            ),
+            ocr_model_type=cast(
+                OCRModelType,
+                _env_choice("BLITZID_OCR_MODEL_TYPE", "small", _OCR_MODEL_TYPES),
             ),
         )

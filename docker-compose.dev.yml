@@ -1,18 +1,22 @@
-# Local development stack: every feature on, code mounted, no rebuilds.
+# Standalone local development stack: every feature on, code mounted, no
+# rebuilds. Run this file alone; never combine it with docker-compose.yml
+# (the deploy stack has its own names, ports, and volumes):
 #
 #   docker compose -f docker-compose.dev.yml up
 #
-# The default docker-compose.yml is the deploy shape (Coolify and CI:
-# baked weights, no mounts). This file is for iterating locally:
-# uvicorn reloads on edits under ./src, and every feature is configured
-# through the environment block below. All names read from .env
-# (compose interpolation and env_file both pick it up).
+# For iterating locally: uvicorn reloads on edits under ./src, and every
+# feature is configured through the environment block below. All names
+# read from .env (compose interpolation and env_file both pick it up).
 #
 # Feature checklist (curl http://localhost:17800/v1/health):
-#   face / verify   — always on (weights are baked into the image)
-#   attributes      — always on (FairFace weights are baked in)
-#   antispoof       — always on (MiniFASNet weights are baked in)
-#   ocr / mrz       — always on (weights are baked into the image)
+#   face / verify   — always on (weights load/download into ./models at startup)
+#   attributes      — always on (FastFace downloads into ./models at startup)
+#   antispoof       — always on (MiniFASNet downloads into ./models at startup)
+#   ocr / mrz       — always on (RapidOCR weights download lazily on first OCR call)
+#   crop fallback   — DocAligner downloads into ./models only when
+#                     BLITZID_API_CROP_ALLOW_DOWNLOADS=1 (crop downloads
+#                     default off; pre-populate with scripts/download_models.py
+#                     to have it available immediately)
 #   structured      — the bundled local llama.cpp server (service `llm`)
 #                     by default; override with BLITZID_LLM_BASE_URL /
 #                     BLITZID_LLM_API_KEY / BLITZID_LLM_MODEL (vLLM,
@@ -41,7 +45,7 @@ services:
     ports:
       # Uncommon host port: 8000 is taken by unrelated local stacks
       # (e.g. the `morphik` container). The container keeps 8000 so the
-      # baked healthcheck and the deploy compose stay unchanged.
+      # image healthcheck and the deploy compose stay unchanged.
       - "17800:8000"
     env_file:
       - path: .env
@@ -49,6 +53,8 @@ services:
     environment:
       BLITZID_API_REDIS_URL: redis://redis:6379/0
       BLITZID_MODELS_DIR: /models
+      BLITZID_OCR_ENGINE: ${BLITZID_OCR_ENGINE:-auto}
+      BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
       # OpenAI-compatible chat endpoint for structured extraction and
       # the consistency cross-check. Defaults to the bundled local
       # llama.cpp server (service `llm`); anything set in .env wins.
@@ -77,14 +83,18 @@ services:
       - ./src:/app/src
       # Smoke-test fixtures and scripts (api_smoke / structurize_smoke /
       # verify_smoke) run inside the api container against the local llm
-      # service and the baked weights:
+      # service and the weights in the mounted ./models:
       #   docker compose -f docker-compose.dev.yml exec api \
       #     python scripts/api_smoke.py
       - ./images:/app/images
       - ./scripts:/app/scripts
-      # Share one weight cache with the host instead of the baked
-      # /models. A fresh ./models holds no weights, so the first start
-      # downloads ~260 MB before /v1/health answers (start_period covers it).
+      # Share one weight cache with the host: the image ships no weights.
+      # On a fresh ./models, API startup downloads the face/verifier/
+      # attributes/antispoof weights (start_period covers it); RapidOCR
+      # weights download lazily on the first OCR call; DocAligner downloads
+      # only when BLITZID_API_CROP_ALLOW_DOWNLOADS=1 (crop downloads
+      # default off). Run scripts/download_models.py into ./models to
+      # pre-populate everything. Local host weights stay gitignored.
       - ./models:/models
     depends_on:
       redis:
@@ -114,7 +124,7 @@ services:
     hostname: llm
     ports:
       # Uncommon host port to avoid clashes with the usual 8080 users;
-      # the container keeps the image default so its baked healthcheck
+      # the container keeps the image default so its image healthcheck
       # (curl on 8080) stays valid.
       - "17847:8080"
     environment:

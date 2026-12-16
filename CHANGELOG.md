@@ -6,10 +6,42 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- OCR runtime: OpenVINO is now a core dependency (Apache-2.0, free) and
+  the default CPU backend for RapidOCR, cutting OCR median latency on
+  the audit specimen from ~492 ms to ~297 ms; onnxruntime remains
+  selectable explicitly. `RapidOCRReader` accepts
+  `engine="auto"|"onnxruntime"|"openvino"` and
+  `model_type="small"|"medium"`. Added `BLITZID_OCR_ENGINE` and
+  `BLITZID_OCR_MODEL_TYPE` env knobs (compose forwards them; `models`
+  service pre-fetches the selected PP-OCRv6 size;
+  `download_models.py --ocr-model-type medium` for manual prefetch).
+  PP-OCRv6 medium is a slower, slightly more accurate tier (~892 ms with
+  OpenVINO on the same host).
+- Face attributes now use FastFace Large 128 (MobileNetV3-Large,
+  Apache-2.0) instead of FairFace. Age bands are derived from the model's
+  0-100 age distribution (reported confidence is the winning band's
+  probability mass). **Breaking:** `race` and `race_confidence` are
+  removed from `FaceAttributes` and the API `attributes` section, and
+  `RACES` is no longer exported; web privacy/terms copy updated.
+- Document-corner fallback upgraded from DocAligner LC100 to DocAligner
+  FastViT-T8 (Apache-2.0, ~13 MB): higher SmartDoc 2015 JI and lower CPU
+  latency on the audit benchmark.
 - Dependency cleanup: core now depends on `pydantic-ai-slim[openai]`
   instead of the `pydantic-ai` metapackage, dropping unused MCP,
   Anthropic, Google, evals, CLI, and web packages (including
   `fastmcp-slim`); `omegaconf` moved from core to the `scripts` extra.
+- API/runtime Docker images are now weight-free: they ship code and
+  dependencies only, with no third-party model weights. The build strips
+  wheel-bundled weights and fails if any remain under the virtualenv.
+  Compose adds a one-shot `models` service that pre-populates the
+  persistent `blitzid_models` volume before the API starts; both services
+  mount it read-write so `BLITZID_API_CROP_ALLOW_DOWNLOADS=1` can fetch
+  missing crop weights into the volume at request time.
+- `.gitignore` and `.dockerignore` exclude common model weight files
+  (`*.onnx`, `*.pt`, `*.pth`, `*.safetensors`, `*.tflite`, `*.gguf`)
+  anywhere. Docs and third-party notices state that weights are not
+  part of the repository or Docker image and keep their upstream
+  licenses.
 
 ## [0.5.3] - 2026-12-16
 

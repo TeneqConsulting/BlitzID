@@ -18,21 +18,25 @@ python scripts/download_models.py --models-dir /models
 - `sface_2021dec.onnx` — SFace face recognizer (OpenCV Zoo, Apache 2.0,
   ~39 MB, 128-d embeddings); managed by `ModelManager` with the
   `filename`/`url`/`sha256` overrides.
-- `fairface.onnx` — FairFace attribute model (age group, gender, and
-  race per face, ~85 MB); managed by `ModelManager` with the
-  `filename`/`url`/`sha256` overrides.
+- `fastface_large_128.onnx` — FastFace Large 128 attribute model (age
+  group and gender per face, ~14 MB); managed by `ModelManager` with
+  the `filename`/`url`/`sha256` overrides.
 - `minifasnet_v2.onnx` — MiniFASNetV2 anti-spoof model (live vs
   printed photo vs screen photo, ~1.7 MB); managed by `ModelManager`
   with the `filename`/`url`/`sha256` overrides.
-- `docaligner_lcnet100.onnx` — DocAligner LC100 document-corner model
-  (fallback when the classical crop finds no plausible quad, ~4.7 MB);
-  managed by `ModelManager` with the `filename`/`url`/`sha256`
+- `docaligner_fastvit_t8.onnx` — DocAligner FastViT-T8 document-corner
+  model (fallback when the classical crop finds no plausible quad,
+  ~13 MB); managed by `ModelManager` with the `filename`/`url`/`sha256`
   overrides.
 - `rapidocr/` — PP-OCRv6 small text detection and recognition plus the
-  PP-OCR mobile direction classifier (core dependency); managed by
-  RapidOCR's downloader, redirected from its in-package default.
+  PP-OCR mobile direction classifier (core dependency); set
+  `BLITZID_OCR_MODEL_TYPE=medium` (or pass `--ocr-model-type medium`)
+  to fetch the slower, slightly more accurate PP-OCRv6 medium
+  detection/recognition files instead. OpenVINO uses the same ONNX
+  files. Managed by RapidOCR's downloader, redirected from its
+  in-package default.
 
-The YuNet, SFace, FairFace, MiniFASNet, and DocAligner downloads are
+The YuNet, SFace, FastFace, MiniFASNet, and DocAligner downloads are
 verified against pinned SHA-256 digests before being moved into place;
 RapidOCR uses its own downloader. Model weights are not covered by
 blitzid's MIT license; see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
@@ -47,7 +51,21 @@ detector, verifier, attribute/anti-spoof readers, `DocumentCropper`, or
 
 ## Docker
 
-Either bake the weights into the image by running the download script
-during `docker build`, or mount a volume at `/models` and set
-`BLITZID_MODELS_DIR=/models` so containers share one copy instead of
-re-downloading on every start.
+Docker images are weight-free: they contain only code and dependencies,
+never third-party model weights. With Compose, the one-shot `models`
+service runs `scripts/download_models.py --models-dir /models` once per
+deploy/upgrade, populating the persistent `blitzid_models` volume
+(existing verified weights are skipped); the `api` service mounts that
+same volume read-write at `/models` so `BLITZID_API_CROP_ALLOW_DOWNLOADS=1`
+can fetch missing DocAligner weights on request. Local development
+bind-mounts `./models` at `/models`, leaving weights gitignored on the
+host.
+
+Standalone Docker users should mount a writable volume at `/models`, set
+`BLITZID_MODELS_DIR=/models`, and run
+`python scripts/download_models.py --models-dir /models` in the
+container to pre-populate everything (recommended). The API's first
+start does not download every weight eagerly: face, verifier, attributes,
+and anti-spoof weights load at startup; RapidOCR (OCR) weights download
+lazily on the first OCR call; and DocAligner downloads only when
+`BLITZID_API_CROP_ALLOW_DOWNLOADS=1` (crop downloads default off).

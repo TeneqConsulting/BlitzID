@@ -1,4 +1,4 @@
-"""DocAligner LC100 document corner detection.
+"""DocAligner FastViT-T8 document corner detection.
 
 A small ONNX heatmap model that predicts one corner per output channel.
 Used as the fallback when the classical edge-based detector cannot find
@@ -27,13 +27,13 @@ from blitzid.exceptions import ModelError
 
 __all__ = ["CornerPoints", "DocAlignerCornerDetector"]
 
-DOCALIGNER_MODEL_FILENAME = "docaligner_lcnet100.onnx"
+DOCALIGNER_MODEL_FILENAME = "docaligner_fastvit_t8.onnx"
 DOCALIGNER_MODEL_URL = (
-    "https://huggingface.co/kittypdf/DocAligner-ONNX/resolve/main/"
-    "docaligner-lcnet100.onnx"
+    "https://docsaid.org/downloads/docaligner/950070fd4a46e25d/"
+    "fastvit_t8_h_e_bifpn_256_fp32.onnx"
 )
 DOCALIGNER_MODEL_SHA256 = (
-    "f4117b786e3a18470f3865c93f3c2bd69d9b998edd60f385574a5c665e79594e"
+    "950070fd4a46e25d46db7c35d0ed77612d9063f70d4543c7c504f0da6a943a89"
 )
 DOCALIGNER_INPUT_SIZE = (256, 256)
 DOCALIGNER_HEATMAP_THRESHOLD = 0.3
@@ -99,7 +99,7 @@ def _points_from_heatmaps(
 
 
 class DocAlignerCornerDetector:
-    """Detect document corners with the DocAligner LC100 ONNX model.
+    """Detect document corners with the DocAligner FastViT-T8 ONNX model.
 
     Args:
         model_dir: Where the weights live. Defaults to the shared

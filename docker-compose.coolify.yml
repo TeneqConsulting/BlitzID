@@ -48,6 +48,26 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  models:
+    # One-shot weight downloader. The API image carries no model weights;
+    # this service populates the shared blitzid_models volume once per
+    # deploy/upgrade (existing verified weights are skipped). The API
+    # mounts the same volume read-write so request-time crop downloads
+    # can write into it when enabled.
+    image: ghcr.io/malvavisc0/blitzid:${BLITZID_IMAGE_TAG:-latest}
+    command: ["python", "scripts/download_models.py", "--models-dir", "/models"]
+    environment:
+      BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
+    volumes:
+      - blitzid_models:/models
+    restart: "no"
+    healthcheck:
+      disable: true
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   web:
     <<: *web-image
     expose:
@@ -111,6 +131,10 @@ services:
     environment:
       BLITZID_API_REDIS_URL: redis://redis:6379/0
       BLITZID_MODELS_DIR: /models
+      # OCR backend/model size: auto uses OpenVINO (core dependency);
+      # medium is a slower, slightly more accurate PP-OCRv6 tier.
+      BLITZID_OCR_ENGINE: ${BLITZID_OCR_ENGINE:-auto}
+      BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
       # Structured/consistency stay off when these are empty; /v1/health
       # reports which engines are available.
       BLITZID_LLM_BASE_URL: ${BLITZID_LLM_BASE_URL:-}
@@ -128,8 +152,10 @@ services:
       BLITZID_API_JOB_LEASE_SECONDS: ${BLITZID_API_JOB_LEASE_SECONDS:-120}
       BLITZID_API_CV_THREADS: ${BLITZID_API_CV_THREADS:-8}
       BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE: ${BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE:-1200}
-      # Off by default: the image bakes the DocAligner fallback weights.
-      # On allows /v1/crop to fetch missing weights at request time.
+      # Off by default: the models service pre-populates the writable
+      # volume with the DocAligner fallback weights, and a missing volume
+      # returns 503. On allows /v1/crop to fetch missing weights into the
+      # mounted writable volume at request time.
       BLITZID_API_CROP_ALLOW_DOWNLOADS: ${BLITZID_API_CROP_ALLOW_DOWNLOADS:-0}
       BLITZID_SAAS_DATABASE_URL: ${BLITZID_SAAS_DATABASE_URL:-postgresql://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in Coolify Environment}@postgres:5432/${POSTGRES_DB:-blitzid}}
       # Hosted deployment: site keys are enforced against the shared
@@ -141,10 +167,16 @@ services:
         max-size: "10m"
         max-file: "3"
     restart: unless-stopped
+    volumes:
+      # Read-write: the models service populates weights, and
+      # BLITZID_API_CROP_ALLOW_DOWNLOADS=1 can fetch missing crop weights.
+      - blitzid_models:/models
     depends_on:
       redis:
         condition: service_healthy
       migrate:
+        condition: service_completed_successfully
+      models:
         condition: service_completed_successfully
     networks:
       - default
@@ -224,3 +256,4 @@ networks:
 
 volumes:
   blitzid_pgdata:
+  blitzid_models:

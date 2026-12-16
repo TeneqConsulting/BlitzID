@@ -276,8 +276,8 @@ def _check_attributes_job(client: TestClient) -> None:
     faces = _section(_submit_job(client, _ID_CARD, "attributes"), "attributes")["faces"]
     assert faces, "no face found"
     first = faces[0]
-    print(f"  age={first['age']} gender={first['gender']} race={first['race']}")
-    assert first["age"] and first["gender"] and first["race"], first
+    print(f"  age={first['age']} gender={first['gender']}")
+    assert first["age"] and first["gender"], first
 
 
 def _check_antispoof_job(client: TestClient) -> None:

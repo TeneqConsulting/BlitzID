@@ -175,14 +175,16 @@ class FaceAttributeItem(BaseModel):
     confidence: float = Field(description="Detector confidence.")
     age: str = Field(description="Age band, e.g. `20-29`.", examples=["20-29"])
     gender: str = Field(description="`Male` or `Female`.", examples=["Female"])
-    race: str = Field(description="Coarse race group label.")
-    age_confidence: float = Field(description="Softmax score of the age band.")
-    gender_confidence: float = Field(description="Softmax score of the gender.")
-    race_confidence: float = Field(description="Softmax score of the race group.")
+    age_confidence: float = Field(
+        description="Probability mass of the predicted age band."
+    )
+    gender_confidence: float = Field(
+        description="Softmax score of the predicted gender."
+    )
 
 
 class AttributesSection(AnalysisSection):
-    """Age, gender, and race predictions (`attributes`)."""
+    """Age and gender predictions (`attributes`)."""
 
     faces: list[FaceAttributeItem] = Field(description="One entry per face.")
 

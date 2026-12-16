@@ -5,15 +5,17 @@ Run examples::
     python scripts/download_models.py
     python scripts/download_models.py --models-dir /models
 
-YuNet (face detection), SFace (face recognition), DocAligner
-(document-crop fallback), and RapidOCR text weights always download
-(all are core dependencies).
+YuNet (face detection), SFace (face recognition), FastFace (age/gender
+attributes), MiniFASNet (anti-spoofing), DocAligner (document-crop
+fallback), and RapidOCR text weights all download into the target
+directory (all are core dependencies).
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
+import os
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
@@ -54,6 +56,15 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         default=Path("models"),
         help='Directory to download weights into (default: "models").',
     )
+    parser.add_argument(
+        "--ocr-model-type",
+        choices=("small", "medium"),
+        default=None,
+        help=(
+            "PP-OCRv6 model size to pre-fetch (default: "
+            "BLITZID_OCR_MODEL_TYPE or small)."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -86,7 +97,7 @@ def _download_sface(models_dir: Path) -> None:
 
 
 def _download_attributes(models_dir: Path) -> None:
-    """Download the FairFace attribute weights if missing."""
+    """Download the FastFace attribute weights if missing."""
     manager = ModelManager(
         models_dir,
         logging.getLogger("download_models"),
@@ -96,7 +107,7 @@ def _download_attributes(models_dir: Path) -> None:
     )
     manager.ensure_model_exists()
     size_kb = manager.model_path.stat().st_size / 1024
-    print(f"FairFace attributes: {manager.model_path} ({size_kb:.0f} KB)")
+    print(f"FastFace attributes: {manager.model_path} ({size_kb:.0f} KB)")
 
 
 def _download_antispoof(models_dir: Path) -> None:
@@ -127,32 +138,43 @@ def _download_docaligner(models_dir: Path) -> None:
     print(f"DocAligner document corners: {manager.model_path} ({size_kb:.0f} KB)")
 
 
-def _download_rapidocr(models_dir: Path) -> None:
-    """Download every RapidOCR text-reading weight."""
+def _download_rapidocr(models_dir: Path, model_type: str) -> None:
+    """Download every RapidOCR text-reading weight for the selected size."""
     from omegaconf import OmegaConf
     from rapidocr.main import DEFAULT_CFG_PATH
     from rapidocr.utils.download_models import download_models
 
     target = models_dir / "rapidocr"
     cfg = OmegaConf.load(DEFAULT_CFG_PATH)
-    cfg.Global.model_root_dir = str(target)
+    cfg.Global["model_root_dir"] = str(target)
+    cfg.Det["model_type"] = model_type
+    cfg.Rec["model_type"] = model_type
     with tempfile.TemporaryDirectory() as temp_dir:
         config_path = Path(temp_dir) / "rapidocr.yaml"
         OmegaConf.save(cfg, config_path)
         download_models(config_path)
-    print(f"RapidOCR models: {target}")
+    print(f"RapidOCR models ({model_type}): {target}")
 
 
 def main(argv: Iterable[str] | None = None) -> None:
     """CLI entrypoint."""
     args = _parse_args(list(argv) if argv is not None else None)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s - %(message)s")
+    ocr_model_type = (
+        args.ocr_model_type
+        or os.environ.get("BLITZID_OCR_MODEL_TYPE", "small").strip().lower()
+    )
+    if ocr_model_type not in {"small", "medium"}:
+        raise SystemExit(
+            "BLITZID_OCR_MODEL_TYPE must be one of ['medium', 'small'], "
+            f"got {ocr_model_type!r}"
+        )
     _download_yunet(args.models_dir)
     _download_sface(args.models_dir)
     _download_attributes(args.models_dir)
     _download_antispoof(args.models_dir)
     _download_docaligner(args.models_dir)
-    _download_rapidocr(args.models_dir)
+    _download_rapidocr(args.models_dir, ocr_model_type)
 
 
 if __name__ == "__main__":

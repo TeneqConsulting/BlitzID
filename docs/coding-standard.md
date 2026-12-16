@@ -41,7 +41,7 @@ CPU. Typed Python library (`blitzid`, src layout) with two layers:
 - **Face** (`src/blitzid/face/`): YuNet detector (MIT) + SFace recognizer
   (Apache 2.0) via OpenCV's CPU DNN backend. LRU result cache, multi-scale
   detection, NMS + size filtering, batch processing, bbox visualization, and
-  1:1 cosine verification. FairFace attributes and MiniFASNet anti-spoofing
+  1:1 cosine verification. FastFace attributes and MiniFASNet anti-spoofing
   use onnxruntime CPU. `_motion.py` adds challenge-response liveness.
 - **Reading** (`src/blitzid/reading/`): RapidOCR text lines (core), ICAO 9303
   MRZ parsing (TD1/TD2/TD3), AAMVA PDF417 driver's-license parsing (core,
@@ -56,13 +56,13 @@ Inputs are file paths, NumPy arrays (BGR), or PIL Images. Face outputs are
 
 - Python 3.12+ (CI: 3.12/3.13/3.14), uv, pyproject.toml (hatchling backend,
   src layout, `py.typed`).
-- Core deps: numpy, onnxruntime (CPU), opencv-python-headless>=5,
-  pillow (header-only encoded-image size checks before decode),
-  platformdirs, pydantic, rapidocr, pydantic-ai-slim[openai], httpx2,
-  langfuse, zxing-cpp.
+- Core deps: numpy, onnxruntime (CPU), openvino (default CPU OCR
+  runtime), opencv-python-headless>=5, pillow (header-only encoded-image
+  size checks before decode), platformdirs, pydantic, rapidocr,
+  pydantic-ai-slim[openai], httpx2, langfuse, zxing-cpp.
 - Extras: `api` (FastAPI service), `scripts` (demo/benchmark tools;
-  includes omegaconf for weight downloads), `dev` (tests, lint, types, API
-  test deps). See `pyproject.toml` for exact lists.
+  includes omegaconf for weight downloads), `dev` (tests, lint, types,
+  API test deps). See `pyproject.toml` for exact lists.
 - Tooling: mypy strict; ruff (line-length 88, target py312; E, W, F, I, UP, B,
   SIM, RUF); pytest; pre-commit.
 - Use uv for all Python development workflows; never pip or system Python for
@@ -257,7 +257,7 @@ Checklist:
   - Face (`src/blitzid/face/`): `detector.py` (`FaceDetectorDNN` plus NMS/IoU/
     size filter), `_face.py` (`Face`, `DetectionMetrics`, cache, drawing),
     `_yunet.py` (mapping/letterbox), `_sface.py` (alignment/embedding),
-    `verifier.py` (`FaceVerifier`), `_attributes.py` (FairFace),
+    `verifier.py` (`FaceVerifier`), `_attributes.py` (FastFace),
     `_antispoof.py` (MiniFASNet), `_motion.py` (challenge-response liveness).
   - Reading (`src/blitzid/reading/`): `ocr.py`, `mrz.py`, `barcode.py`,
     `structurize.py`, `consistency.py`, `document.py`, `_docaligner.py`,
@@ -278,8 +278,9 @@ Checklist:
     `AntiSpoofReader`, and liveness (`verify_action`, `LivenessAction`,
     `MotionEvidence`, `LIVENESS_ACTIONS`). Landmarks follow YuNet order
     (right eye, left eye, nose tip, right mouth corner, left mouth corner).
-  - OCR: `RapidOCRReader.read()` → `OCRText` records. One engine (RapidOCR on
-    onnxruntime CPU), lazy-imported from the core dependencies.
+  - OCR: `RapidOCRReader.read()` → `OCRText` records. One engine (RapidOCR
+    on OpenVINO CPU by default; onnxruntime selectable; PP-OCRv6 small
+    default, medium optional), lazy-imported from the core dependencies.
   - MRZ: `MRZReader.read()` → `MRZRecord`; `printed_lines` filters a
     validated code strip out of OCR lines.
   - Barcode: `BarcodeReader.read()` → `BarcodeRecord` (with `to_dict()` for
@@ -291,7 +292,7 @@ Checklist:
   - Consistency: `cross_check` → `ConsistencyReport`;
     `document_photo` selects the portrait's attributes.
   - Document: `DocumentCropper.crop()` → `(crop, QualityReport)`; a
-    classical pass for the fast path, with DocAligner LC100 as the
+    classical pass for the fast path, with DocAligner FastViT-T8 as the
     default fallback when no plausible quad is found.
   - Utilities: `crop_with_padding`.
 - The API package is a transport layer, not a domain: analysis and
@@ -308,13 +309,14 @@ Checklist:
 - Images normalize to 3-channel BGR `np.ndarray`; `ImageInput` is
   `path | ndarray | PIL Image`. YuNet runs letterboxed at `det_size` (default
   640×640, multiples of 32); boxes map back to original image coordinates.
-- Model weights download on demand to `BLITZID_MODELS_DIR` when set, else the
-  `platformdirs` user cache — never into the repo. Downloads are pinned by
-  SHA-256. `scripts/download_models.py` pre-fetches all weights for Docker.
+- Model weights are never in the repo or Docker image. They download on
+  demand to `BLITZID_MODELS_DIR` when set, else the `platformdirs` user cache.
+  Downloads are pinned by SHA-256. `scripts/download_models.py` pre-fetches all
+  weights into a models volume for Docker deployments.
 - No fallbacks between face models or providers: exactly one YuNet detector
   and one SFace recognizer on the CPU DNN backend; anything missing or
   unloadable raises `ModelError`. The document cropper is the deliberate
-  exception: a classical fast pass plus a DocAligner LC100 fallback, loaded
+  exception: a classical fast pass plus a DocAligner FastViT-T8 fallback, loaded
   lazily and gated by area, four-corner, and ID-aspect checks. It fails
   closed with `ModelError` when the fallback weights are missing.
 

@@ -11,10 +11,10 @@ US and Canadian driver's licenses, in one typed Python library that
 runs on an ordinary CPU.
 
 No GPU and no CUDA stack: every built-in model runs on CPU — OpenCV's
-DNN backend for YuNet/SFace and onnxruntime's CPU provider for PP-OCR
+DNN backend for YuNet/SFace and onnxruntime/OpenVINO CPU for PP-OCR
 and the attribute/anti-spoof classifiers. Face detection takes
 single-digit milliseconds per image on a laptop, and the weights
-(YuNet, SFace, FairFace, MiniFASNet, DocAligner, PP-OCR) download on
+(YuNet, SFace, FastFace, MiniFASNet, DocAligner, PP-OCR) download on
 first use.
 Structured extraction calls an OpenAI-compatible endpoint you choose; a
 local CPU server is enough, so a GPU remains optional. Faces, ID
@@ -45,8 +45,9 @@ payloads and results stay in RAM-only Redis.
   and nothing to fall back from. What runs on your laptop runs the same
   in a container.
 - **Ships as a service.** The same analyses come up as an HTTP job
-  queue with `docker compose up -d --no-deps api redis`, with a
-  synchronous document-QC endpoint in front of them.
+  queue behind a weight-free Docker image; a one-shot `models` service
+  populates the models volume before the API starts. A synchronous
+  document-QC endpoint sits in front.
 - **Typed and tested.** `py.typed`, mypy strict, and a pytest suite:
   pure-function tests run without models or network, behavioural tests
   use the committed specimen fixtures.
@@ -169,7 +170,7 @@ instance you control.
 
 **Document crop and QC.** `DocumentCropper` uses a fast classical CV
 pass to find the document quadrilateral and, when that finds no
-plausible quad, falls back to DocAligner LC100 (Apache 2.0, ~4.7 MB).
+plausible quad, falls back to DocAligner FastViT-T8 (Apache 2.0, ~13 MB).
 It warps the document flat at its own aspect and quality-checks the
 crop: document found, aspect ratio near ID-1/ID-3 in either
 orientation, resolution, sharpness, brightness, and a side-aware
@@ -183,7 +184,12 @@ face/attributes/antispoof/OCR/MRZ/barcode/structured/consistency,
 synchronous `/v1/crop` (document QC), `/v1/verify` (1:1 face
 comparison), and `/v1/liveness/...` (challenge-response liveness), and
 `/v1/health` for orchestration.
-`docker compose up -d --no-deps api redis` runs it with all weights baked in.
+The Docker image is weight-free; the Compose one-shot `models` service
+populates the `blitzid_models` volume before `api` starts (mounted
+read-write in the API so request-time crop downloads can use it). Run
+the full stack with `docker compose up -d --wait`, or for API-only run
+`docker compose run --rm models` before
+`docker compose up -d --no-deps api redis`.
 
 **Inputs.** File paths, NumPy arrays, and PIL Images.
 
@@ -193,8 +199,10 @@ The `api` extra (`pip install blitzid[api]`) adds an HTTP service over
 the library: async jobs for the analyses, synchronous document-QC and
 face-verification endpoints, and a health check. Every route lives under
 `/v1`. Docker is the primary
-deployment: the image bakes all weights for instant cold start and
-talks to a RAM-only Redis. [`docker-compose.yml`](docker-compose.yml)
+deployment: the image ships code and dependencies only, and a one-shot
+`models` service populates the persistent `blitzid_models` volume
+(mounted read-write at `/models`) before the API starts; the API talks
+to a RAM-only Redis. [`docker-compose.yml`](docker-compose.yml)
 is deploy-ready for Coolify (set the `BLITZID_LLM_*` variables in the
 service environment). The base file is production-only; local development
 uses an explicit overlay (see `web/README.md`). A step-by-step
@@ -202,7 +210,12 @@ identity-onboarding guide lives in
 [`docs/integration.md`](docs/integration.md).
 
 ```bash
-# API only: --no-deps skips the website/Postgres/migrate services.
+# Full stack (models service populates the weights volume before api):
+docker compose up -d --wait
+
+# API only: populate the models volume first, then --no-deps skips the
+# website/Postgres/migrate services.
+docker compose run --rm models
 docker compose up -d --no-deps api redis
 curl http://localhost:8000/v1/health
 ```
@@ -212,7 +225,7 @@ file (any OpenCV-decodable format, or a PDF of at most 10 pages) and
 `types` (repeated and/or comma-separated: `face`, `attributes`,
 `antispoof`, `ocr`,
 `mrz`, `barcode`, `structured`, `consistency` — `attributes` predicts
-age group, gender, and race per face, `antispoof` scores live vs
+age group and gender per face, `antispoof` scores live vs
 printed vs screen photos, `barcode` decodes the PDF417/AAMVA payload
 from a driver's-license back, `structured` rebuilds the OCR text into a
 typed record via the LLM, and `consistency` cross-checks that printed
@@ -270,8 +283,7 @@ confidences are illustrative):
   "attributes": {
     "faces": [{"bbox": [49, 94, 85, 114], "confidence": 0.93,
                "age": "40-49", "gender": "Female",
-               "race": "White", "age_confidence": 0.6,
-               "gender_confidence": 0.95, "race_confidence": 0.7}],
+               "age_confidence": 0.6, "gender_confidence": 0.95}],
     "processing_time_ms": 96.4
   },
   "ocr": {
@@ -346,14 +358,16 @@ On a US driver's-license back, a `barcode` section looks like this:
 
 **POST /v1/crop** is synchronous document QC. A classical contour pass
 runs in tens of ms; when it cannot find a plausible quad, DocAligner
-LC100 runs (~40–130 ms on the audit host, including the lazy model
-load). The response is the perspective-corrected canonical crop plus
+FastViT-T8 runs on CPU (see the benchmark table for current timings,
+including the lazy model load). The response is the perspective-corrected canonical crop plus
 quality checks (`document_found`, `aspect_ratio`, `resolution`,
 `sharpness`, `brightness`, and the side-aware `face_present`, which
 never fails a document). Optional `side` field (`front` / `back` /
 `unknown`). Returns `503` when the fallback is required but its weights
-are unavailable (production images bake them; set
-`BLITZID_API_CROP_ALLOW_DOWNLOADS=1` for local request-time download):
+are unavailable (Compose's `models` service pre-populates the writable
+models volume with DocAligner; a missing volume returns `503`; set
+`BLITZID_API_CROP_ALLOW_DOWNLOADS=1` to let `/v1/crop` fetch missing
+weights into the writable volume on request):
 
 ```bash
 curl -F image=@id.jpg localhost:8000/v1/crop
@@ -579,8 +593,13 @@ large peripheral face cannot outweigh a contained one).
 
 Defined in [`reading/ocr.py`](src/blitzid/reading/ocr.py).
 Reads text lines from document images via
-RapidOCR (PP-OCR ONNX models on onnxruntime CPU; intra-op threads capped
-at `min(16, CPUs)`).
+RapidOCR (PP-OCRv6 ONNX models; `engine="auto"` uses OpenVINO, a core
+dependency; `engine="onnxruntime"` is also available; intra-op threads
+capped at `min(16, CPUs)`). `model_type="small"` is the fast default; `"medium"`
+is slower and slightly more accurate.
+
+Args: `model_dir`, `log_level`, `engine="auto"|"onnxruntime"|"openvino"`,
+`model_type="small"|"medium"`.
 
 | Method | Description |
 |---|---|
@@ -656,8 +675,9 @@ widening), `size_ratio` (face height of the last frame over the first).
 ### `FaceAttributeReader`
 
 Defined in [`face/_attributes.py`](src/blitzid/face/_attributes.py).
-Predicts age group, gender, and race for every detected face with the
-FairFace model (weights download on first use, pinned like the rest).
+Predicts age group and gender for every detected face with the FastFace
+model (MobileNetV3-Large, 128x128; weights download on first use, pinned
+like the rest).
 
 | Method | Description |
 |---|---|
@@ -666,11 +686,12 @@ FairFace model (weights download on first use, pinned like the rest).
 
 **`FaceAttributes`** — frozen dataclass: `bbox`, `confidence` (the
 detector's score), `age` (one of
-`AGE_GROUPS`, e.g. `"20-29"`), `gender` (`"Male"`/`"Female"`), `race`
-(one of `RACES`, the model's seven coarse groups), and one softmax
-`*_confidence` per head. Treat these as descriptive metadata: the
-labels are model opinions over coarse groups, and the race label in
-particular must not drive decisions about people.
+`AGE_GROUPS`, e.g. `"20-29"`, the band with the highest probability mass
+in the model's 0-100 age distribution), `gender` (`"Male"`/`"Female"`),
+`age_confidence` (probability mass of the predicted age band), and
+`gender_confidence` (softmax score of the gender). Treat these as
+descriptive metadata: the labels are model opinions and must not drive
+decisions about people.
 
 ### `MRZReader`
 
@@ -773,7 +794,7 @@ print(record.document_type, [(f.name, f.value) for f in record.fields])
 
 ### `DocumentCropper`
 
-Defined in [`reading/document.py`](src/blitzid/reading/document.py). Document localization and QC: a fast classical pass (Canny edges + contour approximation) finds the largest plausible document quad; when that finds no plausible quad, DocAligner LC100 (Apache 2.0, ~4.7 MB) is used as a fallback. The chosen quad is warped into an axis-aligned canonical crop at its own aspect, and the crop is quality-checked (thresholds are documented module constants).
+Defined in [`reading/document.py`](src/blitzid/reading/document.py). Document localization and QC: a fast classical pass (Canny edges + contour approximation) finds the largest plausible document quad; when that finds no plausible quad, DocAligner FastViT-T8 (Apache 2.0, ~13 MB) is used as a fallback. The chosen quad is warped into an axis-aligned canonical crop at its own aspect, and the crop is quality-checked (thresholds are documented module constants).
 
 | Method | Description |
 |---|---|
@@ -872,14 +893,20 @@ rule applies.
 
 `RapidOCRReader` runs RapidOCR's **PP-OCR** ONNX models (RapidOCR 3.10
 defaults: PP-OCRv6 small detection/recognition plus the PP-OCR mobile
-direction classifier) through onnxruntime's CPU provider with bounded
-intra-op threads. The FairFace attribute model and MiniFASNet
-anti-spoof model use the same onnxruntime CPU profile.
+direction classifier) on CPU. OpenVINO is a core dependency, so the
+default path runs the same ONNX files on OpenVINO's CPU plugin (~297 ms
+vs ~492 ms with onnxruntime on the audit host for the specimen);
+onnxruntime remains selectable explicitly. `model_type="medium"`
+uses the slower PP-OCRv6 medium files for a modest accuracy increase.
+The FastFace attribute model and MiniFASNet anti-spoof model use the
+onnxruntime CPU profile.
 
 Weights live in the default models dir: `BLITZID_MODELS_DIR` when set,
-else `user_cache_dir("blitzid")/models/`. Pre-fetch everything for a
-Docker image with `python scripts/download_models.py` (default target:
-`models/`); see [models/README.md](models/README.md).
+else `user_cache_dir("blitzid")/models/`. The repository and Docker
+image ship no weights; pre-fetch everything with
+`python scripts/download_models.py` (default target: `models/`) or let
+Compose's one-shot `models` service populate the `blitzid_models`
+volume; see [models/README.md](models/README.md).
 
 ## Performance
 
@@ -890,22 +917,24 @@ is the median of 5 constructions):
 
 | Pipeline | Benchmark | Init (ms) | Median (ms) |
 |---|---|---|---|
-| fast | `detect_face` (specimen ID card) | 2.9 | 8.4 |
-| balanced | `detect_face` (specimen ID card) | 2.8 | 12.1 |
-| accurate | `detect_face` (specimen ID card) | 2.6 | 10.7 |
-| balanced | `detect_face_with_metrics` (cache hit) | — | 3.6 |
-| FaceVerifier | `verify` (specimen ID card, same image twice) | 58.8 | 25.3 |
-| FaceAttributeReader | `read` (detect + FairFace attributes) | 95.7 | 19.9 |
-| AntiSpoofReader | `read` (detect + MiniFASNet anti-spoof) | 10.0 | 13.4 |
-| DocumentCropper | `crop` (German ID, classical fast path) | 8.9 | 7.3 |
-| DocumentCropper | `crop` (NYS license, DocAligner fallback) | 72.7 | 47.2 |
-| RapidOCRReader | `read` (specimen ID card) | 576.3 | 482.6 |
-| MRZReader | `read` (specimen ID card) | 476.8 | 468.3 |
+| fast | `detect_face` (specimen ID card) | 2.7 | 8.1 |
+| balanced | `detect_face` (specimen ID card) | 3.0 | 11.8 |
+| accurate | `detect_face` (specimen ID card) | 2.7 | 11.1 |
+| balanced | `detect_face_with_metrics` (cache hit) | — | 3.5 |
+| FaceVerifier | `verify` (specimen ID card, same image twice) | 56.2 | 25.8 |
+| FaceAttributeReader | `read` (detect + FastFace attributes) | 29.2 | 13.3 |
+| AntiSpoofReader | `read` (detect + MiniFASNet anti-spoof) | 26.7 | 13.0 |
+| DocumentCropper | `crop` (German ID, classical fast path) | 8.5 | 7.6 |
+| DocumentCropper | `crop` (NYS license, DocAligner FastViT-T8 fallback) | 76.1 | 36.1 |
+| RapidOCRReader | `read` (specimen ID card, OpenVINO backend) | 921.3 | 297.1 |
+| MRZReader | `read` (specimen ID card, OpenVINO backend) | 295.7 | 292.9 |
 
 For the NYS crop row, init includes the first lazy DocAligner load and
-the median includes the classical pass plus the fallback. Production
-images bake the weights; a missing cache returns `503` unless
-`BLITZID_API_CROP_ALLOW_DOWNLOADS=1` is set.
+the median includes the classical pass plus the fallback. The Docker
+image ships no weights; Compose's `models` service pre-populates the
+writable models volume with DocAligner. A missing cache returns `503`
+unless `BLITZID_API_CROP_ALLOW_DOWNLOADS=1` is set to fetch it into the
+writable volume on request.
 
 The benchmark reports the CPU model automatically, so results files in
 `results/` carry the same context. Re-run locally with
@@ -918,8 +947,11 @@ oversubscribe large hosts — library callers can call
 onnxruntime sessions cap intra-op threads (16, or 4 for the tiny
 MiniFASNet and DocAligner models), use sequential execution with all
 graph optimizations, and disable intra-op spin-waiting
-(`session.intra_op.allow_spinning=0`). RapidOCR's OCR sessions cap
-intra-op threads at `min(16, CPUs)` with one inter-op thread.
+(`session.intra_op.allow_spinning=0`). RapidOCR's ONNX Runtime sessions cap intra-op threads at
+`min(16, CPUs)` with one inter-op thread; the OpenVINO backend caps
+`INFERENCE_NUM_THREADS` at the same value. The API returns model
+inference, not certified ground truth — validate against your own
+acceptance criteria.
 
 ## Demo
 
@@ -962,7 +994,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for full guidelines and
 - [OpenCV](https://opencv.org/) for the CPU DNN backend
 - [RapidOCR](https://github.com/RapidAI/RapidOCR) for the PP-OCR text
   recognition pipeline
-- [FairFace](https://github.com/joojs/fairface) for the attribute model
+- [FastFace](https://huggingface.co/iFurySt/fastface) for the attribute model
   and [MiniFASNet](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing)
   for passive anti-spoofing
 - [ONNX Runtime](https://onnxruntime.ai) for CPU inference
@@ -971,7 +1003,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for full guidelines and
 
 ## License
 
-blitzid's code is [MIT](LICENSE). Model weights keep their upstream
-licenses (YuNet MIT, SFace Apache-2.0, FairFace CC BY 4.0, MiniFASNet
+blitzid's code is [MIT](LICENSE). Model weights are not part of the
+repository or Docker image; they are downloaded at runtime or populated
+into a separate models volume and keep their upstream licenses (YuNet
+MIT, SFace Apache-2.0, FastFace Apache-2.0, MiniFASNet, DocAligner,
 and PP-OCR Apache-2.0); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 for attribution and license texts.

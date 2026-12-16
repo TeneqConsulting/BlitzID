@@ -5,8 +5,10 @@ package. All commands run from the repo root with the project
 environment: `uv sync --all-extras` first (scripts need the `scripts`
 extra; OCR and structured extraction are core).
 
-Model weights (YuNet, SFace, FairFace, MiniFASNet, PP-OCR) download on
-first use into the platformdirs cache — never into the repo.
+Model weights (YuNet, SFace, FastFace, MiniFASNet, DocAligner, PP-OCR)
+download on first use into the platformdirs cache — never into the repo or
+Docker image. `download_models.py --ocr-model-type medium` pre-fetches
+the optional PP-OCRv6 medium OCR weights.
 
 All output-producing scripts write into a results directory (default
 `results/`, gitignored local artifact) in addition to printing:

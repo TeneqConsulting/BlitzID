@@ -10,7 +10,10 @@ The public site and the paid hosted product:
 - Usage for the current month, read from `usage_daily`.
 
 Self-hosting the API does not require any of this: leave
-`BLITZID_API_AUTH_REQUIRED=0` and run `docker compose up -d --no-deps api redis`.
+`BLITZID_API_AUTH_REQUIRED=0`, populate the models volume with
+`docker compose run --rm models`, then run
+`docker compose up -d --no-deps api redis` (or run the full stack with
+`docker compose up -d --wait`).
 
 ```
 web/

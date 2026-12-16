@@ -354,24 +354,22 @@
           <h3>5.6 Face attribute inference (optional)</h3>
           <p>
             <strong>What:</strong> when a customer explicitly requests the
-            “attributes” analysis, the service estimates an age band, a gender
-            label, and a coarse race/ethnicity label from a face image, each
-            with a confidence score. This runs only when requested — never
-            implicitly.
+            “attributes” analysis, the service estimates an age band and a
+            gender label from a face image, each with a confidence score.
+            This runs only when requested — never implicitly.
           </p>
           <p>
             <strong>Important limits:</strong> these are model opinions over
             coarse categories. They are inaccurate for many people, encode
             dataset bias, and must never be used to decide anything about a
-            person. Inferred racial or ethnic origin is sensitive personal
-            information under U.S. state privacy laws and special category data
-            under GDPR where that applies. Several state AI laws (including
-            Illinois employment rules effective 1 January 2026 and Colorado’s
-            automated decision-making law effective 1 January 2027) restrict
-            using such outputs in consequential decisions. In the EU, AI
-            systems that categorize people from biometric data to infer race
-            are a prohibited practice under the EU AI Act, and we do not offer
-            this feature into the EU.
+            person. Age band and gender estimates can be biometric or
+            demographic inferences subject to data-protection and AI laws in
+            several jurisdictions; in particular, using them in consequential
+            decisions may be restricted (for example Illinois employment rules
+            effective 1 January 2026 and Colorado’s automated decision-making
+            law effective 1 January 2027). You must not use attribute outputs
+            for eligibility, credit, insurance, employment, housing, education,
+            risk, or identity decisions.
           </p>
           <p>
             <strong>Retention:</strong> attribute outputs live only in the

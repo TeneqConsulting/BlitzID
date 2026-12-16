@@ -196,7 +196,7 @@ def _benchmark_classifier_row(
 def _benchmark_classifiers(
     image: Path, runs: int
 ) -> list[tuple[str, str, float, float]]:
-    """Benchmark FairFace attributes and MiniFASNet anti-spoof."""
+    """Benchmark FastFace attributes and MiniFASNet anti-spoof."""
     return [
         _benchmark_classifier_row(
             "FaceAttributeReader",

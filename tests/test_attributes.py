@@ -1,6 +1,6 @@
-"""Tests for face attributes (age group, gender, race).
+"""Tests for face attributes (age group and gender).
 
-Pure tests run without weights; the reader test needs the FairFace
+Pure tests run without weights; the reader test needs the FastFace
 weights (downloaded on first use) and the YuNet detector.
 """
 
@@ -20,7 +20,7 @@ from blitzid.face._attributes import (
     AGE_GROUPS,
     ATTRIBUTE_INPUT_SIZE,
     GENDERS,
-    RACES,
+    _age_group,
     _softmax,
     to_blob,
 )
@@ -43,9 +43,9 @@ class TestToBlob:
 
     def test_margin_crop_is_clamped_to_the_image(self) -> None:
         img = np.zeros((60, 80, 3), dtype=np.uint8)
-        crop = crop_with_padding(img, (70, 50, 20, 20), 0.25)
-        assert crop.shape == (15, 15, 3)
-        assert crop_with_padding(img, (0, 0, 80, 60), 0.25).shape == (60, 80, 3)
+        crop = crop_with_padding(img, (70, 50, 20, 20), 0.2)
+        assert crop.shape == (14, 14, 3)
+        assert crop_with_padding(img, (0, 0, 80, 60), 0.2).shape == (60, 80, 3)
 
     def test_fully_outside_box_is_rejected(self) -> None:
         img = np.zeros((60, 80, 3), dtype=np.uint8)
@@ -62,11 +62,23 @@ class TestSoftmax:
         )
 
 
+class TestHeads:
+    def test_age_group_uses_probability_mass(self) -> None:
+        logits = np.full(101, -50.0, dtype=np.float32)
+        logits[25] = 10.0
+        band, score = _age_group(logits)
+        assert band == "20-29"
+        assert score > 0.99
+
+    def test_age_group_rejects_wrong_distribution_size(self) -> None:
+        with pytest.raises(ModelError, match="malformed age distribution"):
+            _age_group(np.zeros(100, dtype=np.float32))
+
+
 class TestVocabulary:
     def test_label_sets(self) -> None:
         assert len(AGE_GROUPS) == 9
         assert GENDERS == ("Male", "Female")
-        assert len(RACES) == 7
 
 
 class TestReader:
@@ -78,7 +90,6 @@ class TestReader:
         assert isinstance(first, FaceAttributes)
         assert first.age in AGE_GROUPS
         assert first.gender in GENDERS
-        assert first.race in RACES
         assert first.bbox[2] > 0 and first.bbox[3] > 0
 
     def test_confidences_are_scores(self) -> None:
@@ -87,7 +98,6 @@ class TestReader:
         assert 0.0 <= first.confidence <= 1.0
         assert 0.0 <= first.age_confidence <= 1.0
         assert 0.0 <= first.gender_confidence <= 1.0
-        assert 0.0 <= first.race_confidence <= 1.0
 
     def test_no_faces_returns_empty(self) -> None:
         reader = FaceAttributeReader()
@@ -106,8 +116,9 @@ class TestReader:
         reader.session = Mock()
         reader.session.run.side_effect = RuntimeException("inference failed")
         reader._input_name = "input"
+        reader._output_indices = [0, 1, 2]
         face = Face(bbox=(10, 10, 50, 50), confidence=0.9)
-        with pytest.raises(ModelError, match="FairFace inference failed"):
+        with pytest.raises(ModelError, match="FastFace inference failed"):
             reader.read_faces(
                 np.zeros((100, 100, 3), dtype=np.uint8),
                 [face],
@@ -118,9 +129,9 @@ class TestReader:
         reader.session = Mock()
         reader.session.run.return_value = []
         reader._input_name = "input"
-        reader._head_order = (0, 1, 2)
+        reader._output_indices = [0, 1, 2]
         face = Face(bbox=(10, 10, 50, 50), confidence=0.9)
-        with pytest.raises(ModelError, match="FairFace inference failed"):
+        with pytest.raises(ModelError, match="FastFace inference failed"):
             reader.read_faces(
                 np.zeros((100, 100, 3), dtype=np.uint8),
                 [face],

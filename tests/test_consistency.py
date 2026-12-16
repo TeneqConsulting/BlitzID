@@ -68,10 +68,8 @@ def _photo(age: str = "60-69", gender: str = "Female") -> FaceAttributes:
         confidence=0.95,
         age=age,
         gender=gender,
-        race="White",
         age_confidence=0.5,
         gender_confidence=0.9,
-        race_confidence=0.7,
     )
 
 
@@ -300,10 +298,8 @@ class TestDocumentPhoto:
             confidence=0.4,
             age="0-9",
             gender="Male",
-            race="White",
             age_confidence=0.5,
             gender_confidence=0.5,
-            race_confidence=0.5,
         )
         assert document_photo([stray, portrait]) is portrait
 

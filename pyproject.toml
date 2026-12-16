@@ -34,6 +34,16 @@ dependencies = [
     # Header-only image dimension checks before OpenCV decodes pixels.
     "pillow",
     "onnxruntime",
+    # Default CPU OCR runtime: OpenVINO's CPU plugin runs the same
+    # PP-OCRv6 ONNX files ~1.7-2x faster than onnxruntime on the audit
+    # host. Apache-2.0 (free); maintained by Intel with regular security
+    # releases; wheels for Python 3.12-3.14 on Linux x86_64/aarch64,
+    # macOS arm64, and Windows; ~58 MiB wheel + runtime libraries.
+    # Core so every install gets the fast path; RapidOCRReader can still
+    # select onnxruntime explicitly. Alternative considered: onnxruntime
+    # only (slower OCR) or a custom conversion pipeline (unnecessary:
+    # RapidOCR's built-in OpenVINO engine consumes the same ONNX files).
+    "openvino>=2026.5.1",
     "opencv-python-headless>=5",
     "platformdirs",
     # Structured-output models (ExtractedField, StructuredOCR) are

@@ -11,6 +11,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -65,36 +66,118 @@ class TestToOCRTexts:
             _to_ocr_texts(boxes, ("a", "b"), (0.9,))
 
 
-class TestMissingDependency:
+def _install_fake_rapidocr(
+    monkeypatch: pytest.MonkeyPatch, captured: dict[str, object]
+) -> tuple[type, type]:
+    """Install a fake rapidocr module and return its EngineType/ModelType."""
+    from enum import Enum
+    from types import ModuleType
+
+    class EngineType(Enum):
+        OPENVINO = "openvino"
+
+    class ModelType(Enum):
+        SMALL = "small"
+        MEDIUM = "medium"
+
+    class FakeRapidOCR:
+        def __init__(self, params: dict[str, object]) -> None:
+            captured.update(params)
+
+    fake = ModuleType("rapidocr")
+    fake.RapidOCR = FakeRapidOCR
+    fake.EngineType = EngineType
+    fake.ModelType = ModelType
+    monkeypatch.setitem(sys.modules, "rapidocr", fake)
+    return EngineType, ModelType
+
+
+class TestEngineSelection:
     def test_init_raises_without_rapidocr(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setitem(sys.modules, "rapidocr", None)
         with pytest.raises(BlitzIDError, match="required dependency"):
-            RapidOCRReader()
+            RapidOCRReader(engine="onnxruntime")
 
-    def test_engine_is_created_with_bounded_cpu_threads(
+    def test_onnxruntime_engine_caps_cpu_threads(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        from types import ModuleType
-
         captured: dict[str, object] = {}
-
-        class FakeRapidOCR:
-            def __init__(self, params: dict[str, object]) -> None:
-                captured.update(params)
-
-        fake = ModuleType("rapidocr")
-        fake.RapidOCR = FakeRapidOCR
-        monkeypatch.setitem(sys.modules, "rapidocr", fake)
-        reader = RapidOCRReader(model_dir=tmp_path)
+        _, ModelType = _install_fake_rapidocr(monkeypatch, captured)
+        reader = RapidOCRReader(model_dir=tmp_path, engine="onnxruntime")
+        assert reader.backend == "onnxruntime"
         assert reader.engine is not None
         assert captured["Global.model_root_dir"] == str(tmp_path)
+        assert captured["Det.model_type"] is ModelType.SMALL
+        assert captured["Rec.model_type"] is ModelType.SMALL
         assert (
             captured["EngineConfig.onnxruntime.intra_op_num_threads"]
             == default_intra_op_threads()
         )
         assert captured["EngineConfig.onnxruntime.inter_op_num_threads"] == 1
+
+    def test_auto_prefers_openvino_when_installed(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        captured: dict[str, object] = {}
+        EngineType, ModelType = _install_fake_rapidocr(monkeypatch, captured)
+        monkeypatch.setattr("blitzid.reading.ocr._openvino_available", lambda: True)
+        reader = RapidOCRReader(model_dir=tmp_path)
+        assert reader.backend == "openvino"
+        assert captured["Det.engine_type"] is EngineType.OPENVINO
+        assert captured["Rec.engine_type"] is EngineType.OPENVINO
+        assert captured["Cls.engine_type"] is EngineType.OPENVINO
+        assert (
+            captured["EngineConfig.openvino.inference_num_threads"]
+            == default_intra_op_threads()
+        )
+        assert captured["Det.model_type"] is ModelType.SMALL
+        assert "EngineConfig.onnxruntime.intra_op_num_threads" not in captured
+
+    @pytest.mark.parametrize("engine", ["auto", "openvino"])
+    def test_openvino_missing_raises_with_install_hint(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        engine: Any,
+    ) -> None:
+        monkeypatch.setattr("blitzid.reading.ocr._openvino_available", lambda: False)
+        with pytest.raises(BlitzIDError, match="core dependency for OCR"):
+            RapidOCRReader(model_dir=tmp_path, engine=engine)
+
+    def test_medium_model_type_selects_medium(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        captured: dict[str, object] = {}
+        _, ModelType = _install_fake_rapidocr(monkeypatch, captured)
+        RapidOCRReader(model_dir=tmp_path, engine="onnxruntime", model_type="medium")
+        assert captured["Det.model_type"] is ModelType.MEDIUM
+        assert captured["Rec.model_type"] is ModelType.MEDIUM
+
+    @pytest.mark.parametrize(
+        ("engine", "model_type", "match"),
+        [
+            ("bad", "small", "engine must be one of"),
+            ("auto", "large", "model_type must be one of"),
+        ],
+    )
+    def test_invalid_options_raise(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        engine: Any,
+        model_type: Any,
+        match: str,
+    ) -> None:
+        captured: dict[str, object] = {}
+        _install_fake_rapidocr(monkeypatch, captured)
+        with pytest.raises(BlitzIDError, match=match):
+            RapidOCRReader(
+                model_dir=tmp_path,
+                engine=engine,
+                model_type=model_type,
+            )
 
 
 def _stub_reader(engine: object) -> RapidOCRReader:

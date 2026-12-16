@@ -27,6 +27,26 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  models:
+    # One-shot weight downloader. The API image carries no model weights;
+    # this service populates the shared blitzid_models volume once per
+    # deploy/upgrade (existing verified weights are skipped). The API
+    # mounts the same volume read-write so request-time crop downloads
+    # can write into it when enabled.
+    image: ghcr.io/malvavisc0/blitzid:${BLITZID_IMAGE_TAG:-latest}
+    command: ["python", "scripts/download_models.py", "--models-dir", "/models"]
+    environment:
+      BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
+    volumes:
+      - blitzid_models:/models
+    restart: "no"
+    healthcheck:
+      disable: true
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   web:
     # Public site, OAuth dashboard, API keys, and billing. The build
     # generates the OpenAPI document from the same source as the API
@@ -91,6 +111,10 @@ services:
     environment:
       BLITZID_API_REDIS_URL: redis://redis:6379/0
       BLITZID_MODELS_DIR: /models
+      # OCR backend/model size: auto uses OpenVINO (core dependency);
+      # medium is a slower, slightly more accurate PP-OCRv6 tier.
+      BLITZID_OCR_ENGINE: ${BLITZID_OCR_ENGINE:-auto}
+      BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
       # Structured extraction and tracing switch on when these are set;
       # empty leaves those engines off and /v1/health says so.
       BLITZID_LLM_BASE_URL: ${BLITZID_LLM_BASE_URL:-}
@@ -108,8 +132,10 @@ services:
       BLITZID_API_JOB_LEASE_SECONDS: ${BLITZID_API_JOB_LEASE_SECONDS:-120}
       BLITZID_API_CV_THREADS: ${BLITZID_API_CV_THREADS:-8}
       BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE: ${BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE:-1200}
-      # Off by default: the image bakes the DocAligner fallback weights.
-      # On allows /v1/crop to fetch missing weights at request time.
+      # Off by default: the models service pre-populates the writable
+      # volume with the DocAligner fallback weights, and a missing volume
+      # returns 503. On allows /v1/crop to fetch missing weights into the
+      # mounted writable volume at request time.
       BLITZID_API_CROP_ALLOW_DOWNLOADS: ${BLITZID_API_CROP_ALLOW_DOWNLOADS:-0}
       # Hosted key enforcement. Off by default for self-hosting; the
       # hosted deployment sets BLITZID_API_AUTH_REQUIRED=1 and runs the
@@ -124,10 +150,16 @@ services:
         max-size: "10m"
         max-file: "3"
     restart: unless-stopped
+    volumes:
+      # Read-write: the models service populates weights, and
+      # BLITZID_API_CROP_ALLOW_DOWNLOADS=1 can fetch missing crop weights.
+      - blitzid_models:/models
     depends_on:
       redis:
         condition: service_healthy
       migrate:
+        condition: service_completed_successfully
+      models:
         condition: service_completed_successfully
     healthcheck:
       test:
@@ -142,12 +174,10 @@ services:
       # Five engines load at startup; give the first probe more slack.
       start_period: 30s
       retries: 3
-    # Every engine weight is baked into the image at /models, including
-    # DocAligner. To share a weight cache across replicas, add a volume
-    # at /models and run
-    #   docker compose run --rm api python scripts/download_models.py --models-dir /models
-    # once to populate it; re-run it when upgrading to a release that
-    # adds a model. Keep the baked path otherwise.
+    # Weights are populated by the one-shot models service into the
+    # blitzid_models volume and mounted read-write here. Re-run the models
+    # service (or `docker compose run --rm models`) when upgrading to a
+    # release that adds a model.
   postgres:
     image: postgres:17-alpine
     environment:
@@ -209,3 +239,4 @@ services:
 
 volumes:
   blitzid_pgdata:
+  blitzid_models:

@@ -15,8 +15,8 @@ against a local stack.
 The service quality-checks document photos, reads the printed text and
 the machine-readable code strip, validates the strip's check digits,
 decodes the PDF417 barcode on US and Canadian driver's-license backs,
-compares a selfie to a document portrait, estimates age group, gender,
-and race per face, and cross-checks the copies inside one document.
+compares a selfie to a document portrait, estimates age group and
+gender per face, and cross-checks the copies inside one document.
 
 It checks challenge-response liveness (one random action across three
 frames) and passive anti-spoofing. Certified presentation-attack
@@ -32,20 +32,30 @@ Local installs need the `api` extra (`pip install blitzid[api]`); the
 Docker image already includes it.
 
 ```bash
-# production shape (Coolify points here too): baked weights, no mounts.
-# --no-deps skips the website's postgres/migrate services; the open-source
-# API does not use them while BLITZID_API_AUTH_REQUIRED=0.
+# Production shape (Coolify points here too): weight-free API image, no
+# host mounts. The one-shot models service populates the named
+# blitzid_models volume before api starts, and api mounts it read-write
+# so BLITZID_API_CROP_ALLOW_DOWNLOADS=1 can fetch missing crop weights.
+docker compose up -d --wait
+
+# API only: populate the models volume first, then skip the website's
+# postgres/migrate services; the open-source API does not use them while
+# BLITZID_API_AUTH_REQUIRED=0.
+docker compose run --rm models
 docker compose up -d --no-deps api redis
-
-# local iteration: hot code, --reload on edits under ./src
-docker compose -f docker-compose.dev.yml up
-
 curl http://localhost:8000/v1/health
+
+# local iteration: standalone dev stack (do not combine with
+# docker-compose.yml), hot code, --reload on edits under ./src
+docker compose -f docker-compose.dev.yml up
+curl http://localhost:17800/v1/health
 ```
 
-The image carries every engine's weights, so cold start needs no
-downloads and the container runs as a non-root user against a RAM-only
-Redis. The open-source API ships with API-key authentication disabled; put it behind
+The API image ships code and dependencies only, never model weights: a
+Compose one-shot `models` service downloads them into the
+`blitzid_models` volume (existing verified weights are skipped), and the
+container runs as a non-root user against a RAM-only Redis. The
+open-source API ships with API-key authentication disabled; put it behind
 your own auth proxy or a trusted network boundary. Hosted deployments enable
 `BLITZID_API_AUTH_REQUIRED=1` with the Postgres key store, then require
 `Authorization: Bearer <key>` on every route except `/v1/health`. Jobs bind
@@ -77,8 +87,14 @@ available; see [`../web/README.md`](../web/README.md) for those variables.
 | `BLITZID_API_JOB_TIMEOUT_SECONDS` | no (300) | wall-clock job budget (checked between sections/pages) |
 | `BLITZID_API_JOB_LEASE_SECONDS` | no (120) | crash-recovery lease |
 | `BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE` | no (1200) | shared per-minute cap on cache-miss API-key lookups |
-| `BLITZID_API_CROP_ALLOW_DOWNLOADS` | no (0) | allow `/v1/crop` to fetch the DocAligner fallback at request time; production images bake it |
-| `BLITZID_MODELS_DIR` | no (`/models`) | where the baked weights live |
+| `BLITZID_API_CROP_ALLOW_DOWNLOADS` | no (0) | allow `/v1/crop` to fetch the DocAligner fallback into the writable models volume at request time; off by default because Compose's `models` service pre-populates it, and a missing volume returns `503` |
+| `BLITZID_MODELS_DIR` | no (`/models`) | where the models volume is mounted read-write (populated by the Compose `models` service) |
+| `BLITZID_OCR_ENGINE` | no (`auto`) | `auto` uses OpenVINO (core dependency); `onnxruntime` or `openvino` force a backend |
+| `BLITZID_OCR_MODEL_TYPE` | no (`small`) | PP-OCRv6 model size: `small` (fast) or `medium` (slower, slightly more accurate; pre-fetch with the `models` service) |
+
+The API returns model inference, not certified ground truth. Validate
+outputs against your own acceptance thresholds; the caller decides how
+to use them.
 
 The LLM endpoint sees the OCR text of every structured call. That is
 names, birth dates, and document numbers, so choose an endpoint you
@@ -104,7 +120,7 @@ full body.
 |---|---|---|
 | Document quality gate | `POST /v1/crop` | `pass`/`warn`/`reject` verdict, per-check detail, and a corrected document crop |
 | Data extraction | `POST /v1/analyze -F types=ocr,mrz,barcode,structured` | printed fields, code-strip fields (check digits validated), the PDF417/AAMVA record from a license back, typed records |
-| Age signal | `POST /v1/analyze -F types=attributes` | age band, gender, and race per face |
+| Age signal | `POST /v1/analyze -F types=attributes` | age band and gender per face |
 | Spoof signal | `POST /v1/analyze -F types=antispoof` | per-face scores: live, printed photo, screen photo |
 | Document self-check | `POST /v1/analyze -F types=consistency` | printed text vs code strip vs portrait, per-field verdicts |
 | Live selfie | `POST /v1/liveness/challenge` + `POST /v1/liveness/session` | one random action (`turn_head`, `smile`, `move_closer`) verified across three frames |
@@ -232,8 +248,8 @@ values and the model's confidence.
 compare word by word and ignore order, so an extra surname word comes
 back `partial`. The age row allows one band of slack because the model
 is coarse and portraits age at issue time. An `X` sex marker comes
-back `partial`: a binary model cannot confirm it. Race is never
-cross-checked; documents do not carry it.
+back `partial`: a binary model cannot confirm it. No other face attribute
+is cross-checked; documents do not carry them.
 
 Treat the code strip as the trustworthy copy. It is machine-written
 and check-digit validated, while everything else has been through the
@@ -289,7 +305,7 @@ values come back normalized enough to compare directly.
 | `415` | PDF upload | Ask for a photo | "Take a photo instead of a file" |
 | `410` / `404` | Result claimed, expired, or unknown id | Store results at first read | (internal) |
 | `503` + `Retry-After` | Queue full or Redis down | Retry with backoff | "One moment, please try again" |
-| `503` on `/v1/crop` | DocAligner fallback weights are missing and request-time downloads are disabled | Prefetch models into the cache or set `BLITZID_API_CROP_ALLOW_DOWNLOADS=1` | "A quick retry — our service is not ready" |
+| `503` on `/v1/crop` | DocAligner fallback weights are missing from the models volume and request-time downloads are disabled | Populate the volume via the Compose `models` service (or prefetch into the models dir) or set `BLITZID_API_CROP_ALLOW_DOWNLOADS=1` to fetch them into the writable volume | "A quick retry — our service is not ready" |
 | Document row `mismatch` | A misread character or an altered card | Retake, or human review with both values | "Let's double-check this document together" |
 | Photo row `mismatch` | The photo does not look like the document's person, or the model is wrong about a tricky portrait (artwork, heavy filters) | Human review. Never auto-reject on this alone | "Please take a fresh selfie in good light" |
 | Any row `partial` | Near-match: multi-part names, age inside the slack, an `X` sex marker | Your call; usually continue | (nothing) |
@@ -347,6 +363,6 @@ temporary files. Two further boundaries to choose deliberately: the
 OCR text to the endpoint named in `BLITZID_LLM_BASE_URL`, and tracing
 exports spans (including that text) to Langfuse when the `LANGFUSE_*`
 keys are set. Point both at infrastructure you trust with document
-data. The face attributes include race: keep them out of eligibility
-and risk decisions (they are a protected characteristic in most
-jurisdictions), and store them as display metadata at most.
+data. Face attributes (age band and gender) are model estimates: keep
+them out of eligibility and risk decisions, and store them as display
+metadata at most.

@@ -3,6 +3,13 @@
 .kilo
 .env
 models/
+# Model weights are never part of the build context
+**/*.onnx
+**/*.pt
+**/*.pth
+**/*.safetensors
+**/*.tflite
+**/*.gguf
 images/
 results/
 __pycache__/

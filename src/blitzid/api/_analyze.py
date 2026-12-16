@@ -45,7 +45,7 @@ class Engines:
     verification, and document-crop paths), ``verifier_lock`` the SFace
     recognizer's OpenCV DNN network, ``ocr_lock`` the RapidOCR pipeline
     (its one text pass per job feeds the OCR, MRZ, and structured
-    sections), and ``structured_lock`` the LLM reader. The FairFace and
+    sections), and ``structured_lock`` the LLM reader. The FastFace and
     MiniFASNet passes are plain onnxruntime sessions, which are
     thread-safe, so they run outside any lock, and the zxing-cpp barcode
     decode is a stateless per-call function.
@@ -217,7 +217,7 @@ def _read_attributes(
     reader = engines.attribute_reader
     if reader is None:
         raise ModelError(
-            "attributes analysis requires the YuNet detector and FairFace weights"
+            "attributes analysis requires the YuNet detector and FastFace weights"
         )
 
     def _load() -> list[FaceAttributes]:
@@ -268,7 +268,7 @@ def _run_face(
 def _run_attributes(
     img: np.ndarray, engines: Engines, memo: dict[str, Any]
 ) -> dict[str, Any]:
-    """Build the attributes section (age group, gender, race per face)."""
+    """Build the attributes section (age group and gender per face)."""
     attributes = _read_attributes(img, engines, memo)
     return {"faces": [asdict(item) for item in attributes]}
 

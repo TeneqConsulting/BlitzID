@@ -3,7 +3,7 @@
 A fast classical pass locates the largest high-contrast convex
 quadrilateral via Canny edges + contour approximation. When that pass
 finds no plausible quad, or a quad with an implausible aspect ratio,
-the DocAligner LC100 ONNX model is used as a fallback, enabled by
+the DocAligner FastViT-T8 ONNX model is used as a fallback, enabled by
 default. :func:`cv2.warpPerspective` lifts the chosen quad into an
 axis-aligned canonical crop at the quad's own aspect ratio (no forced
 ID-1 size). The crop is quality-checked; thresholds are module
@@ -425,7 +425,7 @@ class DocumentCropper:
             call against other threads sharing the same *detector*
             instance (the API injects its per-engine lock here).
         log_level: Logging level for the cropper's logger.
-        deep_fallback: Whether to use the DocAligner LC100 model when
+        deep_fallback: Whether to use the DocAligner FastViT-T8 model when
             the classical pass finds no plausible quad (default True).
             Set False for classical-only behavior.
         model_dir: Where the DocAligner weights live. Defaults to the

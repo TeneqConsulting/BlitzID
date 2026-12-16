@@ -44,6 +44,8 @@ jobs:
         # The compose file binds the API to 127.0.0.1 only (no auth),
         # which works here: this runner built the image and reaches it
         # over the loopback binding. redis needs no pull — it is public.
+        # The API image carries no weights; compose runs the one-shot
+        # models service first to download them into the models volume.
         env:
           BLITZID_IMAGE_TAG: ${{ github.ref_name }}
           # Throwaway credentials for this runner's loopback-only stack.

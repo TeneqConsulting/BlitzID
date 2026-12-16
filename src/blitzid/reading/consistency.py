@@ -14,7 +14,7 @@ The report also carries photo-vs-document rows: the document portrait's
 predicted age band and gender against the document's birth date and sex
 marker. Those rows are advisory by nature (a coarse model over one
 photo), so a disagreement means retake or human review, never an
-automatic rejection. Nothing compares race: documents do not carry it.
+automatic rejection. Attributes are not compared beyond age and gender.
 
 Pure functions over already-parsed records: no models, no I/O.
 """
