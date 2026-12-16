@@ -42,11 +42,16 @@ class FakeAuth:
         self.error = error
         self.ready_value = ready
         self.charge_flags: list[bool] = []
+        self.rate_flags: list[bool] = []
 
     def authenticate_and_enforce(
-        self, authorization: str | None, charge_quota: bool = True
+        self,
+        authorization: str | None,
+        charge_quota: bool = True,
+        charge_rate: bool = True,
     ) -> tuple[dict[str, Any], datetime]:
         self.charge_flags.append(charge_quota)
+        self.rate_flags.append(charge_rate)
         if self.error is not None:
             raise self.error
         if authorization != VALID_KEY:
@@ -126,7 +131,59 @@ def test_health_detail_check_is_quota_free(auth_client: TestClient) -> None:
     auth_client.app.state.api_auth = fake
     auth_client.get("/v1/health", headers={"Authorization": VALID_KEY})
     assert fake.charge_flags == [False]
+    assert fake.rate_flags == [False]
     assert fake.recorded == []
+
+
+def test_health_authentication_skips_rate_and_quota_counters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    secret = "s" * 43
+    record = {
+        "key_id": "key-id",
+        "org_id": "org-test",
+        "prefix": "abcdefgh",
+        "secret_hash": _auth._hash_secret(secret),
+        "revoked_at": None,
+        "expires_at": None,
+        "plan": next(iter(PLAN_LIMITS)),
+        "subscription_status": "active",
+        "current_period_end": None,
+        "cancel_at": None,
+        "grace_until": None,
+    }
+    monkeypatch.setattr(resolver, "_resolve_record", lambda _prefix, _now: record)
+    resolved = resolver.authenticate_and_enforce(
+        VALID_KEY, charge_quota=False, charge_rate=False
+    )
+    assert resolved is not None
+    keys = list(resolver._redis.keys())
+    assert not [k for k in keys if k.startswith(("rl:", "quota:"))]
+    resolver.authenticate_and_enforce(VALID_KEY, charge_quota=False)
+    keys = list(resolver._redis.keys())
+    assert [k for k in keys if k.startswith("rl:")]
+    assert not [k for k in keys if k.startswith("quota:")]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/v1/analyze", "/v1/crop", "/v1/verify", "/v1/liveness/session"],
+)
+def test_auth_runs_before_multipart_body_parsing(
+    auth_client: TestClient, path: str
+) -> None:
+    malformed = b"--b\r\nContent-Disposition: form-data\r\n\r\nx\r\n--b--\r\n"
+    headers = {"Content-Type": "multipart/form-data; boundary=b"}
+    unauthorized = auth_client.post(path, content=malformed, headers=headers)
+    assert unauthorized.status_code == 401
+    with_bad_key = auth_client.post(
+        path,
+        content=malformed,
+        headers={**headers, "Authorization": "Bearer blz_live_abcdefgh." + "x" * 43},
+    )
+    assert with_bad_key.status_code == 401
 
 
 def test_protected_route_requires_a_key(auth_client: TestClient) -> None:
@@ -189,9 +246,13 @@ class UsageFakeAuth(FakeAuth):
         self.recorded: list[tuple[dict[str, Any], datetime, str]] = []
 
     def authenticate_and_enforce(
-        self, authorization: str | None, charge_quota: bool = True
+        self,
+        authorization: str | None,
+        charge_quota: bool = True,
+        charge_rate: bool = True,
     ) -> tuple[dict[str, Any], datetime]:
         self.charge_flags.append(charge_quota)
+        self.rate_flags.append(charge_rate)
         return (
             {"key_id": "key_id", "org_id": "org-test"},
             datetime(2027, 1, 1, tzinfo=UTC),
@@ -469,7 +530,10 @@ def test_key_record_without_an_organization_fails_closed(
 ) -> None:
     class OrglessAuth(FakeAuth):
         def authenticate_and_enforce(
-            self, authorization: str | None, charge_quota: bool = True
+            self,
+            authorization: str | None,
+            charge_quota: bool = True,
+            charge_rate: bool = True,
         ) -> tuple[dict[str, Any], datetime]:
             return {"key_id": "key-id"}, datetime(2027, 1, 1, tzinfo=UTC)
 
@@ -489,7 +553,10 @@ class OrgFakeAuth:
     }
 
     def authenticate_and_enforce(
-        self, authorization: str | None, charge_quota: bool = True
+        self,
+        authorization: str | None,
+        charge_quota: bool = True,
+        charge_rate: bool = True,
     ) -> tuple[dict[str, Any], datetime]:
         org = self._ORG_BY_KEY.get(authorization or "")
         if org is None:

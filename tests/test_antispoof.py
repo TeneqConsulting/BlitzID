@@ -14,6 +14,7 @@ import pytest
 from onnxruntime.capi.onnxruntime_pybind11_state import RuntimeException
 
 from blitzid import AntiSpoofReader, AntiSpoofResult, Face, ModelError
+from blitzid.exceptions import ImageError
 from blitzid.face._antispoof import ANTISPOOF_INPUT_SIZE, to_blob
 
 
@@ -30,6 +31,11 @@ class TestToBlob:
         img = np.zeros((60, 80, 3), dtype=np.uint8)
         blob = to_blob(img, (70, 50, 20, 10))
         assert blob.shape[2:] == ANTISPOOF_INPUT_SIZE[::-1]
+
+    def test_fully_outside_box_is_rejected(self) -> None:
+        img = np.zeros((60, 80, 3), dtype=np.uint8)
+        with pytest.raises(ImageError, match="outside the image"):
+            to_blob(img, (200, 200, 20, 20))
 
 
 class TestReader:

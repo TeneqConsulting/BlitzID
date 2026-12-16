@@ -28,9 +28,9 @@ python scripts/download_models.py --models-dir /models
   (fallback when the classical crop finds no plausible quad, ~4.7 MB);
   managed by `ModelManager` with the `filename`/`url`/`sha256`
   overrides.
-- `rapidocr/` — PP-OCR text detection, direction classification, and text
-  recognition models (core dependency); managed by RapidOCR's downloader,
-  redirected from its in-package default.
+- `rapidocr/` — PP-OCRv6 small text detection and recognition plus the
+  PP-OCR mobile direction classifier (core dependency); managed by
+  RapidOCR's downloader, redirected from its in-package default.
 
 The YuNet, SFace, FairFace, MiniFASNet, and DocAligner downloads are
 verified against pinned SHA-256 digests before being moved into place;

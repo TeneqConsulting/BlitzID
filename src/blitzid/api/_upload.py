@@ -49,6 +49,26 @@ def decode_image_bytes(data: bytes) -> np.ndarray | None:
         return None
 
 
+def _decode_reduced_image_bytes(data: bytes) -> np.ndarray | None:
+    """Decode at 1/4 scale to prove the stream decodes with less work."""
+    if not data:
+        return None
+    try:
+        return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_REDUCED_COLOR_4)
+    except cv2.error:
+        return None
+
+
+def _invalid_image_bytes() -> HTTPException:
+    """Build the 400 for undecodable or out-of-bounds image bytes."""
+    return HTTPException(
+        400,
+        "undecodable or out-of-bounds image bytes; "
+        f"accepted image formats: {ACCEPTED_IMAGE_FORMATS} "
+        f"({MIN_DIMENSION}-{MAX_DIMENSION} px per side)",
+    )
+
+
 def dims_within_bounds(img: np.ndarray) -> bool:
     """Whether the image dimensions match the library's bounds."""
     try:
@@ -109,8 +129,18 @@ def validate_analyze_upload(data: bytes, max_bytes: int) -> None:
     """
     if is_pdf_bytes(data):
         validate_pdf_upload(data, max_bytes)
-    else:
-        validate_image_upload(data, max_bytes)
+        return
+    _check_upload_size(data, max_bytes)
+    try:
+        preflight_encoded_image(data)
+    except ImageError as e:
+        raise HTTPException(400, str(e)) from e
+    # The worker decodes the full image again; here it is enough to prove
+    # the stream is decodable. Reduced decode skips three quarters of the
+    # DCT/IDCT work and memory. Formats without reduced decoding fall back
+    # to a full decode so valid images are never rejected.
+    if _decode_reduced_image_bytes(data) is None and decode_image_bytes(data) is None:
+        raise _invalid_image_bytes()
 
 
 def validate_pdf_upload(data: bytes, max_bytes: int) -> int:
@@ -168,10 +198,5 @@ def validate_image_upload(data: bytes, max_bytes: int) -> np.ndarray:
         raise HTTPException(400, str(e)) from e
     img = decode_image_bytes(data)
     if img is None or not dims_within_bounds(img):
-        raise HTTPException(
-            400,
-            "undecodable or out-of-bounds image bytes; "
-            f"accepted image formats: {ACCEPTED_IMAGE_FORMATS} "
-            f"({MIN_DIMENSION}-{MAX_DIMENSION} px per side)",
-        )
+        raise _invalid_image_bytes()
     return img

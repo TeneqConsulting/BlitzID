@@ -178,7 +178,10 @@ class PostgresApiAuth:
         return True
 
     def authenticate_and_enforce(
-        self, authorization: str | None, charge_quota: bool = True
+        self,
+        authorization: str | None,
+        charge_quota: bool = True,
+        charge_rate: bool = True,
     ) -> tuple[dict[str, Any], datetime] | None:
         """Authenticate a key and enforce plan, rate, and quota limits.
 
@@ -186,6 +189,9 @@ class PostgresApiAuth:
             authorization: The raw ``Authorization`` header value.
             charge_quota: Whether the request consumes the monthly quota.
                 Free endpoints (job polling) pass False.
+            charge_rate: Whether the request counts against the per-minute
+                rate limit. Health detail checks pass False so monitoring
+                does not consume a key's rate budget.
 
         Returns:
             The cached key record and request time when the key is valid,
@@ -217,6 +223,8 @@ class PostgresApiAuth:
         quota, per_minute = PLAN_LIMITS[str(record["plan"])]
         if not charge_quota:
             quota = None
+        if not charge_rate:
+            per_minute = None
         self._enforce_limits(record, quota, per_minute, now)
         return record, now
 

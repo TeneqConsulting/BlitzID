@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from blitzid._image import ImageInput, load_image
-from blitzid._models import default_model_dir
+from blitzid._models import default_intra_op_threads, default_model_dir
 from blitzid.exceptions import BlitzIDError, ModelError
 
 if TYPE_CHECKING:
@@ -159,8 +159,15 @@ class RapidOCRReader:
             ) from e
 
         self.logger.info("Initializing RapidOCR (model dir: %s)", self.model_dir)
+        threads = default_intra_op_threads()
         try:
-            return RapidOCR(params={"Global.model_root_dir": str(self.model_dir)})
+            return RapidOCR(
+                params={
+                    "Global.model_root_dir": str(self.model_dir),
+                    "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+                    "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+                }
+            )
         except Exception as e:
             raise ModelError(
                 f"Failed to initialize RapidOCR ({type(e).__name__})"

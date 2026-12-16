@@ -14,16 +14,17 @@ No GPU and no CUDA stack: every built-in model runs on CPU — OpenCV's
 DNN backend for YuNet/SFace and onnxruntime's CPU provider for PP-OCR
 and the attribute/anti-spoof classifiers. Face detection takes
 single-digit milliseconds per image on a laptop, and the weights
-(YuNet, SFace, FairFace, MiniFASNet, PP-OCR) download on first use.
+(YuNet, SFace, FairFace, MiniFASNet, DocAligner, PP-OCR) download on
+first use.
 Structured extraction calls an OpenAI-compatible endpoint you choose; a
 local CPU server is enough, so a GPU remains optional. Faces, ID
 photos, and document scans are biometric PII, so the built-in pipeline
 never sends them anywhere. All built-in inference runs in your process.
 Structured extraction sends only the OCR text to the endpoint you
 configure, and optional Langfuse tracing exports those spans to the
-Langfuse instance you choose. After HTTP parsing, job payloads and
-results stay in RAM-only Redis; Starlette may spool multipart uploads
-over 1 MiB through temporary files before the endpoint receives them.
+Langfuse instance you choose. Upload parts are parsed after auth into
+bounded in-memory buffers (never written to temporary files), and job
+payloads and results stay in RAM-only Redis.
 
 ## Why blitzid
 
@@ -402,26 +403,30 @@ release images, `null` when unspecified). OpenAPI reports the same package
 version. Engine flags indicate initialization, not an inference or LLM
 connectivity check. On the hosted API, the flags, job counts, `revision`,
 `redis`, and `auth` fields are visible only with a valid API key
-(quota-free); anonymous callers get `status` and `version` with the status
-code still carrying the verdict.
+(quota- and rate-free); anonymous callers get `status` and `version` with
+the status code still carrying the verdict.
 
-Privacy: after HTTP parsing, job payloads and results live in RAM. They
-are stored as raw image bytes (never base64-inflated), Redis runs with
-persistence disabled, and results are claim-once and TTL-bounded.
-The body-limit middleware rejects declared-oversized bodies before
-Starlette parses them and aborts chunked bodies while they stream, so a
-client cannot spool unlimited multipart data; a per-process ingest
-semaphore bounds simultaneous decodes. Accepting a body is not a
-promise that it will decode: encoded image
-headers are size-checked before OpenCV allocates pixels, with a 40 MP
-decoded-pixel budget. Worst-case Redis memory is bounded by the upload
-cap times the queue and TTL windows. Knobs live in
+Privacy: auth runs before the multipart body is parsed, upload parts
+stay in bounded in-memory buffers (no temporary files), and job payloads
+and results live in RAM. They are stored as raw image bytes (never
+base64-inflated), Redis runs with persistence disabled, and results are
+claim-once and TTL-bounded. The body-limit middleware rejects
+declared-oversized bodies before parsing and aborts chunked bodies while
+they stream; the bounded multipart parser caps each file at the upload
+limit and each text field at 64 KiB, and restricts the multipart charset
+to UTF-8/Latin-1. Per-process semaphores bound simultaneous multipart
+parses and decodes (both sized by `BLITZID_API_MAX_INGEST_CONCURRENCY`). Accepting a body is not a promise that it
+will decode: encoded image headers are size-checked before OpenCV
+allocates pixels, with a 40 MP decoded-pixel budget. `/v1/analyze`
+validates image uploads with a 1/4-scale decode (the worker decodes the
+full image). Worst-case Redis memory is bounded by the upload cap times
+the queue and TTL windows. Knobs live in
 [`.env.example`](.env.example) (`BLITZID_API_REDIS_URL`,
 `BLITZID_API_MAX_UPLOAD_MB`, `BLITZID_API_JOB_TTL_SECONDS`,
 `BLITZID_API_MAX_QUEUED_JOBS`, `BLITZID_API_MAX_CONCURRENT_JOBS`,
 `BLITZID_API_MAX_INGEST_CONCURRENCY`, `BLITZID_API_JOB_TIMEOUT_SECONDS`,
 `BLITZID_API_JOB_LEASE_SECONDS`, `BLITZID_API_CROP_ALLOW_DOWNLOADS`,
-`BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE`). Every `v*` tag push publishes
+`BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE`, `BLITZID_API_CV_THREADS`). Every `v*` tag push publishes
 `ghcr.io/malvavisc0/blitzid` (amd64), gated on the full CI gate plus a
 compose smoke test. The GHCR package is public.
 
@@ -574,7 +579,8 @@ large peripheral face cannot outweigh a contained one).
 
 Defined in [`reading/ocr.py`](src/blitzid/reading/ocr.py).
 Reads text lines from document images via
-RapidOCR (PP-OCR ONNX models on onnxruntime CPU).
+RapidOCR (PP-OCR ONNX models on onnxruntime CPU; intra-op threads capped
+at `min(16, CPUs)`).
 
 | Method | Description |
 |---|---|
@@ -864,10 +870,11 @@ template by their five YuNet landmarks, embedded, and compared by
 cosine similarity against the decision threshold. The same no-fallback
 rule applies.
 
-`RapidOCRReader` runs RapidOCR's **PP-OCR** ONNX models (detection,
-classification, recognition) through onnxruntime's CPU provider. The
-FairFace attribute model and MiniFASNet anti-spoof model use the same
-onnxruntime CPU profile.
+`RapidOCRReader` runs RapidOCR's **PP-OCR** ONNX models (RapidOCR 3.10
+defaults: PP-OCRv6 small detection/recognition plus the PP-OCR mobile
+direction classifier) through onnxruntime's CPU provider with bounded
+intra-op threads. The FairFace attribute model and MiniFASNet
+anti-spoof model use the same onnxruntime CPU profile.
 
 Weights live in the default models dir: `BLITZID_MODELS_DIR` when set,
 else `user_cache_dir("blitzid")/models/`. Pre-fetch everything for a
@@ -883,15 +890,17 @@ is the median of 5 constructions):
 
 | Pipeline | Benchmark | Init (ms) | Median (ms) |
 |---|---|---|---|
-| fast | `detect_face` (specimen ID card) | 2.5 | 8.8 |
-| balanced | `detect_face` (specimen ID card) | 2.4 | 12.4 |
-| accurate | `detect_face` (specimen ID card) | 2.4 | 11.6 |
-| balanced | `detect_face_with_metrics` (cache hit) | — | 3.3 |
-| FaceVerifier | `verify` (specimen ID card, same image twice) | 35.7 | 27.8 |
-| DocumentCropper | `crop` (German ID, classical fast path) | 27.9 | 26.9 |
-| DocumentCropper | `crop` (NYS license, DocAligner fallback) | 155.0 | 125.9 |
-| RapidOCRReader | `read` (specimen ID card) | 771.4 | 563.7 |
-| MRZReader | `read` (specimen ID card) | 575.8 | 545.8 |
+| fast | `detect_face` (specimen ID card) | 2.9 | 8.4 |
+| balanced | `detect_face` (specimen ID card) | 2.8 | 12.1 |
+| accurate | `detect_face` (specimen ID card) | 2.6 | 10.7 |
+| balanced | `detect_face_with_metrics` (cache hit) | — | 3.6 |
+| FaceVerifier | `verify` (specimen ID card, same image twice) | 58.8 | 25.3 |
+| FaceAttributeReader | `read` (detect + FairFace attributes) | 95.7 | 19.9 |
+| AntiSpoofReader | `read` (detect + MiniFASNet anti-spoof) | 10.0 | 13.4 |
+| DocumentCropper | `crop` (German ID, classical fast path) | 8.9 | 7.3 |
+| DocumentCropper | `crop` (NYS license, DocAligner fallback) | 72.7 | 47.2 |
+| RapidOCRReader | `read` (specimen ID card) | 576.3 | 482.6 |
+| MRZReader | `read` (specimen ID card) | 476.8 | 468.3 |
 
 For the NYS crop row, init includes the first lazy DocAligner load and
 the median includes the classical pass plus the fallback. Production
@@ -902,10 +911,15 @@ The benchmark reports the CPU model automatically, so results files in
 `results/` carry the same context. Re-run locally with
 `uv run python scripts/benchmark.py --markdown`. Numbers vary by machine: treat
 them as ballpark figures, not guarantees. The detector and recognizer
-run in OpenCV's CPU DNN engine; the onnxruntime sessions (OCR,
-attributes, anti-spoof) are created without intra-op spin-waiting
-(`session.intra_op.allow_spinning=0`), so they do not steal cores from
-the OpenCV passes.
+run in OpenCV's CPU DNN engine; the HTTP API pins OpenCV to 8 threads
+(`BLITZID_API_CV_THREADS`, clamped to CPU count) so small kernels do not
+oversubscribe large hosts — library callers can call
+`cv2.setNumThreads(4)` themselves for similar gains. In-house
+onnxruntime sessions cap intra-op threads (16, or 4 for the tiny
+MiniFASNet and DocAligner models), use sequential execution with all
+graph optimizations, and disable intra-op spin-waiting
+(`session.intra_op.allow_spinning=0`). RapidOCR's OCR sessions cap
+intra-op threads at `min(16, CPUs)` with one inter-op thread.
 
 ## Demo
 

@@ -7,15 +7,23 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import MagicMock, patch
 
+import onnxruntime as ort
 import pytest
 
-from blitzid._models import ModelManager, default_model_dir, session_options
+from blitzid._models import (
+    ModelManager,
+    default_intra_op_threads,
+    default_model_dir,
+    session_options,
+    usable_cpu_count,
+)
 from blitzid.exceptions import ModelError
 from blitzid.face._sface import SFACE_MODEL_FILENAME, SFACE_MODEL_URL
 from blitzid.face._yunet import YUNET_MODEL_FILENAME
@@ -199,14 +207,50 @@ class TestModelManager:
             "0"
         )
 
-    def test_session_options_disable_spinning_only(self) -> None:
-        """Thread counts stay at onnxruntime's defaults; only spinning is off."""
+    def test_session_options_tune_the_cpu_profile(self) -> None:
+        """Threads are capped, sequential, fully optimized, and not spinning."""
         options = session_options()
-        assert options.intra_op_num_threads == 0
-        assert options.inter_op_num_threads == 0
+        assert options.intra_op_num_threads == default_intra_op_threads(16)
+        assert options.inter_op_num_threads == 1
+        assert options.execution_mode == ort.ExecutionMode.ORT_SEQUENTIAL
+        assert (
+            options.graph_optimization_level
+            == ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        )
         assert options.get_session_config_entry("session.intra_op.allow_spinning") == (
             "0"
         )
+
+    def test_session_options_cap_small_models_and_available_cpus(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert session_options(
+            intra_op_threads=4
+        ).intra_op_num_threads == default_intra_op_threads(4)
+        monkeypatch.setattr("blitzid._models.usable_cpu_count", lambda: 2)
+        assert session_options(intra_op_threads=4).intra_op_num_threads == 2
+
+    def test_usable_cpu_count_honors_affinity_and_cgroup(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            os, "sched_getaffinity", lambda _pid: {0, 1, 2, 3}, raising=False
+        )
+        monkeypatch.setattr("blitzid._models._cgroup_cpu_quota", lambda: None)
+        assert usable_cpu_count() == 4
+        monkeypatch.setattr("blitzid._models._cgroup_cpu_quota", lambda: 2)
+        assert usable_cpu_count() == 2
+
+    def test_usable_cpu_count_falls_back_to_os_cpu_count(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def no_affinity(_pid: int) -> set[int]:
+            raise OSError("unsupported")
+
+        monkeypatch.setattr(os, "sched_getaffinity", no_affinity, raising=False)
+        monkeypatch.setattr("blitzid._models._cgroup_cpu_quota", lambda: None)
+        monkeypatch.setattr("blitzid._models.os.cpu_count", lambda: 6)
+        assert usable_cpu_count() == 6
 
     def test_load_session_failure_raises(self, tmp_path: Path) -> None:
         """A corrupt model file fails fast with ModelError."""

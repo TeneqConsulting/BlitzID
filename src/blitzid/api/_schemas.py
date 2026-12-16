@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -154,8 +156,8 @@ class FaceItem(BaseModel):
 
     bbox: list[int] = Field(description="`[x, y, w, h]` box in source pixels.")
     confidence: float = Field(description="Detector confidence.")
-    landmarks: list[list[int]] = Field(
-        description="Five landmark points as `[x, y]` pairs."
+    landmarks: list[list[float]] = Field(
+        description="Five landmark points as `[x, y]` pairs (subpixel coordinates)."
     )
     crop_base64: str = Field(description="JPEG face crop, base64-encoded.")
 
@@ -404,3 +406,100 @@ class JobResponse(AnalysisSections):
             "sections at the top level."
         ),
     )
+
+
+def _binary_field(title: str, description: str) -> dict[str, Any]:
+    """Build an OpenAPI binary upload field schema."""
+    return {
+        "type": "string",
+        "format": "binary",
+        "contentMediaType": "application/octet-stream",
+        "title": title,
+        "description": description,
+    }
+
+
+UPLOAD_REQUEST_SCHEMAS: Mapping[str, dict[str, Any]] = MappingProxyType(
+    {
+        "AnalyzeUpload": {
+            "properties": {
+                "image": _binary_field("Image", "Image or PDF to analyze."),
+                "types": {
+                    "anyOf": [
+                        {"items": {"type": "string"}, "type": "array"},
+                        {"type": "null"},
+                    ],
+                    "title": "Types",
+                    "description": (
+                        "Analysis types, repeated or comma-separated (e.g. `ocr,mrz`)."
+                    ),
+                    "examples": [["ocr", "mrz"]],
+                },
+            },
+            "type": "object",
+            "required": ["image"],
+            "title": "AnalyzeUpload",
+        },
+        "CropUpload": {
+            "properties": {
+                "image": _binary_field("Image", "Document photo to crop."),
+                "side": {
+                    "type": "string",
+                    "title": "Side",
+                    "description": "Document side: `front`, `back`, or `unknown`.",
+                    "default": "unknown",
+                },
+            },
+            "type": "object",
+            "required": ["image"],
+            "title": "CropUpload",
+        },
+        "VerifyUpload": {
+            "properties": {
+                "image1": _binary_field("Image1", "First image (e.g. the selfie)."),
+                "image2": _binary_field(
+                    "Image2", "Second image (e.g. the document portrait)."
+                ),
+                "threshold": {
+                    "anyOf": [
+                        {"type": "number"},
+                        {"type": "null"},
+                    ],
+                    "title": "Threshold",
+                    "description": (
+                        "Override the backend threshold; `verified` becomes "
+                        "`similarity >= threshold`."
+                    ),
+                },
+                "face1_bbox": {
+                    "anyOf": [{"type": "string"}, {"type": "null"}],
+                    "title": "Face1 Bbox",
+                    "description": "Pin a face in `image1` as `x,y,w,h` pixels.",
+                },
+                "face2_bbox": {
+                    "anyOf": [{"type": "string"}, {"type": "null"}],
+                    "title": "Face2 Bbox",
+                    "description": "Pin a face in `image2` as `x,y,w,h` pixels.",
+                },
+            },
+            "type": "object",
+            "required": ["image1", "image2"],
+            "title": "VerifyUpload",
+        },
+        "LivenessFrames": {
+            "properties": {
+                "challenge_id": {
+                    "type": "string",
+                    "title": "Challenge Id",
+                    "description": "Challenge id from `POST /v1/liveness/challenge`.",
+                },
+                "frame1": _binary_field("Frame1", "Capture frame 1 of 3."),
+                "frame2": _binary_field("Frame2", "Capture frame 2 of 3."),
+                "frame3": _binary_field("Frame3", "Capture frame 3 of 3."),
+            },
+            "type": "object",
+            "required": ["challenge_id", "frame1", "frame2", "frame3"],
+            "title": "LivenessFrames",
+        },
+    }
+)

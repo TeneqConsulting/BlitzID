@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 from blitzid import BlitzIDError, ModelError, OCRText, RapidOCRReader
+from blitzid._models import default_intra_op_threads
 from blitzid.reading.ocr import _polygon_to_xywh, _to_ocr_texts
 
 SPECIMEN = Path(__file__).parent.parent / "images" / "bub_der_personalausweis_kopie.jpg"
@@ -71,6 +72,29 @@ class TestMissingDependency:
         monkeypatch.setitem(sys.modules, "rapidocr", None)
         with pytest.raises(BlitzIDError, match="required dependency"):
             RapidOCRReader()
+
+    def test_engine_is_created_with_bounded_cpu_threads(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from types import ModuleType
+
+        captured: dict[str, object] = {}
+
+        class FakeRapidOCR:
+            def __init__(self, params: dict[str, object]) -> None:
+                captured.update(params)
+
+        fake = ModuleType("rapidocr")
+        fake.RapidOCR = FakeRapidOCR
+        monkeypatch.setitem(sys.modules, "rapidocr", fake)
+        reader = RapidOCRReader(model_dir=tmp_path)
+        assert reader.engine is not None
+        assert captured["Global.model_root_dir"] == str(tmp_path)
+        assert (
+            captured["EngineConfig.onnxruntime.intra_op_num_threads"]
+            == default_intra_op_threads()
+        )
+        assert captured["EngineConfig.onnxruntime.inter_op_num_threads"] == 1
 
 
 def _stub_reader(engine: object) -> RapidOCRReader:

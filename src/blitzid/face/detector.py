@@ -266,20 +266,20 @@ class FaceDetectorDNN:
         """
         if img.ndim != 3 or img.shape[2] != 3 or img.dtype != np.uint8:
             raise BlitzIDError("detect_from_array requires an HWC uint8 BGR array")
-        start = time.time()
+        start = time.perf_counter()
         if self._cache is not None:
             key = compute_hash(img)
             cached = self._cache.get(key)
             if cached is not None:
                 self.logger.debug("Cache hit for key: %s...", key[:8])
-                return cached, time.time() - start, True
+                return cached, time.perf_counter() - start, True
 
         faces = self._postprocess(
             self._run_detection_multi_scale(img)
             if self.multi_scale
             else self._run_detection(img)
         )
-        elapsed = time.time() - start
+        elapsed = time.perf_counter() - start
 
         if self._cache is not None:
             self._cache.put(key, faces)

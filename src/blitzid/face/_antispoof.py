@@ -25,7 +25,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from blitzid._image import ImageInput, load_image
-from blitzid._models import ModelManager
+from blitzid._models import SMALL_MODEL_INTRA_OP_THREADS, ModelManager
 from blitzid.exceptions import ImageError, ModelError
 from blitzid.face._attributes import _softmax
 from blitzid.face._face import Face
@@ -64,6 +64,38 @@ class AntiSpoofResult:
     screen_score: float
 
 
+def _validate_face_box(
+    height: int, width: int, bbox: tuple[int, int, int, int]
+) -> None:
+    """Reject a face box that is empty or entirely outside the image."""
+    x, y, box_w, box_h = bbox
+    empty = box_w <= 0 or box_h <= 0
+    too_small = height < 2 or width < 2
+    outside = x >= width or y >= height or x + box_w <= 0 or y + box_h <= 0
+    if empty or too_small or outside:
+        raise ImageError("Face box is empty or outside the image")
+
+
+def _slide_span(start: float, end: float, limit: int) -> tuple[float, float]:
+    """Slide a ``[start, end]`` span into ``[0, limit - 1]`` without shrinking.
+
+    Args:
+        start: Lower edge of the span in pixels.
+        end: Upper edge of the span in pixels.
+        limit: Image extent along this axis.
+
+    Returns:
+        The shifted span, preserving its width.
+    """
+    if start < 0:
+        end -= start
+        start = 0.0
+    if end > limit - 1:
+        start -= end - limit + 1
+        end = float(limit - 1)
+    return start, end
+
+
 def _crop_patch(
     img: NDArray[np.uint8], bbox: tuple[int, int, int, int]
 ) -> NDArray[np.uint8]:
@@ -73,28 +105,13 @@ def _crop_patch(
     the same boundary handling as the model's reference code.
     """
     height, width = img.shape[:2]
+    _validate_face_box(height, width, bbox)
     x, y, box_w, box_h = bbox
-    if height < 2 or width < 2 or box_w <= 0 or box_h <= 0:
-        raise ImageError("Face box is empty or outside the image")
     scale = min((height - 1) / box_h, min((width - 1) / box_w, ANTISPOOF_CROP_SCALE))
     new_w, new_h = box_w * scale, box_h * scale
     center_x, center_y = box_w / 2 + x, box_h / 2 + y
-    x1 = center_x - new_w / 2
-    y1 = center_y - new_h / 2
-    x2 = center_x + new_w / 2
-    y2 = center_y + new_h / 2
-    if x1 < 0:
-        x2 -= x1
-        x1 = 0.0
-    if y1 < 0:
-        y2 -= y1
-        y1 = 0.0
-    if x2 > width - 1:
-        x1 -= x2 - width + 1
-        x2 = float(width - 1)
-    if y2 > height - 1:
-        y1 -= y2 - height + 1
-        y2 = float(height - 1)
+    x1, x2 = _slide_span(center_x - new_w / 2, center_x + new_w / 2, width)
+    y1, y2 = _slide_span(center_y - new_h / 2, center_y + new_h / 2, height)
     return img[int(y1) : int(y2) + 1, int(x1) : int(x2) + 1]
 
 
@@ -102,9 +119,13 @@ def to_blob(
     img: NDArray[np.uint8], bbox: tuple[int, int, int, int]
 ) -> NDArray[np.float32]:
     """Build the model's ``(1, 3, 80, 80)`` blob: BGR, raw 0-255."""
-    patch = cv2.resize(_crop_patch(img, bbox), ANTISPOOF_INPUT_SIZE)
+    patch = _crop_patch(img, bbox)
+    try:
+        resized = cv2.resize(patch, ANTISPOOF_INPUT_SIZE)
+    except cv2.error as exc:
+        raise ImageError(f"Anti-spoof crop failed ({type(exc).__name__})") from exc
     return np.ascontiguousarray(
-        np.expand_dims(patch.astype(np.float32).transpose(2, 0, 1), axis=0)
+        np.expand_dims(resized.astype(np.float32).transpose(2, 0, 1), axis=0)
     )
 
 
@@ -151,7 +172,9 @@ class AntiSpoofReader:
             url=ANTISPOOF_MODEL_URL,
             sha256=ANTISPOOF_MODEL_SHA256,
         )
-        self.session = self.model_manager.load_session()
+        self.session = self.model_manager.load_session(
+            intra_op_threads=SMALL_MODEL_INTRA_OP_THREADS
+        )
         self._input_name = self.session.get_inputs()[0].name
 
     def read(self, image_input: ImageInput) -> list[AntiSpoofResult]:

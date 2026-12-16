@@ -15,6 +15,7 @@ from onnxruntime.capi.onnxruntime_pybind11_state import RuntimeException
 
 from blitzid import Face, FaceAttributeReader, FaceAttributes, ModelError
 from blitzid._image import crop_with_padding
+from blitzid.exceptions import ImageError
 from blitzid.face._attributes import (
     AGE_GROUPS,
     ATTRIBUTE_INPUT_SIZE,
@@ -45,6 +46,11 @@ class TestToBlob:
         crop = crop_with_padding(img, (70, 50, 20, 20), 0.25)
         assert crop.shape == (15, 15, 3)
         assert crop_with_padding(img, (0, 0, 80, 60), 0.25).shape == (60, 80, 3)
+
+    def test_fully_outside_box_is_rejected(self) -> None:
+        img = np.zeros((60, 80, 3), dtype=np.uint8)
+        with pytest.raises(ImageError, match="Crop box lies outside the image"):
+            to_blob(img, (200, 200, 20, 20))
 
 
 class TestSoftmax:

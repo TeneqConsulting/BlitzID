@@ -246,6 +246,12 @@ def _detect_document_quad(img: np.ndarray) -> tuple[tuple[int, int], ...] | None
     best: tuple[tuple[int, int], ...] | None = None
     best_area = min_area
     for contour in contours:
+        _, _, box_w, box_h = cv2.boundingRect(contour)
+        # A quad's corners are contour points, so its area cannot exceed
+        # the contour bounding box; skip polygon approximation when it
+        # cannot beat the current best.
+        if box_w * box_h < best_area:
+            continue
         quad = _approx_quad(contour)
         if quad is None:
             continue

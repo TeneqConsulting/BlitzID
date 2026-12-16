@@ -33,17 +33,134 @@ from blitzid.face._yunet import (
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
 #: Hard cap on a downloaded model; model weights are well below this.
 MAX_MODEL_BYTES = 512 * 1024 * 1024
+#: Default intra-op thread cap for in-house ONNX sessions. Beyond this,
+#: thread wake-up and barrier costs outweigh the extra parallelism on the
+#: 112-256 px inputs these models see.
+DEFAULT_INTRA_OP_THREADS = 16
+#: Thread cap for tiny classifiers/regressors: fewer threads are faster
+#: when the whole kernel is milliseconds of work.
+SMALL_MODEL_INTRA_OP_THREADS = 4
 
 
-def session_options() -> ort.SessionOptions:
+def _cgroup_v2_relative_path(line: str) -> str:
+    """Return the cgroup v2 path from one ``/proc/self/cgroup`` line."""
+    parts = line.split("::", 1)
+    if len(parts) != 2:
+        return ""
+    return parts[1].strip().lstrip("/")
+
+
+def _cgroup_v2_paths() -> list[Path]:
+    """Return candidate cgroup v2 ``cpu.max`` paths, relative first."""
+    candidates = [Path("/sys/fs/cgroup/cpu.max")]
+    try:
+        lines = Path("/proc/self/cgroup").read_text().splitlines()
+    except OSError:
+        return candidates
+    for line in lines:
+        relative = _cgroup_v2_relative_path(line)
+        if relative:
+            candidates.insert(0, Path("/sys/fs/cgroup") / relative / "cpu.max")
+    return candidates
+
+
+def _parse_cpu_max(text: str) -> int | None:
+    """Return whole CPUs from one ``cpu.max`` file's text, if limited."""
+    fields = text.split()
+    if len(fields) < 2 or fields[0] == "max":
+        return None
+    try:
+        quota, period = int(fields[0]), int(fields[1])
+    except ValueError:
+        return None
+    if quota <= 0 or period <= 0:
+        return None
+    return max(1, quota // period)
+
+
+def _read_cpu_max_file(path: Path) -> int | None:
+    """Return whole CPUs from a readable ``cpu.max`` path, else None."""
+    try:
+        text = path.read_text()
+    except OSError:
+        return None
+    return _parse_cpu_max(text)
+
+
+def _cgroup_cpu_quota() -> int | None:
+    """Return whole CPUs allowed by a cgroup v2 quota, when one is set."""
+    limits: list[int] = []
+    for path in _cgroup_v2_paths():
+        cpus = _read_cpu_max_file(path)
+        if cpus is not None:
+            limits.append(cpus)
+    return min(limits) if limits else None
+
+
+def usable_cpu_count() -> int:
+    """Return CPUs actually available to this process.
+
+    Honors cpuset/affinity (``sched_getaffinity``) and a cgroup v2 CPU
+    quota, falling back to ``os.cpu_count()``. Container CPU limits
+    usually leave ``os.cpu_count()`` reporting the host's CPUs, which
+    would otherwise oversubscribe the thread caps.
+
+    Returns:
+        Available whole CPUs, at least one.
+    """
+    counts: list[int] = []
+    affinity_fn = getattr(os, "sched_getaffinity", None)
+    if affinity_fn is not None:
+        try:
+            affinity = affinity_fn(0)
+        except OSError:
+            affinity = None
+        if affinity:
+            counts.append(len(affinity))
+    quota = _cgroup_cpu_quota()
+    if quota is not None:
+        counts.append(quota)
+    if counts:
+        return max(1, min(counts))
+    return max(1, os.cpu_count() or 1)
+
+
+def default_intra_op_threads(cap: int = DEFAULT_INTRA_OP_THREADS) -> int:
+    """Return *cap* bounded to the machine's available CPUs.
+
+    Args:
+        cap: Maximum intra-op threads to use.
+
+    Returns:
+        At least one thread count, capped by *cap* and usable CPUs.
+    """
+    return max(1, min(cap, usable_cpu_count()))
+
+
+def session_options(
+    intra_op_threads: int = DEFAULT_INTRA_OP_THREADS,
+) -> ort.SessionOptions:
     """Session options shared by every in-house ONNX engine.
 
-    Intra-op threads do not spin-wait between kernels: the attribute and
-    anti-spoof engines run in one process alongside other CPU work, so a
-    pool busy-spinning after its last op only steals cores from the next
-    session.
+    Intra-op threads are capped (``DEFAULT_INTRA_OP_THREADS`` unless a
+    tiny model overrides it with ``SMALL_MODEL_INTRA_OP_THREADS``), run
+    sequentially, use the full graph optimizer, and do not spin-wait
+    between kernels: the engines run in one process alongside other CPU
+    work, so a pool busy-spinning after its last op only steals cores
+    from the next session.
+
+    Args:
+        intra_op_threads: Requested intra-op thread cap; further bounded
+            by the machine's usable CPUs.
+
+    Returns:
+        ONNX Runtime session options for a CPU inference session.
     """
     options = ort.SessionOptions()
+    options.intra_op_num_threads = default_intra_op_threads(intra_op_threads)
+    options.inter_op_num_threads = 1
+    options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return options
 
@@ -153,8 +270,14 @@ class ModelManager:
         self.logger.info("%s not found. Downloading...", self.filename)
         self._download_model()
 
-    def load_session(self) -> ort.InferenceSession:
+    def load_session(
+        self,
+        intra_op_threads: int = DEFAULT_INTRA_OP_THREADS,
+    ) -> ort.InferenceSession:
         """Load the model as a CPU inference session.
+
+        Args:
+            intra_op_threads: Intra-op thread cap for the session.
 
         Raises:
             ModelError: If the model cannot be loaded.
@@ -165,7 +288,7 @@ class ModelManager:
         try:
             return ort.InferenceSession(
                 str(self.model_path),
-                sess_options=session_options(),
+                sess_options=session_options(intra_op_threads),
                 providers=["CPUExecutionProvider"],
             )
         except Exception as e:

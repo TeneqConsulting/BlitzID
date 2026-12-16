@@ -199,7 +199,7 @@ class FaceVerifier:
         Returns:
             :class:`VerificationResult` with similarity and verdict.
         """
-        start = time.time()
+        start = time.perf_counter()
         embedding1 = self.embed(image_input1)
         embedding2 = self.embed(image_input2)
         return self._compare(embedding1, embedding2, start)
@@ -225,7 +225,7 @@ class FaceVerifier:
         Returns:
             :class:`VerificationResult` with similarity and verdict.
         """
-        start = time.time()
+        start = time.perf_counter()
         img1 = load_image(image_input1, self.logger)
         img2 = load_image(image_input2, self.logger)
         embedding1 = self._embed_face(img1, face1)
@@ -290,6 +290,6 @@ class FaceVerifier:
             verified=similarity >= self.threshold,
             similarity=similarity,
             threshold=self.threshold,
-            processing_time=time.time() - start,
+            processing_time=time.perf_counter() - start,
             backend=self.backend,
         )

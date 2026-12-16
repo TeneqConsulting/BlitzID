@@ -8,6 +8,7 @@ variants run behind BLITZID_OCR_INTEGRATION=1 (downloads models).
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import os
@@ -19,7 +20,7 @@ from datetime import date
 from importlib.metadata import version
 from pathlib import Path
 from threading import Barrier, Event, Thread
-from types import MappingProxyType, ModuleType
+from types import MappingProxyType, ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -52,6 +53,7 @@ import fakeredis
 import redis
 from fastapi.testclient import TestClient
 
+from blitzid._models import default_intra_op_threads
 from blitzid.api._analyze import Engines
 from blitzid.api._app import create_app
 from blitzid.api._config import ApiConfig
@@ -828,6 +830,160 @@ class TestSubmitValidation:
             response = client.post(f"{_API}/analyze", data={"types": "face"})
             assert response.status_code == 422
 
+    def test_malformed_multipart_400(self) -> None:
+        with _client(store=MemoryJobStore()) as client:
+            response = client.post(
+                f"{_API}/analyze",
+                content=(
+                    b"--b\r\nContent-Disposition: form-data\r\n\r\nx\r\n--b--\r\n"
+                ),
+                headers={"Content-Type": "multipart/form-data; boundary=b"},
+            )
+        assert response.status_code == 400
+
+    def test_unsupported_multipart_charset_400(self) -> None:
+        body = (
+            b'--b\r\nContent-Disposition: form-data; name="image"; '
+            b'filename="\x82\x81\x80"\r\n'
+            b"Content-Type: image/png\r\n\r\nabc\r\n--b--\r\n"
+        )
+        with _client(store=MemoryJobStore()) as client:
+            response = client.post(
+                f"{_API}/analyze",
+                content=body,
+                headers={
+                    "Content-Type": (
+                        "multipart/form-data; boundary=b; charset=punycode"
+                    )
+                },
+            )
+        assert response.status_code == 400
+        assert "unsupported multipart charset" in response.json()["detail"]
+        assert "use utf-8 or latin-1" in response.json()["detail"]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            (
+                b'--b\r\nContent-Disposition: form-data; name="types"\r\n\r\n'
+                b"\xff\xfe\r\n--b--\r\n"
+            ),
+            (
+                b'--b\r\nContent-Disposition: form-data; name="\xff"\r\n\r\n'
+                b"abc\r\n--b--\r\n"
+            ),
+        ],
+        ids=["field-value", "part-name"],
+    )
+    def test_invalid_utf8_multipart_400(self, body: bytes) -> None:
+        with _client(store=MemoryJobStore()) as client:
+            response = client.post(
+                f"{_API}/analyze",
+                content=body,
+                headers={"Content-Type": "multipart/form-data; boundary=b"},
+            )
+        assert response.status_code == 400
+        assert "not valid utf-8" in response.json()["detail"]
+
+    def test_upload_parse_holds_a_concurrency_slot_until_request_end(self) -> None:
+        """Hold the parse permit for the whole request.
+
+        The permit spans a yield dependency, which is awkward to hold
+        deterministically through TestClient, so the dependency is
+        exercised directly with an event-signaling semaphore.
+        """
+        from starlette.requests import Request
+
+        from blitzid.api._multipart import parse_upload_form
+
+        class _SignalingSemaphore(asyncio.Semaphore):
+            def __init__(self, value: int) -> None:
+                super().__init__(value)
+                self.waiting = asyncio.Event()
+
+            async def acquire(self) -> bool:
+                if self.locked():
+                    self.waiting.set()
+                return await super().acquire()
+
+        semaphore = _SignalingSemaphore(1)
+        app = SimpleNamespace(
+            state=SimpleNamespace(
+                config=SimpleNamespace(max_upload_bytes=1024 * 1024),
+                upload_parse_semaphore=semaphore,
+            )
+        )
+        body = (
+            b'--b\r\nContent-Disposition: form-data; name="image"; '
+            b'filename="x.png"\r\nContent-Type: image/png\r\n\r\nabc\r\n'
+            b"--b--\r\n"
+        )
+
+        def make_request() -> Request:
+            async def receive() -> dict[str, Any]:
+                return {"type": "http.request", "body": body, "more_body": False}
+
+            return Request(
+                {
+                    "type": "http",
+                    "method": "POST",
+                    "path": "/v1/analyze",
+                    "headers": [(b"content-type", b"multipart/form-data; boundary=b")],
+                    "app": app,
+                },
+                receive,
+            )
+
+        async def scenario() -> None:
+            first = parse_upload_form(make_request())
+            form = await anext(first)
+            assert form.require_file("image").data == b"abc"
+            second = parse_upload_form(make_request())
+            pending = asyncio.create_task(anext(second))
+            await asyncio.wait_for(semaphore.waiting.wait(), timeout=1.0)
+            assert not pending.done()
+            await first.aclose()
+            form2 = await asyncio.wait_for(pending, timeout=1.0)
+            assert form2.require_file("image").data == b"abc"
+            await second.aclose()
+
+        asyncio.run(scenario())
+
+    def test_oversized_text_field_413(self) -> None:
+        with _client(store=MemoryJobStore()) as client:
+            response = client.post(
+                f"{_API}/analyze",
+                files={"image": ("d.png", _tiny_image_bytes(), "image/png")},
+                data={"types": "a" * 70_000},
+            )
+        assert response.status_code == 413
+        assert "form field" in response.json()["detail"]
+
+    def test_upload_never_uses_starlette_multipart_parser(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from starlette.formparsers import MultiPartParser
+
+        async def boom(self: MultiPartParser) -> None:
+            raise AssertionError("Starlette multipart parser must not run")
+
+        monkeypatch.setattr(MultiPartParser, "parse", boom)
+        with _client(store=MemoryJobStore()) as client:
+            response = _submit(client, types="face")
+        assert response.status_code == 202
+
+    def test_analyze_validation_uses_reduced_decode(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def boom(_data: bytes) -> np.ndarray | None:
+            raise AssertionError("full decode should not run for a valid upload")
+
+        monkeypatch.setattr("blitzid.api._upload.decode_image_bytes", boom)
+        with _client(store=MemoryJobStore()) as client:
+            response = _submit(client, types="face")
+        assert response.status_code == 202
+        assert response.json()["status"] == "queued"
+
     @pytest.mark.parametrize("data", [b"", b"\x00\x01\x02not-an-image"])
     def test_corrupt_bytes_400(self, data: bytes) -> None:
         with _client(store=MemoryJobStore()) as client:
@@ -1041,6 +1197,10 @@ class TestOpenAPI:
             "done",
             "failed",
         ]
+        landmarks = schema["components"]["schemas"]["FaceItem"]["properties"][
+            "landmarks"
+        ]
+        assert landmarks["items"]["items"]["type"] == "number"
         for section in (
             "face",
             "attributes",
@@ -2305,6 +2465,85 @@ class TestRealEngines:
             assert record["mrz_type"] == "TD1"
             assert record["surname"] == "DE BRUIJN"
             assert record["given_names"] == "WILLEKE LISELOTTE"
+
+
+class TestResponseHardening:
+    def test_responses_are_no_store_and_nosniff(self) -> None:
+        with _client(store=MemoryJobStore()) as client:
+            responses = [
+                client.get(f"{_API}/health"),
+                client.get(f"{_API}/jobs/doesnotexist"),
+                client.post(f"{_API}/analyze"),
+            ]
+        for response in responses:
+            assert response.headers["cache-control"] == "no-store"
+            assert response.headers["x-content-type-options"] == "nosniff"
+
+    def test_body_limit_rejection_carries_privacy_headers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        big = b"x" * (2 * 1024 * 1024)
+        with _env_client(
+            monkeypatch,
+            store=MemoryJobStore(),
+            BLITZID_API_MAX_UPLOAD_MB="1",
+        ) as client:
+            response = _submit(client, data=big)
+        assert response.status_code == 413
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["x-content-type-options"] == "nosniff"
+
+    def test_api_cv_threads_are_pinned_and_restored(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        before = cv2.getNumThreads()
+        with _env_client(
+            monkeypatch,
+            store=MemoryJobStore(),
+            BLITZID_API_CV_THREADS="3",
+        ) as client:
+            assert cv2.getNumThreads() == default_intra_op_threads(3)
+            assert client.get(f"{_API}/health").status_code == 200
+        assert cv2.getNumThreads() == before
+
+    def test_unhandled_500_carries_privacy_headers(self) -> None:
+        app = create_app(store=MemoryJobStore(), engines=_stub_engines())
+
+        @app.get("/boom")
+        def boom() -> None:
+            raise RuntimeError("boom")
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            response = client.get("/boom")
+        assert response.status_code == 500
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["x-content-type-options"] == "nosniff"
+
+    def test_lifespan_start_failure_restores_cv_threads(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        before = cv2.getNumThreads()
+
+        def fail_start(self: Any) -> None:
+            raise RuntimeError("worker start failed")
+
+        monkeypatch.setattr("blitzid.api._app.Workers.start", fail_start)
+        app = create_app(store=MemoryJobStore(), engines=_stub_engines())
+        with (
+            pytest.raises(RuntimeError, match="worker start failed"),
+            TestClient(app),
+        ):
+            pass
+        assert cv2.getNumThreads() == before
+
+    def test_malformed_job_id_is_404_without_a_store_lookup(self) -> None:
+        class _RecordingStore(MemoryJobStore):
+            def get(self, job_id: str, org: str | None = None) -> tuple[str, Any]:
+                raise AssertionError("malformed job ids must not query the store")
+
+        with _client(store=_RecordingStore()) as client:
+            response = client.get(f"{_API}/jobs/not-a-valid-job-id")
+        assert response.status_code == 404
 
 
 class TestIngestLimits:

@@ -13,16 +13,18 @@ Env knobs (see ``.env.example``): ``BLITZID_API_REDIS_URL``,
 ``BLITZID_API_MAX_UPLOAD_MB``, ``BLITZID_API_JOB_TTL_SECONDS``,
 ``BLITZID_API_MAX_QUEUED_JOBS``, ``BLITZID_API_MAX_CONCURRENT_JOBS``,
 ``BLITZID_API_JOB_LEASE_SECONDS``,
-``BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE`` — plus
-``BLITZID_MODELS_DIR`` for the engine weights and ``BLITZID_LLM_*``
-for the structured engine.
+``BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE``,
+``BLITZID_API_CV_THREADS`` — plus ``BLITZID_MODELS_DIR`` for the
+engine weights and ``BLITZID_LLM_*`` for the structured engine.
 """
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import logging
 import os
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -33,24 +35,23 @@ from threading import BoundedSemaphore
 from types import MappingProxyType
 from typing import Annotated, Any
 
+import cv2
 import numpy as np
 import redis
 from fastapi import (
     Depends,
     FastAPI,
-    File,
-    Form,
     Header,
     HTTPException,
     Path,
     Request,
     Response,
-    UploadFile,
 )
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 
 from blitzid._image import crop_with_padding
+from blitzid._models import default_intra_op_threads
 from blitzid.api._activity import (
     ActivityMiddleware,
     ActivitySink,
@@ -59,6 +60,7 @@ from blitzid.api._activity import (
 from blitzid.api._analyze import FACE_CROP_PADDING, Engines
 from blitzid.api._auth import SaasError, build_api_auth, require_api_key
 from blitzid.api._config import ApiConfig
+from blitzid.api._headers import PRIVACY_HEADERS, PrivacyHeadersMiddleware
 from blitzid.api._jobs import (
     JobSnapshot,
     QueueFullError,
@@ -66,6 +68,7 @@ from blitzid.api._jobs import (
 )
 from blitzid.api._limits import BodySizeLimitMiddleware
 from blitzid.api._liveness import _CHALLENGE_TTL, ChallengeStore
+from blitzid.api._multipart import ParsedUploadForm, parse_upload_form
 from blitzid.api._routes import (
     ANALYZE_ROUTE,
     CROP_ROUTE,
@@ -76,6 +79,7 @@ from blitzid.api._routes import (
     VERIFY_ROUTE,
 )
 from blitzid.api._schemas import (
+    UPLOAD_REQUEST_SCHEMAS,
     ChallengeResponse,
     ComparedFace,
     CropResponse,
@@ -179,12 +183,15 @@ thresholds and review policy.
 [Integration guide](https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md)
 """
 
-_BODY_SCHEMA_RENAMES: dict[str, str] = {
-    "Body_submit_job_v1_analyze_post": "AnalyzeUpload",
-    "Body_crop_document_v1_crop_post": "CropUpload",
-    "Body_verify_faces_v1_verify_post": "VerifyUpload",
-    "Body_check_liveness_v1_liveness_session_post": "LivenessFrames",
-}
+_UPLOAD_BODY_REFS: Mapping[str, str] = MappingProxyType(
+    {
+        ANALYZE_ROUTE: "AnalyzeUpload",
+        CROP_ROUTE: "CropUpload",
+        VERIFY_ROUTE: "VerifyUpload",
+        LIVENESS_SESSION_ROUTE: "LivenessFrames",
+    }
+)
+_JOB_ID_RE = re.compile(r"[0-9a-f]{32}")
 
 
 def _build_engines() -> Engines:
@@ -214,7 +221,7 @@ def _build_engines() -> Engines:
             )
         except BlitzIDError as e:
             _LOG.warning("antispoof engine unavailable: %s", e)
-        ocr_reader = None
+    ocr_reader = None
     mrz_reader = None
     try:
         ocr_reader = RapidOCRReader(log_level=logging.WARNING)
@@ -244,24 +251,8 @@ def _build_engines() -> Engines:
     )
 
 
-def _rename_schema_refs(node: Any, renames: Mapping[str, str]) -> None:
-    """Rewrite component names inside one OpenAPI document."""
-    if isinstance(node, dict):
-        ref = node.get("$ref")
-        prefix = "#/components/schemas/"
-        if isinstance(ref, str) and ref.startswith(prefix):
-            name = ref.removeprefix(prefix)
-            if name in renames:
-                node["$ref"] = f"{prefix}{renames[name]}"
-        for value in node.values():
-            _rename_schema_refs(value, renames)
-    elif isinstance(node, list):
-        for item in node:
-            _rename_schema_refs(item, renames)
-
-
 def _openapi_schema(app: FastAPI) -> dict[str, Any]:
-    """Build the OpenAPI schema with auth, links, and friendly body names."""
+    """Build the OpenAPI schema with auth, upload bodies, and links."""
     if app.openapi_schema is not None:
         return app.openapi_schema
     schema = get_openapi(
@@ -288,12 +279,18 @@ def _openapi_schema(app: FastAPI) -> dict[str, Any]:
     }
     # The empty alternative documents self-hosted calls without a key.
     schema["security"] = [{"bearerAuth": []}, {}]
-    schemas: dict[str, Any] = components.get("schemas", {})
-    for old, new in _BODY_SCHEMA_RENAMES.items():
-        if old in schemas:
-            schemas[new] = schemas.pop(old)
-            schemas[new]["title"] = new
-    _rename_schema_refs(schema, _BODY_SCHEMA_RENAMES)
+    schemas: dict[str, Any] = components.setdefault("schemas", {})
+    schemas.update(UPLOAD_REQUEST_SCHEMAS)
+    for path, name in _UPLOAD_BODY_REFS.items():
+        operation = next(iter(schema["paths"][path].values()))
+        operation["requestBody"] = {
+            "required": True,
+            "content": {
+                "multipart/form-data": {
+                    "schema": {"$ref": f"#/components/schemas/{name}"}
+                }
+            },
+        }
     app.openapi_schema = schema
     return schema
 
@@ -334,6 +331,9 @@ def create_app(
         app_engines = engines if engines is not None else _build_engines()
         app.state.config = config
         app.state.ingest_semaphore = BoundedSemaphore(config.max_ingest_concurrency)
+        app.state.upload_parse_semaphore = asyncio.Semaphore(
+            max(1, config.max_ingest_concurrency)
+        )
         app.state.store = job_store
         app.state.engines = app_engines
         app.state.challenges = (
@@ -369,13 +369,26 @@ def create_app(
         )
         app.state.activity = activity if activity is not None else built_activity
         workers = Workers(job_store, app_engines, config, app.state.activity)
-        workers.start()
-        yield
-        workers.stop()
-        if built_activity is not None:
-            built_activity.close()
-        if api_auth is not None:
-            api_auth.close()
+        # OpenCV defaults to one thread per logical CPU, which oversubscribes
+        # large hosts and slows small DNN/resize kernels; pin a modest budget
+        # for the life of the app.
+        previous_cv_threads = cv2.getNumThreads()
+        cv2.setNumThreads(default_intra_op_threads(config.cv_threads))
+        started = False
+        try:
+            workers.start()
+            started = True
+            yield
+        finally:
+            try:
+                if started:
+                    workers.stop()
+            finally:
+                if built_activity is not None:
+                    built_activity.close()
+                if api_auth is not None:
+                    api_auth.close()
+                cv2.setNumThreads(previous_cv_threads)
 
     app = FastAPI(
         title="BlitzID API",
@@ -421,8 +434,26 @@ def create_app(
         )
 
     app.add_middleware(ActivityMiddleware)
-    # Outermost: reject oversized bodies before multipart parsing/spooling.
+    # Reject oversized bodies before anything parses them.
     app.add_middleware(BodySizeLimitMiddleware)
+    # Outermost user middleware: no-store/nosniff on ordinary responses.
+    app.add_middleware(PrivacyHeadersMiddleware)
+
+    async def _unhandled_error(_request: Request, _exc: Exception) -> Response:
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {
+                    "code": "internal_error",
+                    "message": "Internal server error",
+                }
+            },
+            headers=PRIVACY_HEADERS,
+        )
+
+    # ServerErrorMiddleware wraps user middleware, so unhandled 500s bypass
+    # PrivacyHeadersMiddleware; this handler adds the same headers.
+    app.add_exception_handler(Exception, _unhandled_error)
     app.state.revision = os.environ.get("BLITZID_BUILD_REVISION") or None
     _register_routes(app)
     return app
@@ -442,6 +473,25 @@ def _parse_types(values: list[str]) -> list[str]:
         names = ", ".join(unknown)
         raise HTTPException(422, f"unknown analysis type(s): {names}")
     return list(dict.fromkeys(types))
+
+
+def _parse_float_field(value: str | None, field: str) -> float | None:
+    """Parse an optional numeric form field (None when omitted)."""
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except ValueError as e:
+        raise HTTPException(
+            422,
+            [
+                {
+                    "type": "float_parsing",
+                    "loc": ["body", field],
+                    "msg": "Input should be a valid number",
+                }
+            ],
+        ) from e
 
 
 def _parse_bbox(value: str | None, field: str) -> tuple[int, int, int, int] | None:
@@ -542,15 +592,17 @@ def _submit_safely(
 
 
 def _authenticated(resolver: Any, authorization: str | None) -> bool:
-    """Whether a valid API key backs this request (quota-free).
+    """Whether a valid API key backs this request (quota- and rate-free).
 
     Reuses the full authentication path (cache, lookup, digest,
-    revocation, entitlement) without charging quota or recording
-    usage, so health details stay free for a valid key while the
-    endpoint stays anonymous for load balancers.
+    revocation, entitlement) without charging quota, rate budget, or
+    recording usage, so health details stay free for a valid key while
+    the endpoint stays anonymous for load balancers.
     """
     try:
-        resolver.authenticate_and_enforce(authorization, charge_quota=False)
+        resolver.authenticate_and_enforce(
+            authorization, charge_quota=False, charge_rate=False
+        )
     except SaasError:
         return False
     return True
@@ -599,25 +651,17 @@ def _register_routes(app: FastAPI) -> None:
     )
     def submit_job(
         request: Request,
-        image: Annotated[UploadFile, File(description="Image or PDF to analyze.")],
         org: Annotated[str | None, Depends(require_api_key)],
-        types: Annotated[
-            list[str] | None,
-            Form(
-                description=(
-                    "Analysis types, repeated or comma-separated (e.g. `ocr,mrz`)."
-                ),
-                examples=[["ocr", "mrz"]],
-            ),
-        ] = None,
+        form: Annotated[ParsedUploadForm, Depends(parse_upload_form)],
     ) -> JobCreated:
         """Submit an analysis job (async-only queue), bound to the
         authenticated organization."""
-        analysis_types = _parse_types(types or [])
+        image = form.require_file("image")
+        analysis_types = _parse_types(form.field_list("types"))
         _ensure_engines(analysis_types, request.app.state.engines, request)
         max_bytes = request.app.state.config.max_upload_bytes
         with request.app.state.ingest_semaphore:
-            data = image.file.read(max_bytes + 1)
+            data = image.data
             validate_analyze_upload(data, max_bytes)
         job_id = uuid.uuid4().hex
         _submit_safely(request.app.state.store, job_id, data, analysis_types, org)
@@ -659,6 +703,8 @@ def _register_routes(app: FastAPI) -> None:
         org: Annotated[str | None, Depends(require_api_key)],
     ) -> dict[str, Any]:
         """Poll a job; a done or failed result is claimed by the read."""
+        if not _JOB_ID_RE.fullmatch(job_id):
+            raise HTTPException(404, "unknown job id")
         try:
             snapshot = request.app.state.store.get(job_id, org)
         except redis.RedisError as e:
@@ -688,20 +734,19 @@ def _register_routes(app: FastAPI) -> None:
     )
     def crop_document(
         request: Request,
-        image: Annotated[UploadFile, File(description="Document photo to crop.")],
-        side: Annotated[
-            str,
-            Form(description="Document side: `front`, `back`, or `unknown`."),
-        ] = "unknown",
+        form: Annotated[ParsedUploadForm, Depends(parse_upload_form)],
     ) -> CropResponse:
         """QC a document upload and return the canonical perspective crop."""
+        image = form.require_file("image")
+        side = form.field("side")
+        if side is None:
+            side = "unknown"
         if side not in _SIDES:
             raise HTTPException(422, "side must be one of: front, back, unknown")
         max_bytes = request.app.state.config.max_upload_bytes
         try:
             with request.app.state.ingest_semaphore:
-                data = image.file.read(max_bytes + 1)
-                img = validate_image_upload(data, max_bytes)
+                img = validate_image_upload(image.data, max_bytes)
                 crop, report = request.app.state.cropper.crop(img, side)
         except ModelError as exc:
             raise HTTPException(
@@ -745,31 +790,12 @@ def _register_routes(app: FastAPI) -> None:
     )
     def verify_faces(
         request: Request,
-        image1: Annotated[
-            UploadFile, File(description="First image (e.g. the selfie).")
-        ],
-        image2: Annotated[
-            UploadFile, File(description="Second image (e.g. the document portrait).")
-        ],
-        threshold: Annotated[
-            float | None,
-            Form(
-                description=(
-                    "Override the backend threshold; `verified` becomes "
-                    "`similarity >= threshold`."
-                )
-            ),
-        ] = None,
-        face1_bbox: Annotated[
-            str | None,
-            Form(description="Pin a face in `image1` as `x,y,w,h` pixels."),
-        ] = None,
-        face2_bbox: Annotated[
-            str | None,
-            Form(description="Pin a face in `image2` as `x,y,w,h` pixels."),
-        ] = None,
+        form: Annotated[ParsedUploadForm, Depends(parse_upload_form)],
     ) -> VerifyResponse:
         """Compare one face from each image (synchronous)."""
+        image1 = form.require_file("image1")
+        image2 = form.require_file("image2")
+        threshold = _parse_float_field(form.field("threshold"), "threshold")
         engines: Engines = request.app.state.engines
         if engines.verifier is None or engines.detector is None:
             raise _engine_unavailable(
@@ -779,18 +805,12 @@ def _register_routes(app: FastAPI) -> None:
             )
         if threshold is not None and not -1.0 <= threshold <= 1.0:
             raise HTTPException(422, "threshold must be between -1.0 and 1.0")
-        pinned1 = _parse_bbox(face1_bbox, "face1_bbox")
-        pinned2 = _parse_bbox(face2_bbox, "face2_bbox")
+        pinned1 = _parse_bbox(form.field("face1_bbox"), "face1_bbox")
+        pinned2 = _parse_bbox(form.field("face2_bbox"), "face2_bbox")
         config: ApiConfig = request.app.state.config
         with request.app.state.ingest_semaphore:
-            img1 = validate_image_upload(
-                image1.file.read(config.max_upload_bytes + 1),
-                config.max_upload_bytes,
-            )
-            img2 = validate_image_upload(
-                image2.file.read(config.max_upload_bytes + 1),
-                config.max_upload_bytes,
-            )
+            img1 = validate_image_upload(image1.data, config.max_upload_bytes)
+            img2 = validate_image_upload(image2.data, config.max_upload_bytes)
             with engines.detector_lock:
                 faces1 = engines.detector.detect_face_landmarks(img1)
                 faces2 = engines.detector.detect_face_landmarks(img2)
@@ -889,15 +909,13 @@ def _register_routes(app: FastAPI) -> None:
     )
     def check_liveness(
         request: Request,
-        challenge_id: Annotated[
-            str,
-            Form(description=f"Challenge id from `POST {LIVENESS_CHALLENGE_ROUTE}`."),
-        ],
-        frame1: Annotated[UploadFile, File(description="Capture frame 1 of 3.")],
-        frame2: Annotated[UploadFile, File(description="Capture frame 2 of 3.")],
-        frame3: Annotated[UploadFile, File(description="Capture frame 3 of 3.")],
+        form: Annotated[ParsedUploadForm, Depends(parse_upload_form)],
     ) -> LivenessResponse:
         """Verify one random action across three capture frames."""
+        challenge_id = form.require_field("challenge_id")
+        frame_parts = [
+            form.require_file(name) for name in ("frame1", "frame2", "frame3")
+        ]
         engines: Engines = request.app.state.engines
         if engines.detector is None:
             raise _engine_unavailable(
@@ -917,11 +935,8 @@ def _register_routes(app: FastAPI) -> None:
         start = time.perf_counter()
         with request.app.state.ingest_semaphore:
             frames = [
-                validate_image_upload(
-                    upload.file.read(config.max_upload_bytes + 1),
-                    config.max_upload_bytes,
-                )
-                for upload in (frame1, frame2, frame3)
+                validate_image_upload(part.data, config.max_upload_bytes)
+                for part in frame_parts
             ]
             with engines.detector_lock:
                 found = [
@@ -960,8 +975,8 @@ def _register_routes(app: FastAPI) -> None:
             "submitting that analysis yields a precise ``400``.\n\n"
             "With hosted key auth enabled, anonymous callers receive only "
             "`status` and `version` — engine flags, job counts, revision, and "
-            "backend readiness are visible to a valid API key only (quota-"
-            "free) or when auth is disabled (self-hosted)."
+            "backend readiness are visible to a valid API key only (quota- "
+            "and rate-free) or when auth is disabled (self-hosted)."
         ),
         responses={
             503: {

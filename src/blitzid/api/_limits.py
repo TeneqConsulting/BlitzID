@@ -1,11 +1,10 @@
 """Pre-parse request body limits.
 
-FastAPI resolves ``UploadFile`` parameters by parsing the whole multipart
-body before the endpoint runs. Starlette spools file parts above 1 MB to
-a temp file and does not impose a file-size limit, so a post-parse byte
-check cannot stop a client from filling the disk. This middleware
-rejects known-oversized bodies from ``Content-Length`` before parsing and
-counts streamed bytes for chunked requests.
+The upload routes parse bounded multipart bodies in memory inside a
+dependency, but this outer middleware rejects known-oversized bodies
+from ``Content-Length`` before any parsing starts and counts streamed
+bytes for chunked requests, protecting every route from oversized
+bodies.
 """
 
 from __future__ import annotations

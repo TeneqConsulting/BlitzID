@@ -18,7 +18,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from blitzid._models import ModelManager, default_model_dir
+from blitzid._models import (
+    SMALL_MODEL_INTRA_OP_THREADS,
+    ModelManager,
+    default_model_dir,
+)
 from blitzid.exceptions import ModelError
 
 __all__ = ["CornerPoints", "DocAlignerCornerDetector"]
@@ -126,7 +130,9 @@ class DocAlignerCornerDetector:
             url=DOCALIGNER_MODEL_URL,
             sha256=DOCALIGNER_MODEL_SHA256,
         )
-        self.session = self.model_manager.load_session()
+        self.session = self.model_manager.load_session(
+            intra_op_threads=SMALL_MODEL_INTRA_OP_THREADS
+        )
         self._input_name = self.session.get_inputs()[0].name
         self._output_name = self.session.get_outputs()[0].name
 

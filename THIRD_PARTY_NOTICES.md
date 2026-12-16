@@ -13,7 +13,7 @@ their own licenses, separate from blitzid's code license.
 | FairFace `fairface.onnx` | age / gender / race attributes | CC BY 4.0 | [FairFace](https://github.com/joojs/fairface) via [fairface-onnx](https://github.com/yakhyo/fairface-onnx) |
 | MiniFASNetV2 (`minifasnet_v2.onnx`, upstream `2.7_80x80_MiniFASNetV2.onnx`) | passive anti-spoofing | Apache-2.0 | [MiniFASNet](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing) via [ONNX export](https://github.com/QingHeYang/Silent-Face-Anti-Spoofing-onnx) |
 | DocAligner LC100 (`docaligner_lcnet100.onnx`, upstream `docaligner-lcnet100.onnx`) | document-corner fallback | Apache-2.0 | [DocAligner](https://github.com/DocsaidLab/DocAligner) via [ONNX mirror](https://huggingface.co/kittypdf/DocAligner-ONNX) |
-| PP-OCR models (detection, classification, recognition) | text reading | Apache-2.0 | [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) via [RapidOCR](https://github.com/RapidAI/RapidOCR) |
+| PP-OCR models (PP-OCRv6 small detection/recognition, PP-OCR mobile classification) | text reading | Apache-2.0 | [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) via [RapidOCR](https://github.com/RapidAI/RapidOCR) |
 
 YuNet notice: Copyright (c) 2020 Shiqi Yu. The MIT text is reproduced in
 [LICENSES/YuNet-MIT.txt](LICENSES/YuNet-MIT.txt).

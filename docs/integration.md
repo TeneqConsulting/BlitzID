@@ -72,9 +72,11 @@ available; see [`../web/README.md`](../web/README.md) for those variables.
 | `BLITZID_API_JOB_TTL_SECONDS` | no (900) | how long results live |
 | `BLITZID_API_MAX_QUEUED_JOBS` | no (50) | queue depth before `503` |
 | `BLITZID_API_MAX_CONCURRENT_JOBS` | no (2) | worker threads |
-| `BLITZID_API_MAX_INGEST_CONCURRENCY` | no (2) | simultaneous upload decodes/crops per process |
+| `BLITZID_API_MAX_INGEST_CONCURRENCY` | no (2) | simultaneous multipart parses/decodes/crops per process |
+| `BLITZID_API_CV_THREADS` | no (8) | OpenCV thread budget pinned for the API process |
 | `BLITZID_API_JOB_TIMEOUT_SECONDS` | no (300) | wall-clock job budget (checked between sections/pages) |
 | `BLITZID_API_JOB_LEASE_SECONDS` | no (120) | crash-recovery lease |
+| `BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE` | no (1200) | shared per-minute cap on cache-miss API-key lookups |
 | `BLITZID_API_CROP_ALLOW_DOWNLOADS` | no (0) | allow `/v1/crop` to fetch the DocAligner fallback at request time; production images bake it |
 | `BLITZID_MODELS_DIR` | no (`/models`) | where the baked weights live |
 
@@ -91,10 +93,10 @@ missing piece named. `503` means the job store is down and the
 container cannot accept work.
 
 On the hosted API the flags, job counts, and build revision are
-visible only with a valid API key (quota-free); anonymous callers —
-load balancers — get `status` and `version` alone, with the status
-code still carrying the verdict. Self-hosted deployments see the full
-body.
+visible only with a valid API key (quota- and rate-free); anonymous
+callers — load balancers — get `status` and `version` alone, with the
+status code still carrying the verdict. Self-hosted deployments see the
+full body.
 
 ## The blocks
 
@@ -336,12 +338,12 @@ Read this before you promise a flow:
 
 ## Data and privacy
 
-After HTTP parsing, jobs are raw image bytes in a Redis with persistence
-disabled, results are claim-once and TTL-bounded, and job data stays in
-RAM. Before the endpoint receives a request, Starlette may spool
-multipart uploads over 1 MiB through temporary files; they are removed
-when the request ends. Two further boundaries to
-choose deliberately: the `structured` and `consistency` analyses send
+Jobs are raw image bytes in a Redis with persistence disabled, results
+are claim-once and TTL-bounded, and job data stays in RAM. Multipart
+uploads are parsed after auth into bounded in-memory buffers with hard
+per-file and per-field caps — upload bytes are never written to
+temporary files. Two further boundaries to choose deliberately: the
+`structured` and `consistency` analyses send
 OCR text to the endpoint named in `BLITZID_LLM_BASE_URL`, and tracing
 exports spans (including that text) to Langfuse when the `LANGFUSE_*`
 keys are set. Point both at infrastructure you trust with document

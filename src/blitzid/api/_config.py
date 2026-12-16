@@ -28,6 +28,7 @@ class ApiConfig:
     auth_required: bool = False
     crop_allow_downloads: bool = False
     auth_lookup_limit_per_minute: int = DEFAULT_LOOKUP_LIMIT_PER_MINUTE
+    cv_threads: int = 8
 
     @classmethod
     def from_env(cls) -> ApiConfig:
@@ -68,5 +69,9 @@ class ApiConfig:
                     "BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE",
                     str(DEFAULT_LOOKUP_LIMIT_PER_MINUTE),
                 )
+            ),
+            cv_threads=max(
+                1,
+                int(os.environ.get("BLITZID_API_CV_THREADS", "8")),
             ),
         )

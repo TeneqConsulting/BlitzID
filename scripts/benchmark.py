@@ -1,4 +1,4 @@
-"""Benchmark script — timing for detection, cache, OCR/MRZ, and crop.
+"""Benchmark script — timing for detection, cache, OCR/MRZ, crop, classifiers.
 
 Run examples::
 
@@ -22,7 +22,13 @@ from pathlib import Path
 import cv2
 import onnxruntime as ort  # type: ignore[import-untyped]
 
-from blitzid import DocumentCropper, FaceDetectorDNN, FaceVerifier
+from blitzid import (
+    AntiSpoofReader,
+    DocumentCropper,
+    FaceAttributeReader,
+    FaceDetectorDNN,
+    FaceVerifier,
+)
 
 PRESETS = ("fast", "balanced", "accurate")
 _INIT_RUNS = 5
@@ -171,6 +177,42 @@ def _benchmark_ocr(mrz_image: Path, runs: int) -> list[tuple[str, str, float, fl
     ]
 
 
+def _benchmark_classifier_row(
+    name: str,
+    factory: Callable[[], FaceAttributeReader | AntiSpoofReader],
+    image: Path,
+    runs: int,
+) -> tuple[str, str, float, float]:
+    """Time reader construction separately from warm classifier reads."""
+    init_timings = []
+    for _ in range(_INIT_RUNS):
+        start = time.perf_counter()
+        reader = factory()
+        init_timings.append((time.perf_counter() - start) * 1000)
+    timings = _timed_ms(lambda: reader.read(image), runs)
+    return (name, "read", statistics.median(init_timings), statistics.median(timings))
+
+
+def _benchmark_classifiers(
+    image: Path, runs: int
+) -> list[tuple[str, str, float, float]]:
+    """Benchmark FairFace attributes and MiniFASNet anti-spoof."""
+    return [
+        _benchmark_classifier_row(
+            "FaceAttributeReader",
+            lambda: FaceAttributeReader(log_level=logging.WARNING),
+            image,
+            runs,
+        ),
+        _benchmark_classifier_row(
+            "AntiSpoofReader",
+            lambda: AntiSpoofReader(log_level=logging.WARNING),
+            image,
+            runs,
+        ),
+    ]
+
+
 def _benchmark_crop(image: Path, runs: int) -> tuple[str, str, float, float]:
     """Time DocumentCropper init plus the first crop (loads the fallback)."""
     start = time.perf_counter()
@@ -257,6 +299,7 @@ def main(argv: Iterable[str] | None = None) -> None:
     rows = [_benchmark_detection(preset, args.image, args.runs) for preset in PRESETS]
     rows.append(_benchmark_cache(args.image, args.runs))
     rows.append(_benchmark_verification(args.image, args.runs))
+    rows.extend(_benchmark_classifiers(args.image, args.runs))
     rows.append(_benchmark_crop(args.image, args.runs))
     rows.append(_benchmark_crop(args.crop_image, args.runs))
     rows.extend(_benchmark_ocr(args.mrz_image, args.runs))

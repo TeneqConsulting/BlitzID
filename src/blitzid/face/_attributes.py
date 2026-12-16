@@ -24,7 +24,7 @@ from numpy.typing import NDArray
 
 from blitzid._image import ImageInput, crop_with_padding, load_image
 from blitzid._models import ModelManager
-from blitzid.exceptions import ModelError
+from blitzid.exceptions import ImageError, ModelError
 from blitzid.face._face import Face
 from blitzid.face.detector import FaceDetectorDNN
 
@@ -104,8 +104,11 @@ def to_blob(
         ``(1, 3, 224, 224)`` float32 blob, ImageNet-normalized.
     """
     crop = crop_with_padding(img, bbox, _CROP_MARGIN)
-    resized = cv2.resize(crop, ATTRIBUTE_INPUT_SIZE)
-    rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    try:
+        resized = cv2.resize(crop, ATTRIBUTE_INPUT_SIZE)
+        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    except cv2.error as exc:
+        raise ImageError(f"Attribute crop failed ({type(exc).__name__})") from exc
     normalized = (rgb - _MEAN) / _STD
     return np.ascontiguousarray(
         np.transpose(normalized, (2, 0, 1))[None], dtype=np.float32

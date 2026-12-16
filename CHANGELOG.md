@@ -4,6 +4,69 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Hosted API uploads use a bounded in-memory multipart parser that
+  runs after auth, so protected routes reject invalid keys before
+  reading the body and upload bytes are never spooled to temporary
+  files. Per-file, per-field (64 KiB), part-header (64 KiB), and part
+  count caps reject abuse with `400`/`413`; non-multipart bodies return
+  `422`; malformed parts return `400`. A per-process upload semaphore
+  sized by `BLITZID_API_MAX_INGEST_CONCURRENCY` caps concurrent
+  multipart parses, the multipart charset is restricted to
+  UTF-8/Latin-1 (unsupported charsets return `400`), and multipart
+  text that fails to decode under the declared charset returns `400`.
+  OpenAPI still documents the four multipart bodies as named component
+  schemas.
+- API responses carry `Cache-Control: no-store` and
+  `X-Content-Type-Options: nosniff`, including unhandled `500` responses;
+  the health detail check with a valid key is now quota- and rate-free.
+- `BLITZID_API_CV_THREADS` (default 8, clamped to usable CPUs,
+  accounting for affinity and cgroup quotas) pins OpenCV's thread pool
+  for the API process and restores it on shutdown.
+- `/v1/analyze` validates image uploads with a 1/4-scale decode (the
+  worker still does the full decode), cutting request-path decode work
+  and memory while keeping the eager `400` for undecodable or
+  out-of-bounds images.
+
+### Changed
+
+- CPU profiling: in-house onnxruntime sessions cap intra-op threads at
+  `min(16, usable CPUs)` (4 for MiniFASNet/DocAligner), use sequential
+  execution with all graph optimizations, and keep spin-waiting off.
+  Usable CPUs honor `sched_getaffinity` and cgroup v2 quotas, so
+  container limits are respected. RapidOCR sessions cap intra-op
+  threads at `min(16, usable CPUs)` with one inter-op thread (PP-OCRv6
+  small is ~10% faster than ORT's default thread count on large hosts).
+  The classical document cropper skips contours whose bounding box
+  cannot beat the current best quad.
+- `StructuredOCRReader.read` now works when called from inside a running
+  asyncio event loop (it runs the extraction on a dedicated thread with
+  its own loop), and the system prompt marks OCR text as untrusted data
+  that must not be followed as instructions.
+- API `FaceItem.landmarks` is documented as floating-point subpixel
+  coordinates, matching the values the library returns.
+
+### Fixed
+
+- Anti-spoof and attribute crops now reject face boxes fully outside the
+  image with `ImageError` instead of silently sliding the crop onto the
+  image corner; OpenCV crop failures are wrapped in `BlitzIDError`
+  subclasses instead of leaking raw `cv2.error`.
+- Detector and verifier `processing_time` use the monotonic
+  `time.perf_counter()` clock.
+- Malformed `/v1/jobs/{job_id}` ids return `404` without touching the
+  job store.
+- Lifespan startup failures no longer mask the original error or skip
+  privacy-header/auth cleanup and OpenCV thread restoration.
+- Classifier benchmark rows report reader construction time in `Init`
+  (matching the README methodology) instead of first-read latency.
+- The compose files now forward all documented API knobs
+  (`BLITZID_API_MAX_INGEST_CONCURRENCY`,
+  `BLITZID_API_JOB_TIMEOUT_SECONDS`,
+  `BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE`, `BLITZID_API_CV_THREADS`)
+  to the `api` service.
+
 ## [0.5.2] - 2026-12-10
 
 ### Added
