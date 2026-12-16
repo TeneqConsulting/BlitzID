@@ -368,11 +368,28 @@ def _record_activity(scope: Mapping[str, Any], status: int) -> None:
     )
 
 
-class ActivityMiddleware:
-    """Pure-ASGI middleware recording one request outcome per response.
+def _record_metering(scope: Mapping[str, Any], status: int) -> None:
+    """Charge usage/quota after a successful metered response."""
+    if not 200 <= status < 300:
+        return
+    state = scope.get("state") or {}
+    metering = state.get("metering")
+    if not metering:
+        return
+    resolver, record, now, endpoint = metering
+    try:
+        resolver.record_usage(record, now, endpoint)
+    except Exception as e:
+        _LOG.warning("usage recording dropped: %s", type(e).__name__)
 
-    The recording runs after the response and never raises into the
-    request path: a metrics failure is logged and dropped.
+
+class ActivityMiddleware:
+    """Pure-ASGI middleware recording request outcomes and metering usage.
+
+    Request metrics and usage/quota charges run after the response and
+    never raise into the request path: a metrics failure is logged and
+    dropped. Metered usage is charged only for 2xx responses; failed
+    validation and server errors consume neither quota nor usage.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -402,3 +419,7 @@ class ActivityMiddleware:
             await run_in_threadpool(_record_activity, scope, status)
         except Exception as e:
             _LOG.warning("activity metric dropped: %s", e)
+        try:
+            await run_in_threadpool(_record_metering, scope, status)
+        except Exception as e:
+            _LOG.warning("usage metering dropped: %s", type(e).__name__)

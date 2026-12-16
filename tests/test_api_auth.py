@@ -280,6 +280,19 @@ def test_usage_is_recorded_after_the_response(auth_client: TestClient) -> None:
     ]
 
 
+def test_failed_validation_is_not_metered(auth_client: TestClient) -> None:
+    fake = UsageFakeAuth()
+    auth_client.app.state.api_auth = fake
+    failed = auth_client.post("/v1/analyze", headers={"Authorization": VALID_KEY})
+    assert failed.status_code == 422
+    assert fake.recorded == []
+    ok = auth_client.post(
+        "/v1/liveness/challenge", headers={"Authorization": VALID_KEY}
+    )
+    assert ok.status_code == 200
+    assert len(fake.recorded) == 1
+
+
 def test_authorization_parsing() -> None:
     prefix, secret = parse_authorization(VALID_KEY)
     assert prefix == "abcdefgh"
@@ -472,7 +485,7 @@ def test_web_entitlement_matches_api_enforcement() -> None:
                     ), (status, cancel_at, grace, period_end)
 
 
-def test_quota_rehydrates_from_persistent_usage(
+def test_quota_seeds_without_incrementing_and_charges_after_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     resolver = object.__new__(_auth.PostgresApiAuth)
@@ -481,17 +494,52 @@ def test_quota_rehydrates_from_persistent_usage(
     now = datetime(2027, 1, 5, tzinfo=UTC)
     record = {"key_id": "key-1", "org_id": "org-1"}
     resolver._enforce_limits(record, quota=50, per_minute=None, now=now)
-    # The rehydrated count includes this request: 42 recorded + 1 here.
-    assert resolver._redis.get("quota:org-1:202701") == "43"
+    assert resolver._redis.get("quota:org-1:202701") == "42"
     resolver._enforce_limits(record, quota=50, per_minute=None, now=now)
-    assert resolver._redis.get("quota:org-1:202701") == "44"
+    assert resolver._redis.get("quota:org-1:202701") == "42"
+    resolver._increment_quota("org-1", now)
+    assert resolver._redis.get("quota:org-1:202701") == "43"
 
-    monkeypatch.setattr(resolver, "_month_requests", lambda org_id, now: 60)
+    with pytest.raises(SaasError) as exc:
+        resolver._enforce_limits(record, quota=43, per_minute=None, now=now)
+    assert exc.value.code == "quota_exceeded"
+
+    monkeypatch.setattr(resolver, "_month_requests", lambda org_id, now: 0)
+    resolver._enforce_limits(
+        {"key_id": "key-2", "org_id": "org-2"},
+        quota=1,
+        per_minute=None,
+        now=now,
+    )
+    assert resolver._redis.get("quota:org-2:202701") == "0"
+    monkeypatch.setattr(resolver, "_month_requests", lambda org_id, now: 1)
     with pytest.raises(SaasError) as exc:
         resolver._enforce_limits(
-            {"key_id": "key-2", "org_id": "org-2"}, quota=50, per_minute=None, now=now
+            {"key_id": "key-3", "org_id": "org-3"},
+            quota=1,
+            per_minute=None,
+            now=now,
         )
     assert exc.value.code == "quota_exceeded"
+
+
+def test_quota_seed_db_failure_fails_closed() -> None:
+    class BrokenPool:
+        def connection(self) -> None:
+            raise RuntimeError("db down")
+
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    resolver._pool = BrokenPool()
+    with pytest.raises(SaasError) as exc:
+        resolver._enforce_limits(
+            {"key_id": "key-1", "org_id": "org-1"},
+            quota=10,
+            per_minute=None,
+            now=datetime(2027, 1, 5, tzinfo=UTC),
+        )
+    assert exc.value.status_code == 503
+    assert exc.value.code == "auth_unavailable"
 
 
 def test_build_api_auth_missing_psycopg_raises_install_hint(
@@ -717,3 +765,12 @@ def test_organization_comes_from_the_key_not_the_request(
             "status": "done",
             "face": {},
         }
+
+
+def test_health_with_missing_auth_resolver_is_degraded(
+    auth_client: TestClient,
+) -> None:
+    auth_client.app.state.api_auth = None
+    response = auth_client.get("/v1/health")
+    assert response.status_code == 503
+    assert response.json()["status"] == "degraded"

@@ -87,6 +87,10 @@ class FakeBilling:
         self.checkout_args: dict[str, Any] | None = None
         self.plan_change_args: tuple[str, str, str, str] | None = None
         self.cancel_args: tuple[str, str] | None = None
+        self.open_checkout_url: str | None = None
+        self.has_live_subscription_value = False
+        self.find_checkout_args: tuple[str, str, str] | None = None
+        self.has_live_subscription_args: str | None = None
 
     def ensure_customer(self, org_id: str, email: str, name: str | None) -> str:
         return self.customer_id
@@ -131,6 +135,16 @@ class FakeBilling:
 
     def fetch_subscription(self, subscription_id: str) -> SubscriptionSnapshot:
         return self.subscription
+
+    def find_open_checkout(
+        self, customer_id: str, org_id: str, plan: str
+    ) -> str | None:
+        self.find_checkout_args = (customer_id, org_id, plan)
+        return self.open_checkout_url
+
+    def has_live_subscription(self, customer_id: str) -> bool:
+        self.has_live_subscription_args = customer_id
+        return self.has_live_subscription_value
 
 
 @pytest.fixture
@@ -308,29 +322,35 @@ def test_stale_session_does_not_redirect_to_dashboard(
     assert 'action="/auth/logout"' not in login.text
 
 
+def _app_counts(app: Any) -> tuple[int, int, int]:
+    with app.state.db.session_factory() as db:
+        return (
+            db.scalar(select(func.count()).select_from(User)) or 0,
+            db.scalar(select(func.count()).select_from(Organization)) or 0,
+            db.scalar(select(func.count()).select_from(Identity)) or 0,
+        )
+
+
+def _user_terms(app: Any) -> tuple[Any, str | None]:
+    with app.state.db.session_factory() as db:
+        user = db.scalars(select(User)).one()
+        return user.terms_accepted_at, user.terms_version
+
+
 def test_oauth_callback_creates_one_user_and_org(app: Any, client: TestClient) -> None:
     _login(client)
     dashboard = client.get("/dashboard")
     assert dashboard.status_code == 200
     assert "Choose a plan" in dashboard.text
-    with app.state.db.session_factory() as db:
-        assert db.scalar(select(func.count()).select_from(User)) == 1
-        assert db.scalar(select(func.count()).select_from(Organization)) == 1
-        assert db.scalar(select(func.count()).select_from(Identity)) == 1
-        user = db.scalars(select(User)).one()
-        assert user.terms_accepted_at is not None
-        assert user.terms_version == auth.TERMS_VERSION
-        accepted_at = user.terms_accepted_at
+    assert _app_counts(app) == (1, 1, 1)
+    accepted_at, version = _user_terms(app)
+    assert accepted_at is not None and version == auth.TERMS_VERSION
 
     # Signing in again links to the same account and keeps the original record.
     client.get("/auth/login/google", follow_redirects=False)
     client.get("/auth/callback/google?code=x&state=y", follow_redirects=False)
-    with app.state.db.session_factory() as db:
-        assert db.scalar(select(func.count()).select_from(User)) == 1
-        assert db.scalar(select(func.count()).select_from(Organization)) == 1
-        same = db.scalars(select(User)).one()
-        assert same.terms_accepted_at == accepted_at
-        assert same.terms_version == auth.TERMS_VERSION
+    assert _app_counts(app) == (1, 1, 1)
+    assert _user_terms(app) == (accepted_at, auth.TERMS_VERSION)
 
 
 def test_oauth_failure_redirects_with_error(app: Any, client: TestClient) -> None:
@@ -655,6 +675,18 @@ def test_rotating_an_inactive_key_is_rejected(app: Any, client: TestClient) -> N
         assert active == []
 
 
+def _assert_export_payload(payload: Any, text: str) -> None:
+    assert payload["format"] == "blitzid-account-export"
+    assert payload["user"]["email"] == "dev@example.com"
+    assert payload["user"]["terms_version"] == auth.TERMS_VERSION
+    assert payload["user"]["terms_accepted_at"] is not None
+    assert payload["identities"][0]["provider"] == "google"
+    assert payload["organizations"][0]["plan"] == "starter"
+    assert any(key["name"] == "Prod" for key in payload["api_keys"])
+    assert "secret_hash" not in text
+    assert KEY_RE.search(text) is None
+
+
 def test_account_export_downloads_everything_but_secrets(
     app: Any, client: TestClient
 ) -> None:
@@ -669,16 +701,13 @@ def test_account_export_downloads_everything_but_secrets(
         'attachment; filename="blitzid-account-export.json"'
         in (response.headers["content-disposition"])
     )
-    payload = response.json()
-    assert payload["format"] == "blitzid-account-export"
-    assert payload["user"]["email"] == "dev@example.com"
-    assert payload["user"]["terms_version"] == auth.TERMS_VERSION
-    assert payload["user"]["terms_accepted_at"] is not None
-    assert payload["identities"][0]["provider"] == "google"
-    assert payload["organizations"][0]["plan"] == "starter"
-    assert any(key["name"] == "Prod" for key in payload["api_keys"])
-    assert "secret_hash" not in response.text
-    assert KEY_RE.search(response.text) is None
+    _assert_export_payload(response.json(), response.text)
+
+
+def _assert_account_deleted(app: Any) -> None:
+    with app.state.db.session_factory() as db:
+        models = (User, Identity, Membership, Organization)
+        assert all(db.scalars(select(model)).first() is None for model in models)
 
 
 def test_delete_account_flow(app: Any, client: TestClient) -> None:
@@ -696,11 +725,7 @@ def test_delete_account_flow(app: Any, client: TestClient) -> None:
     done = client.get("/account-deleted")
     assert done.status_code == 200
     assert "<h1>Account deleted</h1>" in done.text
-    with app.state.db.session_factory() as db:
-        assert db.scalars(select(User)).first() is None
-        assert db.scalars(select(Identity)).first() is None
-        assert db.scalars(select(Membership)).first() is None
-        assert db.scalars(select(Organization)).first() is None
+    _assert_account_deleted(app)
     redirect = client.get("/dashboard", follow_redirects=False)
     assert redirect.status_code == 303
     assert redirect.headers["location"] == "/login"
@@ -1005,6 +1030,50 @@ def test_stripe_checkout_collects_company_invoice_details(
     assert params["tax_id_collection"] == {"enabled": True}
     assert params["customer_update"] == {"address": "auto", "name": "auto"}
     assert params["automatic_tax"] == {"enabled": True}
+
+
+def test_stripe_find_open_checkout_reuses_same_plan_and_blocks_other(
+    app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    open_session = {
+        "client_reference_id": "org_test",
+        "metadata": {"plan": "pro"},
+        "url": "https://checkout.test/open",
+    }
+    sessions = SimpleNamespace(data=[open_session], has_more=False)
+    list_sessions = Mock(return_value=sessions)
+    monkeypatch.setattr(stripe, "api_key", None)
+    monkeypatch.setattr(stripe.checkout.Session, "list", list_sessions)
+    billing = StripeBilling(
+        replace(app.state.settings, stripe_secret_key="sk_test_fake")
+    )
+    assert (
+        billing.find_open_checkout("cus_test", "org_test", "pro")
+        == "https://checkout.test/open"
+    )
+    with pytest.raises(BillingError, match="Another checkout is already open"):
+        billing.find_open_checkout("cus_test", "org_test", "starter")
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [("active", True), ("past_due", True), ("canceled", False)],
+)
+def test_stripe_has_live_subscription(
+    app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    expected: bool,
+) -> None:
+    subscriptions = SimpleNamespace(
+        data=[{"id": "sub_1", "status": status}], has_more=False
+    )
+    monkeypatch.setattr(stripe, "api_key", None)
+    monkeypatch.setattr(stripe.Subscription, "list", Mock(return_value=subscriptions))
+    billing = StripeBilling(
+        replace(app.state.settings, stripe_secret_key="sk_test_fake")
+    )
+    assert billing.has_live_subscription("cus_test") is expected
 
 
 def test_stripe_cancellation_targets_one_existing_subscription(
@@ -1468,6 +1537,132 @@ def test_webhook_subscription_and_invoice_updates(app: Any, client: TestClient) 
         assert org is not None and org.grace_until is None
 
 
+def test_checkout_blocks_when_stripe_has_open_checkout_or_subscription(
+    app: Any, client: TestClient
+) -> None:
+    _login(client)
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        org.stripe_customer_id = "cus_test"
+        org.plan = "none"
+        db.commit()
+    token = _csrf(client)
+    app.state.billing.open_checkout_url = "https://checkout.test/existing"
+    reused = client.post(
+        "/billing/checkout",
+        data={"plan": "pro", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert reused.status_code == 303
+    assert reused.headers["location"] == "https://checkout.test/existing"
+    assert app.state.billing.checkout_args is None
+    assert app.state.billing.find_checkout_args == (
+        "cus_test",
+        str(_org_id(app)),
+        "pro",
+    )
+
+    app.state.billing.open_checkout_url = None
+    app.state.billing.has_live_subscription_value = True
+    blocked = client.post(
+        "/billing/checkout",
+        data={"plan": "pro", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert blocked.status_code == 303
+    assert blocked.headers["location"] == "/dashboard?error=already"
+    assert app.state.billing.checkout_args is None
+
+
+def test_webhook_subscription_uses_fetched_current_state(
+    app: Any, client: TestClient
+) -> None:
+    _login(client)
+    _activate(app, plan="starter")
+    app.state.billing.subscription = SubscriptionSnapshot(
+        status="canceled",
+        price_id="price_starter",
+        current_period_end=datetime(2027, 1, 1, tzinfo=UTC),
+        customer_id="cus_test",
+    )
+    stale_updated = _event(
+        "evt_stale_updated",
+        "customer.subscription.updated",
+        {
+            "id": "sub_live",
+            "customer": "cus_test",
+            "status": "active",
+            "items": {
+                "data": [
+                    {"price": {"id": "price_pro"}, "current_period_end": 1798761600}
+                ]
+            },
+        },
+    )
+    response = client.post(
+        "/webhooks/stripe",
+        content=stale_updated,
+        headers={"stripe-signature": "test-signature"},
+    )
+    assert response.status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        assert org.plan == "none"
+        assert org.subscription_status == "canceled"
+
+
+def test_repeated_payment_failures_do_not_extend_grace(
+    app: Any, client: TestClient
+) -> None:
+    _login(client)
+    _activate(app, plan="starter")
+
+    def post_failure(event_id: str) -> None:
+        response = client.post(
+            "/webhooks/stripe",
+            content=_event(
+                event_id, "invoice.payment_failed", {"customer": "cus_test"}
+            ),
+            headers={"stripe-signature": "test-signature"},
+        )
+        assert response.status_code == 200
+
+    post_failure("evt_fail_1")
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        assert org.grace_until is not None
+        deadline = org.grace_until
+    post_failure("evt_fail_2")
+    post_failure("evt_fail_3")
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        assert org.grace_until == deadline
+
+
+def test_unknown_price_fails_closed(app: Any, client: TestClient) -> None:
+    _login(client)
+    _activate(app, plan="starter")
+    app.state.billing.subscription = SubscriptionSnapshot(
+        status="active",
+        price_id="price_unknown",
+        current_period_end=datetime(2027, 1, 1, tzinfo=UTC),
+        customer_id="cus_test",
+    )
+    response = client.post(
+        "/webhooks/stripe",
+        content=_event(
+            "evt_unknown_price",
+            "customer.subscription.updated",
+            {"id": "sub_live", "customer": "cus_test", "status": "active"},
+        ),
+        headers={"stripe-signature": "test-signature"},
+    )
+    assert response.status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        assert org.plan == "none"
+
+
 def test_webhook_rejects_bad_signature(client: TestClient) -> None:
     response = client.post(
         "/webhooks/stripe",
@@ -1860,3 +2055,42 @@ def test_activity_schema_collects_no_request_detail() -> None:
         "partial",
         "failed",
     }
+
+
+def _api_key_groups(app: Any) -> tuple[list[Any], list[Any]]:
+    with app.state.db.session_factory() as db:
+        keys = list(db.scalars(select(ApiKey)))
+    permanent = [key for key in keys if key.expires_at is None]
+    rotating = [key for key in keys if key.expires_at is not None]
+    return permanent, rotating
+
+
+def test_rotating_multiple_keys_allowed_at_plan_limit(
+    app: Any, client: TestClient
+) -> None:
+    _login(client)
+    _activate(app, plan="pro")
+    token = _csrf(client)
+    for index in range(5):
+        created = client.post(
+            "/dashboard/keys",
+            data={"name": f"Key {index}", "csrf_token": token},
+        )
+        assert created.status_code == 200
+    permanent, rotating = _api_key_groups(app)
+    assert len(permanent) == 5 and len(rotating) == 0
+    for key in permanent:
+        rotated = client.post(
+            f"/dashboard/keys/{key.id}/rotate", data={"csrf_token": token}
+        )
+        assert rotated.status_code == 200 and "Key rotated" in rotated.text
+    permanent, rotating = _api_key_groups(app)
+    assert len(permanent) == 5 and len(rotating) == 5
+    for key, error in ((permanent[0], "keylimit"), (rotating[0], "inactive")):
+        rejected = client.post(
+            f"/dashboard/keys/{key.id}/rotate",
+            data={"csrf_token": token},
+            follow_redirects=False,
+        )
+        assert rejected.status_code == 303
+        assert rejected.headers["location"] == f"/dashboard?error={error}"

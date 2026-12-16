@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, cast
 
 import redis
-from fastapi import BackgroundTasks, Header, Request
+from fastapi import Header, Request
 
 from blitzid.api._routes import UNMETERED_ENDPOINTS
 from blitzid.exceptions import BlitzIDError
@@ -187,8 +187,9 @@ class PostgresApiAuth:
 
         Args:
             authorization: The raw ``Authorization`` header value.
-            charge_quota: Whether the request consumes the monthly quota.
-                Free endpoints (job polling) pass False.
+            charge_quota: Whether the request is subject to the monthly
+                quota check. Usage (and the counter increment) is recorded
+                only after a successful metered response.
             charge_rate: Whether the request counts against the per-minute
                 rate limit. Health detail checks pass False so monitoring
                 does not consume a key's rate budget.
@@ -367,20 +368,8 @@ class PostgresApiAuth:
                         org_id=org_id,
                     )
             if quota is not None:
-                month = now.strftime("%Y%m")
-                quota_key = f"quota:{org_id}:{month}"
-                used = self._redis.incr(quota_key)
-                if used == 1:
-                    self._redis.expire(quota_key, 35 * 24 * 3600)
-                    persisted = self._month_requests(org_id, now)
-                    if persisted > 1:
-                        # Add rather than set: a concurrent first
-                        # request's increment stays counted. The
-                        # month count is approximate at this seam (the
-                        # persisted sum lags in-flight requests).
-                        self._redis.incrby(quota_key, persisted)
-                        used += persisted
-                if used > quota:
+                used = self._quota_used(org_id, now)
+                if used >= quota:
                     next_month = (now.replace(day=1) + timedelta(days=32)).replace(
                         day=1
                     )
@@ -400,6 +389,30 @@ class PostgresApiAuth:
                 org_id=org_id,
             ) from exc
 
+    @staticmethod
+    def _quota_key(org_id: str, now: datetime) -> str:
+        return f"quota:{org_id}:{now:%Y%m}"
+
+    def _quota_used(self, org_id: str, now: datetime) -> int:
+        """Current month's quota counter, seeded once from persisted usage."""
+        key = self._quota_key(org_id, now)
+        raw = self._redis.get(key)
+        if raw is not None:
+            return int(raw)
+        persisted = self._month_requests(org_id, now)
+        self._redis.set(key, persisted, ex=35 * 24 * 3600, nx=True)
+        raw = self._redis.get(key)
+        return int(raw if raw is not None else persisted)
+
+    def _increment_quota(self, org_id: str, now: datetime) -> None:
+        """Count one successful metered request in the monthly quota."""
+        key = self._quota_key(org_id, now)
+        try:
+            if self._redis.exists(key):
+                self._redis.incr(key)
+        except redis.RedisError as exc:
+            _LOG.warning("quota counter increment failed: %s", exc)
+
     def _month_requests(self, org_id: str, now: datetime) -> int:
         """Persistent month-to-date request count used to seed the quota."""
         month_start = now.date().replace(day=1)
@@ -412,15 +425,19 @@ class PostgresApiAuth:
                     """
                         SELECT COALESCE(SUM(requests), 0) AS total
                         FROM usage_daily
-                        WHERE org_id = %s::uuid AND day >= %s
+                        WHERE org_id = %s::uuid AND day >= %s AND day <= %s
                         """,
-                    (org_id, month_start),
+                    (org_id, month_start, now.date()),
                 )
                 row = cur.fetchone()
         except Exception as exc:
-            _LOG.warning("usage rehydration failed: %s", exc)
-            return 1
-        return int((row or {}).get("total") or 1)
+            _LOG.error("quota seed query failed: %s", exc)
+            raise SaasError(
+                503,
+                "auth_unavailable",
+                "Authentication is temporarily unavailable.",
+            ) from exc
+        return int((row or {}).get("total") or 0)
 
     def record_usage(
         self, record: dict[str, Any], now: datetime, endpoint: str = ""
@@ -451,6 +468,7 @@ class PostgresApiAuth:
                 )
         except Exception as exc:
             _LOG.warning("usage recording failed: %s", exc)
+        self._increment_quota(str(record["org_id"]), now)
         if not endpoint:
             return
         try:
@@ -497,16 +515,16 @@ def build_api_auth(
 
 def require_api_key(
     request: Request,
-    background: BackgroundTasks,
     authorization: Annotated[str | None, Header()] = None,
 ) -> str | None:
     """FastAPI dependency for protected routes (no-op when auth is off).
 
     Runs once per request: it authenticates, enforces plan, rate, and
-    quota limits, records usage after the response, and returns the
-    authenticated organization id that binds the request's jobs — the
-    organization is never taken from a client header, parameter, or
-    body.
+    quota availability, and returns the authenticated organization id
+    that binds the request's jobs — the organization is never taken from
+    a client header, parameter, or body. Metered routes stash the usage
+    record on ``request.state``; the activity middleware records usage
+    and increments the quota only after a 2xx response.
 
     Returns:
         The authenticated organization id, or ``None`` when auth is
@@ -541,6 +559,6 @@ def require_api_key(
             503, "auth_unavailable", "Authentication is temporarily unavailable."
         )
     if metered:
-        background.add_task(resolver.record_usage, record, now, endpoint)
+        request.state.metering = (resolver, record, now, endpoint)
     request.state.activity_org = org
     return org

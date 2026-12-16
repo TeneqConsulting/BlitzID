@@ -603,6 +603,8 @@ def _authenticated(resolver: Any, authorization: str | None) -> bool:
     recording usage, so health details stay free for a valid key while
     the endpoint stays anonymous for load balancers.
     """
+    if resolver is None:
+        return False
     try:
         resolver.authenticate_and_enforce(
             authorization, charge_quota=False, charge_rate=False

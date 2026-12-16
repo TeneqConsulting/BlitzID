@@ -52,6 +52,7 @@ def start_checkout(
     auth.check_csrf(request, csrf_token)
     if plan not in SELF_SERVE_PLANS:
         return RedirectResponse("/dashboard?error=choose-plan", status_code=303)
+    db.refresh(ctx.org, with_for_update=True)
     if ctx.org.subscription_status in CHECKOUT_BLOCKING_STATUSES:
         return RedirectResponse("/dashboard?error=already", status_code=303)
     gateway = request.app.state.billing
@@ -66,12 +67,20 @@ def start_checkout(
         return RedirectResponse("/dashboard?checkout=local", status_code=303)
     try:
         customer_id = ctx.org.stripe_customer_id
-        if not customer_id:
+        if customer_id:
+            open_url = gateway.find_open_checkout(customer_id, str(ctx.org.id), plan)
+            if open_url:
+                db.commit()
+                return RedirectResponse(open_url, status_code=303)
+            if gateway.has_live_subscription(customer_id):
+                db.commit()
+                return RedirectResponse("/dashboard?error=already", status_code=303)
+        else:
             customer_id = gateway.ensure_customer(
                 str(ctx.org.id), ctx.user.email, ctx.user.name
             )
             ctx.org.stripe_customer_id = customer_id
-            db.commit()
+            db.flush()
         url = gateway.create_checkout(
             customer_id,
             plan,
@@ -79,7 +88,12 @@ def start_checkout(
             f"{settings.app_base_url}/dashboard?checkout=success",
             f"{settings.app_base_url}/dashboard?checkout=cancelled",
         )
+        db.commit()
     except (BillingUnavailable, BillingError, stripe.StripeError):
+        if ctx.org.stripe_customer_id:
+            db.commit()
+        else:
+            db.rollback()
         _LOG.exception("Checkout failed")
         return RedirectResponse("/dashboard?error=checkout", status_code=303)
     return RedirectResponse(url, status_code=303)

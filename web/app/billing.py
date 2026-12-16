@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,8 @@ from app.config import Settings
 from app.entitlement import ACTIVE_STATUSES, entitled
 from app.models import Organization, aware_utc
 from app.plans import PLANS, SELF_SERVE_PLANS
+
+_LOG = logging.getLogger(__name__)
 
 GRACE_PERIOD = timedelta(days=3)
 ACTIVE_SUBSCRIPTION_STATUSES = ACTIVE_STATUSES
@@ -112,6 +115,12 @@ class BillingGateway(Protocol):
         self, subscription_id: str
     ) -> SubscriptionSnapshot | None: ...
 
+    def find_open_checkout(
+        self, customer_id: str, org_id: str, plan: str
+    ) -> str | None: ...
+
+    def has_live_subscription(self, customer_id: str) -> bool: ...
+
 
 class NullBilling:
     """Used when Stripe is not configured (local dev, self-hosted web)."""
@@ -144,6 +153,14 @@ class NullBilling:
         raise BillingUnavailable("Stripe is not configured")
 
     def fetch_subscription(self, subscription_id: str) -> SubscriptionSnapshot | None:
+        raise BillingUnavailable("Stripe is not configured")
+
+    def find_open_checkout(
+        self, customer_id: str, org_id: str, plan: str
+    ) -> str | None:
+        raise BillingUnavailable("Stripe is not configured")
+
+    def has_live_subscription(self, customer_id: str) -> bool:
         raise BillingUnavailable("Stripe is not configured")
 
 
@@ -230,8 +247,8 @@ class StripeBilling:
             name_collection={"business": {"enabled": True, "optional": True}},
             tax_id_collection={"enabled": True},
             customer_update={"address": "auto", "name": "auto"},
-            metadata={"org_id": org_id},
-            subscription_data={"metadata": {"org_id": org_id}},
+            metadata={"org_id": org_id, "plan": plan},
+            subscription_data={"metadata": {"org_id": org_id, "plan": plan}},
         )
         url = cast(Any, session).get("url")
         if not url:
@@ -332,6 +349,34 @@ class StripeBilling:
         subscription = stripe.Subscription.retrieve(subscription_id)
         return snapshot_from_object(subscription.to_dict())
 
+    def find_open_checkout(
+        self, customer_id: str, org_id: str, plan: str
+    ) -> str | None:
+        sessions = cast(
+            Any,
+            stripe.checkout.Session.list(customer=customer_id, status="open", limit=10),
+        )
+        for session in sessions.data:
+            if cast(Any, session).get("client_reference_id") != org_id:
+                continue
+            if (cast(Any, session).get("metadata") or {}).get("plan") == plan:
+                url = cast(Any, session).get("url")
+                if url:
+                    return str(url)
+            raise BillingError("Another checkout is already open")
+        if getattr(sessions, "has_more", False):
+            raise BillingError("Another checkout is already open")
+        return None
+
+    def has_live_subscription(self, customer_id: str) -> bool:
+        subscriptions = stripe.Subscription.list(customer=customer_id, limit=100)
+        if subscriptions.has_more:
+            return True
+        return any(
+            item["status"] not in _CLOSED_SUBSCRIPTION_STATUSES
+            for item in subscriptions.data
+        )
+
 
 def apply_subscription(
     org: Organization, snapshot: SubscriptionSnapshot, settings: Settings
@@ -343,6 +388,17 @@ def apply_subscription(
     org.cancel_at = snapshot.cancel_at
     if plan is not None:
         org.plan = plan
+    elif (
+        snapshot.status not in _CLOSED_SUBSCRIPTION_STATUSES
+        and org.plan != "enterprise"
+    ):
+        _LOG.error(
+            "Unknown Stripe price %s for organization %s; clearing plan",
+            snapshot.price_id,
+            org.id,
+        )
+        org.plan = "none"
+        org.grace_until = None
     if snapshot.status in {"canceled", "unpaid", "incomplete_expired"}:
         org.plan = "none"
         org.cancel_at = None
@@ -392,7 +448,7 @@ def apply_event(
     org = _org_for_customer(db, event.object.get("customer"))
     if org is None:
         return None
-    return _apply_lifecycle_event(org, event, settings)
+    return _apply_lifecycle_event(org, event, gateway, settings)
 
 
 def _apply_checkout_completed(
@@ -435,21 +491,34 @@ def _org_for_customer(db: Session, customer: object) -> Organization | None:
 
 
 def _apply_lifecycle_event(
-    org: Organization, event: BillingEvent, settings: Settings
+    org: Organization,
+    event: BillingEvent,
+    gateway: BillingGateway,
+    settings: Settings,
 ) -> Organization | None:
     """Apply a subscription or invoice event to the organization."""
-    if event.type in {
+    if event.type == "customer.subscription.deleted":
+        apply_subscription(org, snapshot_from_object(event.object), settings)
+    elif event.type in {
         "customer.subscription.created",
         "customer.subscription.updated",
-        "customer.subscription.deleted",
     }:
-        apply_subscription(org, snapshot_from_object(event.object), settings)
+        subscription_id = event.object.get("id")
+        snapshot = (
+            gateway.fetch_subscription(str(subscription_id))
+            if subscription_id
+            else None
+        )
+        if snapshot is None:
+            snapshot = snapshot_from_object(event.object)
+        apply_subscription(org, snapshot, settings)
     elif event.type == "invoice.paid":
         org.grace_until = None
     elif event.type == "invoice.payment_failed":
         if org.plan not in PLANS:
             return None
-        org.grace_until = datetime.now(UTC) + GRACE_PERIOD
+        if org.grace_until is None:
+            org.grace_until = datetime.now(UTC) + GRACE_PERIOD
         if org.subscription_status not in ACTIVE_SUBSCRIPTION_STATUSES:
             org.subscription_status = "past_due"
     else:

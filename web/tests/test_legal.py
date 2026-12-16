@@ -36,18 +36,26 @@ def _assert_published(text: str) -> None:
 
 
 def _assert_privacy_claims(text: str) -> None:
+    _assert_privacy_identity(text)
+    _assert_privacy_processing(text)
+
+
+def _assert_privacy_identity(text: str) -> None:
     assert "<title>Privacy Notice | BlitzID</title>" in text
     assert "740 ILCS 14" in text
+    assert "self-hosted" in text.lower()
+    assert "Export data" in text
+    assert "Delete account" in text
+
+
+def _assert_privacy_processing(text: str) -> None:
     assert "Requesty" not in text
     assert "EU-based model providers" in text
     assert "about 14 days" in text
     assert "racial" not in text.lower()
     assert "up to 15 minutes" in text
-    assert "self-hosted" in text.lower()
     assert "Retention and destruction schedule" in text
     assert "deleted after 7 days" in text
-    assert "Export data" in text
-    assert "Delete account" in text
 
 
 def _assert_terms_claims(text: str) -> None:

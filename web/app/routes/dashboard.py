@@ -205,6 +205,26 @@ def _at_key_limit(
     return active >= limits.max_keys
 
 
+def _rotation_blocked(
+    db: Session,
+    org_id: uuid.UUID,
+    exclude: uuid.UUID,
+    limits: Plan | None,
+) -> bool:
+    """Whether a key rotation would exceed permanent or rotating key slots."""
+    if limits is None or limits.max_keys is None:
+        return False
+    now = utcnow()
+    active = [
+        key
+        for key in db.scalars(select(ApiKey).where(ApiKey.org_id == org_id))
+        if key.id != exclude and is_active(key, now)
+    ]
+    permanent = sum(1 for key in active if aware_utc(key.expires_at) is None)
+    rotating = len(active) - permanent
+    return permanent >= limits.max_keys or rotating >= limits.max_keys
+
+
 def _dashboard_context(
     request: Request, db: Session, ctx: auth.SessionContext, **extra: Any
 ) -> dict[str, Any]:
@@ -374,10 +394,10 @@ def rotate_key(
     old = db.get(ApiKey, key_id)
     if old is None or old.org_id != ctx.org.id:
         return RedirectResponse("/dashboard?error=notfound", status_code=303)
-    if not is_active(old, utcnow()):
+    if not is_active(old, utcnow()) or old.expires_at is not None:
         return RedirectResponse("/dashboard?error=inactive", status_code=303)
     db.refresh(ctx.org, with_for_update=True)
-    if _at_key_limit(db, ctx.org.id, limits_for(ctx.org.plan), exclude=old.id):
+    if _rotation_blocked(db, ctx.org.id, old.id, limits_for(ctx.org.plan)):
         return RedirectResponse("/dashboard?error=keylimit", status_code=303)
     generated = generate_api_key()
     old.expires_at = utcnow() + timedelta(hours=24)

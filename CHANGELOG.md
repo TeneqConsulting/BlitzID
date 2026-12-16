@@ -6,6 +6,21 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- API metering now charges the monthly quota and records usage only after
+  a successful 2xx response; failed validation, errors, and over-limit
+  rejections are not counted. Concurrent requests may overshoot the quota
+  by a few requests before the next pre-check rejects. Quota seeding from
+  Postgres no longer fails open or drops a single-request month.
+- Stripe lifecycle webhooks refresh the current subscription state from
+  Stripe for update events, repeated `invoice.payment_failed` events no
+  longer extend the grace period, unknown price IDs fail closed, and
+  checkout runs under an organization row lock with open-checkout and
+  live-subscription guards to prevent duplicate subscriptions. Webhook
+  processing uses its own database session in the worker thread.
+- Key rotation at a plan's key limit now allows rotating additional keys
+  while capping rotating overlap at the plan's key allowance; rotating an
+  already-rotating key is rejected. `/v1/health` tolerates a missing auth
+  resolver instead of raising.
 - Hosted accounts now record Terms of Service acceptance (`terms_accepted_at`,
   `terms_version`) at account creation via migration `d1a6f0c9b2e4`; the
   account export includes the record. Privacy Notice and Terms updated

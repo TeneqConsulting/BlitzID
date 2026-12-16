@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import logging
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from app.billing import (
@@ -18,7 +17,6 @@ from app.billing import (
 )
 from app.cache import KeyCache
 from app.config import Settings
-from app.db import get_db
 from app.models import StripeEvent, utcnow
 
 _LOG = logging.getLogger(__name__)
@@ -57,10 +55,19 @@ def _process_webhook(
         key_cache.invalidate_org(str(org.id))
 
 
+def _process_webhook_event(
+    session_factory: sessionmaker[Session],
+    event: BillingEvent,
+    gateway: BillingGateway,
+    settings: Settings,
+    key_cache: KeyCache,
+) -> None:
+    with session_factory() as db:
+        _process_webhook(db, event, gateway, settings, key_cache)
+
+
 @router.post("/webhooks/stripe")
-async def stripe_webhook(
-    request: Request, db: Annotated[Session, Depends(get_db)]
-) -> dict[str, bool]:
+async def stripe_webhook(request: Request) -> dict[str, bool]:
     """Verify, de-duplicate, and apply one Stripe event."""
     payload = await request.body()
     signature = request.headers.get("stripe-signature", "")
@@ -73,8 +80,8 @@ async def stripe_webhook(
         _LOG.warning("Stripe webhook rejected: %s", exc)
         raise HTTPException(status_code=400, detail="Invalid Stripe event") from exc
     await run_in_threadpool(
-        _process_webhook,
-        db,
+        _process_webhook_event,
+        request.app.state.db.session_factory,
         event,
         gateway,
         request.app.state.settings,
