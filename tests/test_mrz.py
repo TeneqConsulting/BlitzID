@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 
+import numpy as np
 import pytest
 
 from blitzid import MRZReader
@@ -441,6 +442,19 @@ class _FakeOCRReader:
         return self._texts
 
 
+class _SequentialOCRReader:
+    """OCR stand-in returning different lines per pass (zone, then full)."""
+
+    def __init__(self, zone_texts: list[OCRText], full_texts: list[OCRText]) -> None:
+        self._zone_texts = zone_texts
+        self._full_texts = full_texts
+        self.calls = 0
+
+    def read(self, image_input: object) -> list[OCRText]:
+        self.calls += 1
+        return self._zone_texts if self.calls == 1 else self._full_texts
+
+
 class TestMRZReaderParse:
     def test_parse_reuses_ocr_lines_without_an_ocr_pass(self) -> None:
         ocr = _FakeOCRReader(_texts(*TD3))
@@ -453,8 +467,30 @@ class TestMRZReaderParse:
     def test_read_is_ocr_then_parse(self) -> None:
         ocr = _FakeOCRReader(_texts(*TD1))
         reader = MRZReader(reader=ocr)  # type: ignore[arg-type]
-        assert reader.read("doc.jpg") == reader.parse(ocr.read("doc.jpg"))
+        img = np.zeros((200, 400, 3), dtype=np.uint8)
+        assert reader.read(img) == reader.parse(ocr.read(img))
+        # One OCR pass from the bottom-zone fast path, one explicit pass.
         assert ocr.calls == 2
+
+    def test_read_falls_back_to_the_full_image_when_the_zone_fails(
+        self,
+    ) -> None:
+        ocr = _SequentialOCRReader([], _texts(*TD1))
+        reader = MRZReader(reader=ocr, deep_fallback=False)  # type: ignore[arg-type]
+        img = np.zeros((200, 400, 3), dtype=np.uint8)
+        record = reader.read(img)
+        # Zone pass found nothing, the full-image pass did.
+        assert ocr.calls == 2
+        assert record.document_number == "D23145890"
+
+    def test_zone_fallback_disabled_reads_the_full_image(
+        self,
+    ) -> None:
+        ocr = _FakeOCRReader(_texts(*TD1))
+        reader = MRZReader(reader=ocr, fast_crop=False)  # type: ignore[arg-type]
+        record = reader.read(np.zeros((200, 400, 3), dtype=np.uint8))
+        assert ocr.calls == 1
+        assert record.document_number == "D23145890"
 
     def test_parse_raises_without_mrz(self) -> None:
         reader = MRZReader(reader=_FakeOCRReader([]))  # type: ignore[arg-type]

@@ -72,7 +72,7 @@ class VerificationResult:
 
 
 def as_tuple(face: Face) -> tuple[int, int, int, int, float]:
-    """Project a :class:`Face` to the legacy (x, y, w, h, confidence) tuple."""
+    """Project a :class:`Face` to the plain (x, y, w, h, confidence) tuple."""
     x, y, w, h = face.bbox
     return (x, y, w, h, face.confidence)
 

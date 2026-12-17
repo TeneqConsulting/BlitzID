@@ -126,27 +126,32 @@ class MemoryJobStore:
         if org is not None:
             self._owners[job_id] = org
 
-    def claim(self) -> ClaimedJob | None:
-        while self._queue:
-            job_id = self._queue.pop()
-            job = self._jobs.get(job_id)
-            if job is None:
-                self._status.pop(job_id, None)
-                continue
-            if job_id in self._claims:
-                continue
-            token = uuid.uuid4().hex
-            self._processing.append(job_id)
-            self._status[job_id] = "running"
-            self._claims[job_id] = (token, _now() + self._lease)
-            return ClaimedJob(
-                job_id=job_id,
-                image=job[0],
-                types=job[1],
-                token=token,
-                org=self._owners.get(job_id),
-            )
-        return None
+    def claim(self, timeout: float = 0.0) -> ClaimedJob | None:
+        """Non-blocking claim; *timeout* is honored as a short wait."""
+        deadline = time.monotonic() + timeout
+        while True:
+            while self._queue:
+                job_id = self._queue.pop()
+                job = self._jobs.get(job_id)
+                if job is None:
+                    self._status.pop(job_id, None)
+                    continue
+                if job_id in self._claims:
+                    continue
+                token = uuid.uuid4().hex
+                self._processing.append(job_id)
+                self._status[job_id] = "running"
+                self._claims[job_id] = (token, _now() + self._lease)
+                return ClaimedJob(
+                    job_id=job_id,
+                    image=job[0],
+                    types=job[1],
+                    token=token,
+                    org=self._owners.get(job_id),
+                )
+            if deadline <= time.monotonic():
+                return None
+            time.sleep(0.01)
 
     def renew(self, job_id: str, token: str) -> bool:
         claim = self._claims.get(job_id)
@@ -247,7 +252,7 @@ class _StubMRZReader:
         self._record = record
         self.calls = 0
 
-    def parse(self, lines: Any) -> MRZRecord:
+    def parse(self, lines: Any, img: Any = None) -> MRZRecord:
         self.calls += 1
         if isinstance(self._record, Exception):
             raise self._record
@@ -417,6 +422,26 @@ def _consistent_record() -> StructuredOCR:
     )
 
 
+def _consistent_barcode() -> BarcodeRecord:
+    """Barcode matching the MRZ/printed stub field for field."""
+    return BarcodeRecord(
+        jurisdiction="636014",
+        aamva_version="08",
+        jurisdiction_version="00",
+        family_name="SPECIMEN",
+        given_name="VORBEILD",
+        middle_name="",
+        birth_date=date(1994, 1, 20),
+        issue_date=date(2016, 1, 20),
+        expiry_date=date(2026, 1, 20),
+        sex="M",
+        license_number="123456789",
+        height="069 in",
+        extra_tags=MappingProxyType({"ZCZ": "EXTRA"}),
+        symbology="PDF417",
+    )
+
+
 def _verification() -> VerificationResult:
     return VerificationResult(
         verified=True,
@@ -451,8 +476,7 @@ def _spoof_result() -> Any:
         bbox=(10, 10, 60, 60),
         confidence=0.9,
         live_score=0.93,
-        paper_score=0.05,
-        screen_score=0.02,
+        spoof_score=0.07,
     )
 
 
@@ -1660,8 +1684,7 @@ class TestAntiSpoofJob:
         assert "processing_time_ms" in body
         assert first["bbox"] == [10, 10, 60, 60]
         assert first["live_score"] == pytest.approx(0.93)
-        assert first["paper_score"] == pytest.approx(0.05)
-        assert first["screen_score"] == pytest.approx(0.02)
+        assert first["spoof_score"] == pytest.approx(0.07)
 
     def test_antispoof_error_is_section_error(self) -> None:
         engines = _stub_engines(antispoof=ModelError("weights not loaded"))
@@ -1724,7 +1747,9 @@ class TestAttributesJob:
 
 class TestConsistencyJob:
     def test_consistency_section_reports_rows(self) -> None:
-        engines = _stub_engines(structured=_consistent_record())
+        engines = _stub_engines(
+            structured=_consistent_record(), barcode=_consistent_barcode()
+        )
         with _client(store=MemoryJobStore(), engines=engines) as client:
             response = _submit(client, types="consistency")
             assert response.status_code == 202
@@ -1736,7 +1761,9 @@ class TestConsistencyJob:
         assert verdicts["surname"] == "match"
 
     def test_consistency_rows_carry_both_sides(self) -> None:
-        engines = _stub_engines(structured=_consistent_record())
+        engines = _stub_engines(
+            structured=_consistent_record(), barcode=_consistent_barcode()
+        )
         with _client(store=MemoryJobStore(), engines=engines) as client:
             response = _submit(client, types="consistency")
             body = _poll_done(client, response.json()["job_id"])["consistency"]
@@ -1747,8 +1774,55 @@ class TestConsistencyJob:
         assert birth["printed_value"] == "1994-01-20"
         assert birth["printed_confidence"] == pytest.approx(0.9)
 
+    def test_consistency_includes_barcode_rows(self) -> None:
+        engines = _stub_engines(
+            structured=_consistent_record(), barcode=_consistent_barcode()
+        )
+        with _client(store=MemoryJobStore(), engines=engines) as client:
+            response = _submit(client, types="consistency")
+            body = _poll_done(client, response.json()["job_id"])["consistency"]
+        assert body["consistent"] is True
+        bar = {row["field"]: row for row in body["barcode_comparisons"]}
+        assert bar["license_number"]["verdict"] == "match"
+        assert bar["license_number"]["barcode_value"] == "123456789"
+        assert bar["license_number"]["printed_value"] == "123456789"
+        # The MRZ holds no license number, so that side stays empty.
+        assert bar["license_number"]["mrz_value"] is None
+        # Shared fields carry all three sides.
+        assert bar["date_of_birth"]["mrz_value"] == "940120"
+        assert bar["date_of_birth"]["verdict"] == "match"
+
+    def test_consistency_works_without_mrz_when_barcode_reads(self) -> None:
+        """A US-style license back: no MRZ, one usable barcode copy."""
+        engines = _stub_engines(
+            structured=_consistent_record(),
+            mrz=MRZError("no MRZ found among OCR text lines"),
+            barcode=_consistent_barcode(),
+        )
+        with _client(store=MemoryJobStore(), engines=engines) as client:
+            response = _submit(client, types="consistency")
+            assert response.status_code == 202
+            body = _poll_done(client, response.json()["job_id"])["consistency"]
+        assert body["barcode_comparisons"]
+        verdicts = {row["field"]: row["verdict"] for row in body["barcode_comparisons"]}
+        assert verdicts["license_number"] == "match"
+        assert body["consistent"] is True
+
+    def test_consistency_raises_the_mrz_error_when_neither_copy_reads(self) -> None:
+        engines = _stub_engines(
+            structured=_consistent_record(),
+            mrz=MRZError("no MRZ found among OCR text lines"),
+            barcode=BarcodeError("no barcode found"),
+        )
+        with _client(store=MemoryJobStore(), engines=engines) as client:
+            response = _submit(client, types="consistency")
+            body = _poll_done(client, response.json()["job_id"])
+        assert body["consistency"]["error"].startswith("no MRZ found")
+
     def test_photo_rows_check_age_and_sex(self) -> None:
-        engines = _stub_engines(structured=_consistent_record())
+        engines = _stub_engines(
+            structured=_consistent_record(), barcode=_consistent_barcode()
+        )
         with _client(store=MemoryJobStore(), engines=engines) as client:
             response = _submit(client, types="consistency")
             body = _poll_done(client, response.json()["job_id"])["consistency"]
@@ -1767,7 +1841,9 @@ class TestConsistencyJob:
         ],
     )
     def test_sections_share_per_job_work(self, types: str) -> None:
-        engines = _stub_engines(structured=_consistent_record())
+        engines = _stub_engines(
+            structured=_consistent_record(), barcode=_consistent_barcode()
+        )
         with _client(store=MemoryJobStore(), engines=engines) as client:
             response = _submit(client, types=types)
             body = _poll_done(client, response.json()["job_id"])

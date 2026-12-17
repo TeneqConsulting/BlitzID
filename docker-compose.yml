@@ -114,6 +114,11 @@ services:
       # medium is a slower, slightly more accurate PP-OCRv6 tier.
       BLITZID_OCR_ENGINE: ${BLITZID_OCR_ENGINE:-auto}
       BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
+      # Weak-read escalation retries with this size ("none" disables);
+      # cls skip and bf16 are speed knobs — see .env.example.
+      BLITZID_OCR_FALLBACK_MODEL_TYPE: ${BLITZID_OCR_FALLBACK_MODEL_TYPE:-medium}
+      BLITZID_OCR_USE_ANGLE_CLASSIFIER: ${BLITZID_OCR_USE_ANGLE_CLASSIFIER:-1}
+      BLITZID_OCR_PRECISION: ${BLITZID_OCR_PRECISION:-f32}
       # Structured extraction and tracing switch on when these are set;
       # empty leaves those engines off and /v1/health says so.
       BLITZID_LLM_BASE_URL: ${BLITZID_LLM_BASE_URL:-}

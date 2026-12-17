@@ -29,10 +29,12 @@ from typing import Literal
 
 from blitzid._dates import parse_date
 from blitzid.face._attributes import FaceAttributes
+from blitzid.reading.barcode import BarcodeRecord
 from blitzid.reading.mrz import MRZRecord
 from blitzid.reading.structurize import StructuredOCR
 
 __all__ = [
+    "BarcodeComparison",
     "ConsistencyReport",
     "FieldComparison",
     "PhotoComparison",
@@ -73,7 +75,7 @@ _PHOTO_SEXES: Mapping[str, str] = MappingProxyType({"Male": "M", "Female": "F"})
 
 def _photo_rows(
     photo: FaceAttributes | None,
-    mrz: MRZRecord,
+    mrz: MRZRecord | None,
     printed: dict[str, tuple[str | None, float | None]],
     today: date,
 ) -> list[PhotoComparison]:
@@ -85,7 +87,7 @@ def _photo_rows(
         ]
     birth = _document_birth(mrz, printed, today)
     age = None if birth is None else _age_in_years(birth, today)
-    document_sex = mrz.sex or printed["sex"][0]
+    document_sex = (mrz.sex if mrz is not None else None) or printed["sex"][0]
     return [
         PhotoComparison(
             field="age",
@@ -105,12 +107,16 @@ def _photo_rows(
 
 
 def _document_birth(
-    mrz: MRZRecord,
+    mrz: MRZRecord | None,
     printed: dict[str, tuple[str | None, float | None]],
     today: date,
 ) -> date | None:
     """The document's birth date: the code strip's, else the printed one."""
-    birth = _mrz_date(mrz.birth_date, expiry=False, today=today)
+    birth = (
+        _mrz_date(mrz.birth_date, expiry=False, today=today)
+        if mrz is not None
+        else None
+    )
     if birth is not None:
         return birth
     raw = printed["date_of_birth"][0]
@@ -210,6 +216,33 @@ class PhotoComparison:
 
 
 @dataclass(frozen=True)
+class BarcodeComparison:
+    """One field's agreement between the barcode and the other copies.
+
+    Attributes:
+        field: Compared field name, e.g. ``"date_of_birth"`` or
+            ``"license_number"``.
+        verdict: ``"match"``, ``"partial"``, ``"mismatch"``, or
+            ``"unavailable"`` (a side holds no usable value).
+        barcode_value: The PDF417/AAMVA side's value (machine-read,
+            checksummed — a trustworthy copy).
+        printed_value: The printed (visual-zone) value, when the
+            structured extraction recovered one.
+        printed_confidence: The extraction confidence for the printed
+            value.
+        mrz_value: The code strip's value for the same field, when the
+            document also carries an MRZ that holds it.
+    """
+
+    field: str
+    verdict: Verdict
+    barcode_value: str | None
+    printed_value: str | None
+    printed_confidence: float | None
+    mrz_value: str | None = None
+
+
+@dataclass(frozen=True)
 class ConsistencyReport:
     """Comparison of the on-document copies and of the portrait photo.
 
@@ -219,14 +252,18 @@ class ConsistencyReport:
         photo_comparisons: The photo-vs-document rows (age, sex),
             always both of them; ``unavailable`` when no photo
             attributes were supplied.
-        consistent: False when any row in either block is a mismatch or
-            when there is no usable comparison evidence. Partial matches
-            stay visible in the rows but leave this flag true.
+        barcode_comparisons: The barcode-vs-printed rows (and barcode
+            vs code strip where both exist) when a PDF417 record was
+            supplied; empty when the document carries no barcode.
+        consistent: False when any row in any block is a mismatch or
+            when there is no usable comparison evidence. Partial
+            matches stay visible in the rows but leave this flag true.
     """
 
     comparisons: tuple[FieldComparison, ...]
     photo_comparisons: tuple[PhotoComparison, ...]
     consistent: bool
+    barcode_comparisons: tuple[BarcodeComparison, ...] = ()
 
 
 def document_photo(attributes: Sequence[FaceAttributes]) -> FaceAttributes | None:
@@ -246,32 +283,135 @@ def document_photo(attributes: Sequence[FaceAttributes]) -> FaceAttributes | Non
     return max(attributes, key=lambda item: item.confidence) if attributes else None
 
 
+#: Barcode (AAMVA) fields compared against the printed side, and where
+#: the code strip holds them too. US/Canadian licenses carry no MRZ;
+#: Canadian DL/ID cards may carry both copies.
+_BARCODE_FIELDS: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "date_of_birth": ("birth_date",),
+        "date_of_expiry": ("expiry_date",),
+        "surname": ("family_name",),
+        "given_names": ("given_name", "middle_name"),
+        "sex": ("sex",),
+        "license_number": ("license_number",),
+    }
+)
+_BARCODE_PRINTED_ALIASES: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        # The structured prompt's serial field holds the license
+        # number on driver's licenses.
+        "license_number": ("document_number",),
+        "given_names": ("given_names",),
+    }
+)
+_BARCODE_MRZ_FIELDS: Mapping[str, str] = MappingProxyType(
+    {
+        "date_of_birth": "birth_date",
+        "date_of_expiry": "expiry_date",
+        "surname": "surname",
+        "given_names": "given_names",
+        "sex": "sex",
+        # The MRZ document number is a different field from the DL
+        # customer id; comparing them would manufacture mismatches.
+    }
+)
+
+
+def _barcode_rows(
+    barcode: BarcodeRecord,
+    printed: dict[str, tuple[str | None, float | None]],
+    mrz: MRZRecord | None,
+) -> list[BarcodeComparison]:
+    """Build the barcode-vs-printed rows (with the strip value where held)."""
+    rows: list[BarcodeComparison] = []
+    for field, sources in _BARCODE_FIELDS.items():
+        barcode_value = _barcode_value(barcode, sources)
+        printed_value, confidence = printed.get(
+            _barcode_printed_field(field), (None, None)
+        )
+        mrz_value: str | None = None
+        if mrz is not None and field in _BARCODE_MRZ_FIELDS:
+            mrz_value = getattr(mrz, _BARCODE_MRZ_FIELDS[field]) or None
+        if field.startswith("date_of_"):
+            verdict = _barcode_date_verdict(barcode_value, printed_value)
+        elif field in _NAME_FIELDS:
+            verdict = _name_verdict(barcode_value, printed_value)
+        else:
+            verdict = _text_verdict(barcode_value, printed_value)
+        rows.append(
+            BarcodeComparison(
+                field=field,
+                verdict=verdict,
+                barcode_value=barcode_value,
+                printed_value=printed_value,
+                printed_confidence=confidence,
+                mrz_value=mrz_value,
+            )
+        )
+    return rows
+
+
+def _barcode_printed_field(field: str) -> str:
+    """The printed-side key holding *field*'s value."""
+    return _BARCODE_PRINTED_ALIASES.get(field, (field,))[0]
+
+
+def _barcode_value(barcode: BarcodeRecord, sources: tuple[str, ...]) -> str | None:
+    """Join the barcode's source elements for one compared field."""
+    parts: list[str] = []
+    for name in sources:
+        raw = getattr(barcode, name, None)
+        if isinstance(raw, date):
+            raw = raw.isoformat()
+        if raw:
+            parts.append(str(raw))
+    return " ".join(parts) or None
+
+
+def _barcode_date_verdict(
+    barcode_value: str | None, printed_value: str | None
+) -> Verdict:
+    """Compare ISO dates from the barcode and the printed side."""
+    if not barcode_value or not printed_value:
+        return "unavailable"
+    left = _printed_date(barcode_value)
+    right = _printed_date(printed_value)
+    if left is None or right is None:
+        return "unavailable"
+    return "match" if left == right else "mismatch"
+
+
 def cross_check(
     structured: StructuredOCR,
-    mrz: MRZRecord,
+    mrz: MRZRecord | None = None,
     photo: FaceAttributes | None = None,
+    barcode: BarcodeRecord | None = None,
     today: date | None = None,
 ) -> ConsistencyReport:
     """Compare the printed fields and the portrait photo against the document.
 
     Args:
         structured: The printed side, as extracted from the document.
-        mrz: The code-strip record (check digits validated).
+        mrz: The code-strip record (check digits validated). Optional —
+            US/Canadian license backs carry a barcode instead.
         photo: The document portrait's predicted attributes (the
             highest-scoring face), when available.
+        barcode: The decoded PDF417/AAMVA record, when the document
+            carries one; its fields are compared against the printed
+            side (and against the code strip where both exist).
         today: Reference date for the birth-century pivot of raw
             ``YYMMDD`` values and for exact ages. Defaults to the
             current local date.
 
     Returns:
         The per-field report. ``consistent`` is False when any field
-        in either block disagrees outright.
+        in any block disagrees outright.
     """
     today = today or date.today()
     printed = _printed_values(structured)
     rows = []
     for field in _COMPARED_FIELDS:
-        mrz_value = getattr(mrz, _MRZ_FIELDS.get(field, field)) or None
+        mrz_value = getattr(mrz, _MRZ_FIELDS.get(field, field)) or None if mrz else None
         printed_value, confidence = printed[field]
         if field in _MRZ_FIELDS:
             verdict = _date_verdict(mrz_value, printed_value, field, today)
@@ -289,13 +429,19 @@ def cross_check(
             )
         )
     photo_rows = _photo_rows(photo, mrz, printed, today)
-    all_rows: tuple[FieldComparison | PhotoComparison, ...] = (*rows, *photo_rows)
+    barcode_rows = _barcode_rows(barcode, printed, mrz) if barcode is not None else []
+    all_rows: tuple[FieldComparison | PhotoComparison | BarcodeComparison, ...] = (
+        *rows,
+        *photo_rows,
+        *barcode_rows,
+    )
     evidence = any(row.verdict in {"match", "partial"} for row in all_rows)
     clean = evidence and all(row.verdict != "mismatch" for row in all_rows)
     return ConsistencyReport(
         comparisons=tuple(rows),
         photo_comparisons=tuple(photo_rows),
         consistent=clean,
+        barcode_comparisons=tuple(barcode_rows),
     )
 
 

@@ -136,14 +136,27 @@ scores ~1.0; different people land well below the 0.363 threshold
 
 **Text reading.** `RapidOCRReader` (core) returns text lines
 as `OCRText` records: bbox, text, confidence, sorted by confidence.
+PP-OCRv6 runs on OpenVINO's CPU plugin by default (~2x onnxruntime on
+the audit host), every downloaded weight is verified against a
+blitzid-pinned SHA-256 before it runs, and a weak read (too few lines
+or low mean confidence) is automatically retried with the more
+accurate PP-OCRv6 medium engine — the stronger result is returned, so
+quality costs latency only when it must.
 
-**MRZ parsing.** `MRZReader` (core) selects the ICAO 9303 zone
-from OCR output, reassembles the lines by position, validates every
-check digit plus the letter-only fields (document code, issuer,
+**MRZ parsing.** `MRZReader` (core) OCRs the bottom zone of the image
+first (the code strip lives in the lower third of TD1/TD2/TD3
+documents; ~35% faster than a full-image pass) and falls back to the
+full image when the zone holds no valid MRZ. It selects the ICAO 9303
+zone from OCR output, reassembles the lines by position, validates
+every check digit plus the letter-only fields (document code, issuer,
 nationality), and parses TD1 (3x30), TD2 (2x36), and TD3 (2x44) into an
 `MRZRecord`. Document numbers longer than their field follow the ICAO
 convention (overflow at the start of `optional_data1`, no printed check
-digit).
+digit). When every candidate group fails validation, a dedicated
+37-character CTC recognizer re-reads the code-strip pixels and its
+output passes through the same check-digit gates — a fallback that
+still does not validate raises `MRZError` like the primary failure,
+nothing is invented.
 
 **PDF417 barcode reading.** `BarcodeReader` (core, zxing-cpp) decodes
 the PDF417 code on the back of US and Canadian driver's licenses and
@@ -225,11 +238,12 @@ file (any OpenCV-decodable format, or a PDF of at most 10 pages) and
 `types` (repeated and/or comma-separated: `face`, `attributes`,
 `antispoof`, `ocr`,
 `mrz`, `barcode`, `structured`, `consistency` — `attributes` predicts
-age group and gender per face, `antispoof` scores live vs
-printed vs screen photos, `barcode` decodes the PDF417/AAMVA payload
+age group and gender per face, `antispoof` scores live vs spoof
+(printed photos and screen replays), `barcode` decodes the PDF417/AAMVA payload
 from a driver's-license back, `structured` rebuilds the OCR text into a
 typed record via the LLM, and `consistency` cross-checks that printed
-record against the machine-readable zone and the portrait's age band
+record against the machine-readable zone (MRZ, or the barcode on a
+US-style license back) and the portrait's age band
 and gender against the birth date and sex; the photo rows need the
 `attributes` engine and the last two the
 `BLITZID_LLM_*` config).
@@ -326,11 +340,19 @@ confidences are illustrative):
       {"field": "sex", "verdict": "match", "document_value": "F",
        "photo_value": "Female", "photo_confidence": 0.97}
     ],
+    "barcode_comparisons": [],
     "consistent": true,
     "processing_time_ms": 4871.0
   }
 }
 ```
+
+When the document carries a PDF417 barcode (a US/Canadian license back),
+`consistency` also gets `barcode_comparisons` rows comparing the
+barcode's fields (names, birth/expiry dates, sex, license number)
+against the printed side — and against the MRZ where both exist. A
+license back with no MRZ now reports its barcode rows instead of
+failing the section.
 
 On a US driver's-license back, a `barcode` section looks like this:
 
@@ -625,12 +647,14 @@ Compares one document's two data copies and its portrait photo.
 
 | Method | Description |
 |---|---|
-| `cross_check(structured, mrz, photo=None, today=None)` | Returns a `ConsistencyReport` of per-field verdicts |
+| `cross_check(structured, mrz=None, photo=None, barcode=None, today=None)` | Returns a `ConsistencyReport` of per-field verdicts: printed vs MRZ rows, photo-vs-document rows, and (when `barcode` is given) barcode-vs-printed/strip rows |
 | `document_photo(attributes)` | The document portrait's `FaceAttributes` (its highest-confidence face) for `cross_check`'s `photo`; None when no face was found |
 
 **`ConsistencyReport`** — frozen dataclass: `comparisons` (printed
 text vs code strip, one `FieldComparison` per field), `photo_comparisons`
-(two `PhotoComparison` rows: `age` and `sex`), and `consistent` (false
+(two `PhotoComparison` rows: `age` and `sex`), `barcode_comparisons`
+(one `BarcodeComparison` row per barcode field when a `BarcodeRecord`
+was supplied, empty otherwise), and `consistent` (false
 on any outright mismatch or when no comparison has usable evidence).
 Unavailable individual rows do not invalidate other usable evidence.
 Every row keeps both values and the model's confidence.
@@ -638,9 +662,10 @@ Every row keeps both values and the model's confidence.
 ### `AntiSpoofReader`
 
 Defined in [`face/_antispoof.py`](src/blitzid/face/_antispoof.py).
-Scores every detected face as a live person, a printed photo, or a
-screen photo with the MiniFASNetV2 model (weights download on first
-use, pinned like the rest).
+Scores every detected face as a live person or a spoof (a printed
+photo or a screen replay both land on the spoof side) with the
+retrained MiniFASNetV2-SE model (weights download on first use,
+pinned like the rest).
 
 | Method | Description |
 |---|---|
@@ -648,7 +673,8 @@ use, pinned like the rest).
 | `read_faces(img, faces)` | Scores already-detected `Face` records of a loaded BGR array (no re-detection) |
 
 **`AntiSpoofResult`** — frozen dataclass: `bbox`, `confidence`, and
-the three model scores `live_score`, `paper_score`, `screen_score`.
+the two model scores `live_score`, `spoof_score` (softmax over the
+model's real/spoof logits, so they sum to 1.0).
 Treat it as an advisory layer: it catches printed and screen photos of
 still images, not video replay of a moving person and not generated
 faces. The `/v1/liveness/challenge` + `/v1/liveness/session` block is
@@ -678,8 +704,9 @@ widening), `size_ratio` (face height of the last frame over the first).
 
 Defined in [`face/_attributes.py`](src/blitzid/face/_attributes.py).
 Predicts age group and gender for every detected face with the FastFace
-model (MobileNetV3-Large, 128x128; weights download on first use, pinned
-like the rest).
+model (default `model_type="large"`: MobileNetV3-Large, 128x128; or
+`model_type="small"`: MobileNetV3-Small, 112x112, ~4.9 MB, parity on
+ID portraits; weights download on first use, pinned like the rest).
 
 | Method | Description |
 |---|---|
@@ -706,8 +733,15 @@ and a zone that fails raises `MRZError`.
 
 | Method | Description |
 |---|---|
-| `read(image_input)` | Returns an `MRZRecord` |
-| `parse(lines)` | Parses an `MRZRecord` from already-read `OCRText` lines (no second OCR pass) |
+| `read(image_input)` | Returns an `MRZRecord`; OCRs the bottom zone first (the code strip lives in the lower third), then the full image when the zone holds no valid MRZ |
+| `parse(lines, img=None)` | Parses an `MRZRecord` from already-read `OCRText` lines (no second OCR pass). Pass the source image to arm the dedicated recognizer fallback on a failed parse |
+
+Constructor options: `fast_crop` (default on — the bottom-zone fast
+path), `deep_fallback` (default on — when every candidate group fails
+validation, a dedicated 37-character CTC recognizer re-reads the
+code-strip pixels; its output passes the same check-digit gates, and a
+fallback that still does not validate raises the primary `MRZError`),
+`model_dir`, `allow_downloads`.
 
 **`printed_lines(lines)`** — function: keeps the visual-zone OCR
 lines, excluding only a validated code-strip group (shape matching
@@ -914,22 +948,33 @@ volume; see [models/README.md](models/README.md).
 
 Rough single-image timings from [`scripts/benchmark.py`](scripts/benchmark.py)
 (AMD Ryzen Threadripper PRO 5975WX, 32 cores / 64 threads; python
-3.12, opencv 5.1, onnxruntime 1.32, x86_64; median of 5 warm runs; init
+3.12, opencv 5.1, onnxruntime 1.32, x86_64; median of 10 warm runs; init
 is the median of 5 constructions):
 
 | Pipeline | Benchmark | Init (ms) | Median (ms) |
 |---|---|---|---|
-| fast | `detect_face` (specimen ID card) | 2.7 | 8.1 |
-| balanced | `detect_face` (specimen ID card) | 3.0 | 11.8 |
-| accurate | `detect_face` (specimen ID card) | 2.7 | 11.1 |
-| balanced | `detect_face_with_metrics` (cache hit) | — | 3.5 |
-| FaceVerifier | `verify` (specimen ID card, same image twice) | 56.2 | 25.8 |
-| FaceAttributeReader | `read` (detect + FastFace attributes) | 29.2 | 13.3 |
-| AntiSpoofReader | `read` (detect + MiniFASNet anti-spoof) | 26.7 | 13.0 |
-| DocumentCropper | `crop` (German ID, classical fast path) | 8.5 | 7.6 |
-| DocumentCropper | `crop` (NYS license, DocAligner FastViT-T8 fallback) | 76.1 | 36.1 |
-| RapidOCRReader | `read` (specimen ID card, OpenVINO backend) | 921.3 | 297.1 |
-| MRZReader | `read` (specimen ID card, OpenVINO backend) | 295.7 | 292.9 |
+| fast | `detect_face` (specimen ID card) | 2.9 | 8.0 |
+| balanced | `detect_face` (specimen ID card) | 2.8 | 11.2 |
+| accurate | `detect_face` (specimen ID card) | 2.4 | 11.2 |
+| balanced | `detect_face_with_metrics` (cache hit) | — | 3.4 |
+| FaceVerifier | `verify` (specimen ID card, same image twice) | 55.2 | 26.1 |
+| FaceAttributeReader | `read` (detect + FastFace attributes) | 27.2 | 12.7 |
+| AntiSpoofReader | `read` (detect + MiniFASNetV2-SE anti-spoof) | 25.6 | 16.6 |
+| DocumentCropper | `crop` (German ID, classical fast path) | 7.9 | 6.9 |
+| DocumentCropper | `crop` (NYS license, DocAligner FastViT-T8 fallback) | 81.5 | 35.9 |
+| RapidOCRReader | `read` (specimen ID card, OpenVINO backend) | 828.3 | 287.9 |
+| MRZReader | `read` (specimen ID card, bottom-zone fast path) | 265.6 | 193.6 |
+| End-to-end | detect + OCR/MRZ + verify, median | 631.4 | 220.7 |
+| End-to-end | detect + OCR/MRZ + verify, p95 | — | 221.6 |
+
+The MRZ row benefits from the bottom-zone fast path (the code strip
+lives in the lower third of the document; the full image is OCR'd only
+when the zone holds no valid MRZ). The end-to-end rows run the full
+in-memory ID-read flow — face detection, OCR + MRZ read with the
+zone fast path, and a 1:1 verification — and are the numbers to hold
+against a "sub-second ID read" bar: warm p95 is ~222 ms on this host.
+OCR escalation to PP-OCRv6 medium (when a read comes back weak) adds
+its latency only on weak reads.
 
 For the NYS crop row, init includes the first lazy DocAligner load and
 the median includes the classical pass plus the fallback. The Docker

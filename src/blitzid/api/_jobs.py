@@ -11,7 +11,7 @@ owner key lives to the registry grace window), and the registry zsets
 are pruned to a grace window (the results index prunes itself on every
 write), so memory stays bounded — nothing ever reaches disk.
 
-Claim protocol: ``LMOVE`` pops a job id from the queue into the
+Claim protocol: ``BLMOVE`` pops a job id from the queue into the
 processing list and the claiming worker takes the claim key holding a
 unique token (``WATCH``/``MULTI`` on the claim and job keys — exactly
 one worker can own a job at a time, even when the sweeper requeues an
@@ -225,7 +225,7 @@ class RedisJobStore:
                 except redis.WatchError:
                     continue
 
-    def claim(self) -> ClaimedJob | None:
+    def claim(self, timeout: float = 0.0) -> ClaimedJob | None:
         """Pop the oldest queued job into processing, or None if empty.
 
         Jobs whose payload expired mid-queue are retired (their status
@@ -235,13 +235,23 @@ class RedisJobStore:
         window, or another worker already owns it, the claim is left
         to that owner and the next queued id is tried.
 
+        With a positive *timeout* the queue pop blocks up to that many
+        seconds (whole seconds — ``BLMOVE``) for the next job, waking
+        the worker the moment one is submitted instead of on its next
+        poll.
+
         A claimed job holds a token-owned claim-lease key; the worker
         must call :meth:`renew` while it runs or the sweeper requeues
         the job once the lease expires.
         """
         token = uuid.uuid4().hex
         while True:
-            raw_id = self._redis.lmove(QUEUE_KEY, PROCESSING_KEY, "RIGHT", "LEFT")
+            if timeout > 0:
+                raw_id = self._redis.blmove(
+                    QUEUE_KEY, PROCESSING_KEY, int(timeout), src="RIGHT", dest="LEFT"
+                )
+            else:
+                raw_id = self._redis.lmove(QUEUE_KEY, PROCESSING_KEY, "RIGHT", "LEFT")
             if raw_id is None:
                 return None
             job = self._try_claim(_text(raw_id), token)

@@ -12,8 +12,9 @@ separate from blitzid's code license.
 |---|---|---|---|
 | YuNet `face_detection_yunet_2026may.onnx` | face detection | MIT | [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) |
 | SFace (`sface_2021dec.onnx`, upstream `face_recognition_sface_2021dec.onnx`) | face recognition | Apache-2.0 | [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) |
-| FastFace Large 128 (`fastface_large_128.onnx`, upstream `model_fp32.onnx`) | age group / gender attributes | Apache-2.0 | [FastFace](https://huggingface.co/iFurySt/fastface) |
-| MiniFASNetV2 (`minifasnet_v2.onnx`, upstream `2.7_80x80_MiniFASNetV2.onnx`) | passive anti-spoofing | Apache-2.0 | [MiniFASNet](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing) via [ONNX export](https://github.com/QingHeYang/Silent-Face-Anti-Spoofing-onnx) |
+| FastFace (`fastface_large_128.onnx`, `fastface_small_112.onnx`, upstream `model_fp32.onnx`) | age group / gender attributes | Apache-2.0 | [FastFace](https://huggingface.co/iFurySt/fastface) |
+| MiniFASNetV2-SE (`minifasnet_v2_se_int8.onnx`, upstream `best_model_quantized.onnx`) | passive anti-spoofing (real vs spoof) | Apache-2.0 | [facenox/face-antispoof-onnx](https://github.com/facenox/face-antispoof-onnx) (retrained from [minivision-ai/Silent-Face-Anti-Spoofing](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing), Apache-2.0) |
+| MRZ recognizer (`mrz_rec.onnx`) | dedicated 37-character MRZ line recognition | Apache-2.0 | [FastMRZ](https://github.com/sivakumar-mahalingam/fastmrz) (Apache-2.0, verified in the 3.1.1 wheel) |
 | DocAligner FastViT-T8 (`docaligner_fastvit_t8.onnx`, upstream `fastvit_t8_h_e_bifpn_256_fp32.onnx`) | document-corner fallback | Apache-2.0 | [DocAligner](https://github.com/DocsaidLab/DocAligner) / [DOCSAID release](https://docsaid.org/en/models/docaligner) |
 | PP-OCR models (PP-OCRv6 small/medium detection/recognition, PP-OCR mobile classification) | text reading | Apache-2.0 | [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) via [RapidOCR](https://github.com/RapidAI/RapidOCR) |
 
@@ -23,11 +24,33 @@ YuNet notice: Copyright (c) 2020 Shiqi Yu. The MIT text is reproduced in
 Apache-2.0 components are licensed under the Apache License, Version
 2.0; the full text is in [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt).
 
+Licenses were verified against the primary sources (GitHub / Hugging
+Face / PyPI wheel) on 2026-12-17: OpenCV Zoo model cards (YuNet MIT,
+SFace Apache-2.0), the Hugging Face `apache-2.0` tag on
+[iFurySt/fastface](https://huggingface.co/iFurySt/fastface), the
+Apache-2.0 `LICENSE` files of
+[facenox/face-antispoof-onnx](https://github.com/facenox/face-antispoof-onnx)
+and [DocsaidLab/DocAligner](https://github.com/DocsaidLab/DocAligner),
+and the Apache-2.0 `LICENSE` shipped inside the FastMRZ 3.1.1 wheel
+(older third-party write-ups still describe it as AGPL — the wheel and
+repository `LICENSE` are authoritative and permissive). The RapidOCR
+ONNX files are additionally pinned by blitzid-specific SHA-256
+digests in `src/blitzid/reading/ocr.py` and fail closed on mismatch.
+
 FastFace attribution: FastFace (iFurySt), Apache-2.0. Model artifacts
 at [iFurySt/fastface](https://huggingface.co/iFurySt/fastface) are
 released under Apache-2.0. Upstream documents the public research
 datasets behind its training manifests and their access terms; review
-that provenance for your deployment.
+that provenance for your deployment. The upstream INT8 static
+variants were evaluated and rejected: static quantization shifts the
+age head by several bands on ID portraits, so blitzid ships the FP32
+models only.
+
+MiniFASNetV2-SE attribution: the retrained real/spoof model by facenox
+(Apache-2.0), a binary refinement of the original MiniVision
+MiniFASNet (Apache-2.0). Preprocessing (1.5x square reflect-padded
+crop, 128x128, RGB [0,1]) follows the upstream reference
+implementation exactly.
 
 DocAligner attribution: DocAligner model weights by DocsaidLab,
 distributed under Apache-2.0; Community downloads including the

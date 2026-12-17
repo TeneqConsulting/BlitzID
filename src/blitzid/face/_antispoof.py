@@ -1,12 +1,18 @@
-"""Passive face anti-spoofing — live face or a photo of one?
+"""Passive face anti-spoofing — live face or a spoof of one?
 
-Wraps the MiniFASNetV2 (2.7_80x80) silent-face model behind the
-package's engine conventions: ModelManager-backed weights with a
-pinned digest, an optional shared detector, and plain frozen records
-out. The crop and normalization follow the model's reference
-implementation exactly (aspect-preserving 2.7x box expansion, 80x80,
-raw BGR 0-255 values), and the three outputs are ``[paper, real,
-screen]`` — verified against the upstream sample set.
+Wraps the MiniFASNetV2-SE retrained silent-face model (facenox
+``best_model_quantized.onnx``) behind the package's engine conventions:
+ModelManager-backed weights with a pinned digest, an optional shared
+detector, and plain frozen records out. The model is a binary
+real/spoof classifier over one 128x128 face crop — a printed photo and
+a screen replay both land on the spoof side, so the record carries
+``live_score`` and ``spoof_score`` instead of per-attack classes.
+
+The crop and normalization follow the model's reference implementation
+exactly: a square patch centered on the face box, expanded 1.5x around
+its larger side (reflect-101 padding at image borders), letterbox-free
+resize to 128x128, RGB, [0, 1] floats; the two logits are
+``[real, spoof]`` — verified against the upstream inference code.
 
 This is an advisory layer against printed photos and screen images. A
 video replay of a moving person and deepfake generations are outside
@@ -27,22 +33,23 @@ from numpy.typing import NDArray
 from blitzid._image import ImageInput, load_image
 from blitzid._models import SMALL_MODEL_INTRA_OP_THREADS, ModelManager
 from blitzid.exceptions import ImageError, ModelError
-from blitzid.face._attributes import _softmax
 from blitzid.face._face import Face
 from blitzid.face.detector import FaceDetectorDNN
 
 __all__ = ["AntiSpoofReader", "AntiSpoofResult"]
 
-ANTISPOOF_MODEL_FILENAME = "minifasnet_v2.onnx"
+ANTISPOOF_MODEL_FILENAME = "minifasnet_v2_se_int8.onnx"
 ANTISPOOF_MODEL_URL = (
-    "https://raw.githubusercontent.com/QingHeYang/"
-    "Silent-Face-Anti-Spoofing-onnx/main/onnx/2.7_80x80_MiniFASNetV2.onnx"
+    "https://raw.githubusercontent.com/facenox/face-antispoof-onnx/"
+    "main/models/best_model_quantized.onnx"
 )
 ANTISPOOF_MODEL_SHA256 = (
-    "0cbe5caec95c31de9d2ef845cb85407d76aecd1b6a2c0e343f7d35306bfbccb8"
+    "fde20585635cae62ed1d41796f76b6f8bc4b92cd91ec1cf0f1bc6485d2d587a9"
 )
-ANTISPOOF_INPUT_SIZE = (80, 80)
-ANTISPOOF_CROP_SCALE = 2.7
+ANTISPOOF_INPUT_SIZE = (128, 128)
+#: Square patch side = max(box width, height) * this factor (upstream
+#: training-time expansion; reflect-101 padding covers image borders).
+ANTISPOOF_CROP_EXPANSION = 1.5
 
 
 @dataclass(frozen=True)
@@ -53,15 +60,14 @@ class AntiSpoofResult:
         bbox: The face's ``(x, y, w, h)`` box in image pixels.
         confidence: The detector's score for this face.
         live_score: Softmax score of the real class, in ``[0, 1]``.
-        paper_score: Score of the printed-photo attack class.
-        screen_score: Score of the screen-replay attack class.
+        spoof_score: Softmax score of the spoof class (printed photo
+            or screen replay), in ``[0, 1]``.
     """
 
     bbox: tuple[int, int, int, int]
     confidence: float
     live_score: float
-    paper_score: float
-    screen_score: float
+    spoof_score: float
 
 
 def _validate_face_box(
@@ -76,61 +82,81 @@ def _validate_face_box(
         raise ImageError("Face box is empty or outside the image")
 
 
-def _slide_span(start: float, end: float, limit: int) -> tuple[float, float]:
-    """Slide a ``[start, end]`` span into ``[0, limit - 1]`` without shrinking.
-
-    Args:
-        start: Lower edge of the span in pixels.
-        end: Upper edge of the span in pixels.
-        limit: Image extent along this axis.
-
-    Returns:
-        The shifted span, preserving its width.
-    """
-    if start < 0:
-        end -= start
-        start = 0.0
-    if end > limit - 1:
-        start -= end - limit + 1
-        end = float(limit - 1)
-    return start, end
-
-
 def _crop_patch(
     img: NDArray[np.uint8], bbox: tuple[int, int, int, int]
 ) -> NDArray[np.uint8]:
-    """Expand the face box 2.7x (aspect preserved) and crop it.
+    """Crop a square face patch, 1.5x the larger box side, reflect-padded.
 
-    The box is capped to the image by sliding rather than shrinking,
-    the same boundary handling as the model's reference code.
+    Follows the upstream preprocessing: the patch is centered on the
+    face box, sized ``max(w, h) * ANTISPOOF_CROP_EXPANSION``, and parts
+    outside the image are filled with ``BORDER_REFLECT_101`` so the
+    model always sees a full square.
     """
     height, width = img.shape[:2]
     _validate_face_box(height, width, bbox)
     x, y, box_w, box_h = bbox
-    scale = min((height - 1) / box_h, min((width - 1) / box_w, ANTISPOOF_CROP_SCALE))
-    new_w, new_h = box_w * scale, box_h * scale
-    center_x, center_y = box_w / 2 + x, box_h / 2 + y
-    x1, x2 = _slide_span(center_x - new_w / 2, center_x + new_w / 2, width)
-    y1, y2 = _slide_span(center_y - new_h / 2, center_y + new_h / 2, height)
-    return img[int(y1) : int(y2) + 1, int(x1) : int(x2) + 1]
+    side = max(box_w, box_h) * ANTISPOOF_CROP_EXPANSION
+    center_x, center_y = x + box_w / 2, y + box_h / 2
+    left = round(center_x - side / 2)
+    top = round(center_y - side / 2)
+    size = round(side)
+
+    x1, y1 = max(0, left), max(0, top)
+    x2, y2 = min(width, left + size), min(height, top + size)
+    patch: NDArray[np.uint8] = img[y1:y2, x1:x2]
+    if patch.shape[0] != size or patch.shape[1] != size:
+        padded = cv2.copyMakeBorder(
+            patch,
+            y1 - top,
+            (top + size) - y2,
+            x1 - left,
+            (left + size) - x2,
+            cv2.BORDER_REFLECT_101,
+        )
+        patch = np.asarray(padded, dtype=np.uint8)
+    return patch
+
+
+def _softmax_rows(logits: NDArray[np.floating], count: int) -> NDArray[np.float64]:
+    """Stable per-row softmax over ``(count, 2)`` real/spoof logits.
+
+    Raises:
+        ModelError: If the logits are non-finite or wrongly shaped.
+    """
+    values = np.asarray(logits, dtype=np.float64)
+    if values.ndim != 2 or values.shape != (count, 2):
+        raise ModelError(
+            f"MiniFASNet produced an unexpected output shape: {values.shape}"
+        )
+    if not np.all(np.isfinite(values)):
+        raise ModelError("MiniFASNet produced non-finite classifier logits")
+    shifted = values - values.max(axis=1, keepdims=True)
+    scores = np.exp(shifted)
+    return scores / scores.sum(axis=1, keepdims=True)
 
 
 def to_blob(
     img: NDArray[np.uint8], bbox: tuple[int, int, int, int]
 ) -> NDArray[np.float32]:
-    """Build the model's ``(1, 3, 80, 80)`` blob: BGR, raw 0-255."""
+    """Build the model's ``(1, 3, 128, 128)`` blob: RGB, [0, 1] floats."""
     patch = _crop_patch(img, bbox)
     try:
-        resized = cv2.resize(patch, ANTISPOOF_INPUT_SIZE)
+        interpolation = (
+            cv2.INTER_LANCZOS4
+            if patch.shape[0] < ANTISPOOF_INPUT_SIZE[1]
+            else cv2.INTER_AREA
+        )
+        resized = cv2.resize(patch, ANTISPOOF_INPUT_SIZE, interpolation=interpolation)
+        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
     except cv2.error as exc:
         raise ImageError(f"Anti-spoof crop failed ({type(exc).__name__})") from exc
     return np.ascontiguousarray(
-        np.expand_dims(resized.astype(np.float32).transpose(2, 0, 1), axis=0)
+        np.expand_dims(rgb.transpose(2, 0, 1), axis=0), dtype=np.float32
     )
 
 
 class AntiSpoofReader:
-    """Scores every detected face as live, printed photo, or screen.
+    """Scores every detected face as a live person or a spoof.
 
     Args:
         detector: The ``FaceDetectorDNN`` supplying face boxes. An
@@ -193,35 +219,31 @@ class AntiSpoofReader:
         """Score already-detected faces of a loaded image.
 
         Skips detection, so callers that ran the detector once reuse
-        its result.
+        its result. All faces are classified in one batched session
+        call.
 
         Args:
             img: BGR image array the faces were detected in.
             faces: Detected faces of that image.
         """
-        return [self._score(img, face.bbox, face.confidence) for face in faces]
-
-    def _score(
-        self,
-        img: NDArray[np.uint8],
-        bbox: tuple[int, int, int, int],
-        confidence: float,
-    ) -> AntiSpoofResult:
-        """Run the three-way classifier for one face crop."""
-        blob = to_blob(img, bbox)
+        if not faces:
+            return []
+        blob = np.concatenate([to_blob(img, face.bbox) for face in faces], axis=0)
         try:
-            logits = self.session.run(None, {self._input_name: blob})[0][0]
-            paper, live, screen = _softmax(logits)
+            outputs = self.session.run(None, {self._input_name: blob})[0]
+            scores = _softmax_rows(outputs, len(faces))
         except ModelError:
             raise
         except Exception as exc:
             raise ModelError(
                 f"MiniFASNet inference failed ({type(exc).__name__})"
             ) from exc
-        return AntiSpoofResult(
-            bbox=bbox,
-            confidence=confidence,
-            live_score=round(float(live), 4),
-            paper_score=round(float(paper), 4),
-            screen_score=round(float(screen), 4),
-        )
+        return [
+            AntiSpoofResult(
+                bbox=face.bbox,
+                confidence=face.confidence,
+                live_score=round(float(scores[index, 0]), 4),
+                spoof_score=round(float(scores[index, 1]), 4),
+            )
+            for index, face in enumerate(faces)
+        ]

@@ -26,7 +26,7 @@ from blitzid.face._attributes import FaceAttributeReader, FaceAttributes
 from blitzid.face._face import Face
 from blitzid.face.detector import FaceDetectorDNN
 from blitzid.face.verifier import FaceVerifier
-from blitzid.reading.barcode import BarcodeReader
+from blitzid.reading.barcode import BarcodeReader, BarcodeRecord
 from blitzid.reading.consistency import cross_check, document_photo
 from blitzid.reading.mrz import MRZReader, MRZRecord, printed_lines
 from blitzid.reading.ocr import OCRText, RapidOCRReader
@@ -233,9 +233,23 @@ def _read_mrz(img: np.ndarray, engines: Engines, memo: dict[str, Any]) -> MRZRec
         raise ModelError("mrz analysis requires the initialized RapidOCR engine")
 
     def _load() -> MRZRecord:
-        return reader.parse(_read_texts(img, engines, memo))
+        return reader.parse(_read_texts(img, engines, memo), img=img)
 
     return _memoized(memo, "mrz", _load)
+
+
+def _read_barcode(
+    img: np.ndarray, engines: Engines, memo: dict[str, Any]
+) -> BarcodeRecord:
+    """Decode the PDF417/AAMVA record (shared between sections)."""
+    reader = engines.barcode_reader
+    if reader is None:
+        raise ModelError("barcode analysis requires the initialized zxing-cpp engine")
+
+    def _load() -> BarcodeRecord:
+        return reader.read(img)
+
+    return _memoized(memo, "barcode", _load)
 
 
 def _read_structured(
@@ -310,10 +324,7 @@ def _run_barcode(
     img: np.ndarray, engines: Engines, memo: dict[str, Any]
 ) -> dict[str, Any]:
     """Build the barcode section."""
-    reader = engines.barcode_reader
-    if reader is None:
-        raise ModelError("barcode analysis requires the initialized zxing-cpp engine")
-    return {"record": reader.read(img).to_dict()}
+    return {"record": _read_barcode(img, engines, memo).to_dict()}
 
 
 def _run_structured(
@@ -326,23 +337,47 @@ def _run_structured(
 def _run_consistency(
     img: np.ndarray, engines: Engines, memo: dict[str, Any]
 ) -> dict[str, Any]:
-    """Cross-check the printed fields and photo against the document data."""
-    if (
-        engines.mrz_reader is None
-        or engines.structured_reader is None
-        or engines.ocr_reader is None
-    ):
+    """Cross-check the printed fields and photo against the document data.
+
+    A document's trustworthy copy is its code strip (MRZ) or its
+    PDF417 barcode; a US/Canadian license back carries the barcode and
+    no MRZ, so a failed MRZ parse is tolerated when the barcode engine
+    is available and the barcode decodes — the report then carries the
+    barcode rows. When neither copy is readable the original error
+    surfaces.
+    """
+    if engines.structured_reader is None or engines.ocr_reader is None:
         raise ModelError(
-            "consistency analysis requires the initialized OCR, MRZ, and LLM "
-            "engines (BLITZID_LLM_* config)"
+            "consistency analysis requires the initialized OCR and LLM "
+            "engines (BLITZID_LLM_* config) plus the MRZ or barcode engine"
         )
+    mrz: MRZRecord | None = None
+    mrz_error: BlitzIDError | None = None
+    if engines.mrz_reader is not None:
+        try:
+            mrz = _read_mrz(img, engines, memo)
+        except BlitzIDError as error:
+            mrz_error = error
+    barcode: BarcodeRecord | None = None
+    if engines.barcode_reader is not None:
+        try:
+            barcode = _read_barcode(img, engines, memo)
+        except BlitzIDError:
+            barcode = None
+    if mrz is None and barcode is None:
+        # Neither machine-readable copy is usable; surface the precise
+        # MRZ error when there was one, else the generic requirement.
+        if mrz_error is not None:
+            raise mrz_error
+        raise ModelError("consistency analysis requires a readable MRZ or barcode")
     photo = None
     if engines.attribute_reader is not None:
         photo = document_photo(_read_attributes(img, engines, memo))
     report = cross_check(
         _read_structured(img, engines, memo),
-        _read_mrz(img, engines, memo),
+        mrz=mrz,
         photo=photo,
+        barcode=barcode,
     )
     return asdict(report)
 

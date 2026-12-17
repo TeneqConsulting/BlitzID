@@ -195,8 +195,11 @@ class AntiSpoofItem(BaseModel):
     bbox: list[int] = Field(description="`[x, y, w, h]` box in source pixels.")
     confidence: float = Field(description="Detector confidence.")
     live_score: float = Field(description="Score of the real/live class, in [0, 1].")
-    paper_score: float = Field(description="Score of the printed-photo class.")
-    screen_score: float = Field(description="Score of the screen-replay class.")
+    spoof_score: float = Field(
+        description=(
+            "Score of the spoof class (printed photo or screen replay), in [0, 1]."
+        )
+    )
 
 
 class AntiSpoofSection(AnalysisSection):

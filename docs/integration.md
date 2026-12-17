@@ -147,8 +147,8 @@ document, run the liveness block first.
 
 **Live selfie signup.** A product that accepts people but must see
 them live: run the liveness block as the gate, then `types=antispoof`
-as a second opinion (a `screen_score` or `paper_score` near 1.0 means
-someone pointed a camera at a photo or display). Add `types=attributes`
+as a second opinion (a `spoof_score` near 1.0 means someone pointed a
+camera at a photo or display). Add `types=attributes`
 for an age band and `POST /v1/verify` when a previous photo exists.
 
 **Full document onboarding.** Marketplace, mobility, finance: the

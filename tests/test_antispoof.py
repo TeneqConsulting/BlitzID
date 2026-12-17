@@ -19,15 +19,15 @@ from blitzid.face._antispoof import ANTISPOOF_INPUT_SIZE, to_blob
 
 
 class TestToBlob:
-    def test_blob_keeps_raw_bgr_values(self) -> None:
-        """The model expects raw 0-255 BGR, no normalization."""
+    def test_blob_normalizes_rgb_to_unit_range(self) -> None:
+        """The model expects RGB in [0, 1]: 200/255 in every channel."""
         img = np.full((120, 160, 3), 200, dtype=np.uint8)
         blob = to_blob(img, (10, 10, 50, 50))
         assert blob.shape == (1, 3, ANTISPOOF_INPUT_SIZE[1], ANTISPOOF_INPUT_SIZE[0])
         assert blob.dtype == np.float32
-        assert float(blob[0, 0, 0, 0]) == 200.0
+        assert float(blob[0, 0, 0, 0]) == pytest.approx(200.0 / 255.0)
 
-    def test_crop_is_clamped_and_keeps_box_aspect(self) -> None:
+    def test_crop_is_square_reflect_padded_to_input(self) -> None:
         img = np.zeros((60, 80, 3), dtype=np.uint8)
         blob = to_blob(img, (70, 50, 20, 10))
         assert blob.shape[2:] == ANTISPOOF_INPUT_SIZE[::-1]
@@ -46,9 +46,8 @@ class TestReader:
         first = scores[0]
         assert isinstance(first, AntiSpoofResult)
         assert 0.0 <= first.live_score <= 1.0
-        assert 0.0 <= first.paper_score <= 1.0
-        assert 0.0 <= first.screen_score <= 1.0
-        assert first.live_score + first.paper_score + first.screen_score > 0.99
+        assert 0.0 <= first.spoof_score <= 1.0
+        assert first.live_score + first.spoof_score > 0.99
 
     def test_no_faces_returns_empty(self) -> None:
         reader = AntiSpoofReader()

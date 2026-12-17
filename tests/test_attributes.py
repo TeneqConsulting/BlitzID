@@ -29,13 +29,18 @@ from blitzid.face._attributes import (
 class TestToBlob:
     def test_blob_shape_and_dtype(self) -> None:
         img = np.zeros((120, 160, 3), dtype=np.uint8)
-        blob = to_blob(img, (10, 10, 50, 50))
+        blob = to_blob(img, (10, 10, 50, 50), ATTRIBUTE_INPUT_SIZE)
         assert blob.shape == (1, 3, ATTRIBUTE_INPUT_SIZE[1], ATTRIBUTE_INPUT_SIZE[0])
         assert blob.dtype == np.float32
 
+    def test_small_model_blob_uses_its_input_size(self) -> None:
+        img = np.zeros((120, 160, 3), dtype=np.uint8)
+        blob = to_blob(img, (10, 10, 50, 50), (112, 112))
+        assert blob.shape == (1, 3, 112, 112)
+
     def test_black_pixel_normalization(self) -> None:
         img = np.zeros((120, 160, 3), dtype=np.uint8)
-        blob = to_blob(img, (0, 0, 160, 120))
+        blob = to_blob(img, (0, 0, 160, 120), ATTRIBUTE_INPUT_SIZE)
         # RGB(0,0,0) → (0 - mean) / std per channel.
         assert blob[0, 0, 0, 0] == pytest.approx(-0.485 / 0.229, abs=1e-5)
         assert blob[0, 1, 0, 0] == pytest.approx(-0.456 / 0.224, abs=1e-5)
@@ -50,7 +55,7 @@ class TestToBlob:
     def test_fully_outside_box_is_rejected(self) -> None:
         img = np.zeros((60, 80, 3), dtype=np.uint8)
         with pytest.raises(ImageError, match="Crop box lies outside the image"):
-            to_blob(img, (200, 200, 20, 20))
+            to_blob(img, (200, 200, 20, 20), ATTRIBUTE_INPUT_SIZE)
 
 
 class TestSoftmax:
@@ -116,6 +121,7 @@ class TestReader:
         reader.session = Mock()
         reader.session.run.side_effect = RuntimeException("inference failed")
         reader._input_name = "input"
+        reader._input_size = ATTRIBUTE_INPUT_SIZE
         reader._output_indices = [0, 1, 2]
         face = Face(bbox=(10, 10, 50, 50), confidence=0.9)
         with pytest.raises(ModelError, match="FastFace inference failed"):
@@ -129,6 +135,7 @@ class TestReader:
         reader.session = Mock()
         reader.session.run.return_value = []
         reader._input_name = "input"
+        reader._input_size = ATTRIBUTE_INPUT_SIZE
         reader._output_indices = [0, 1, 2]
         face = Face(bbox=(10, 10, 50, 50), confidence=0.9)
         with pytest.raises(ModelError, match="FastFace inference failed"):
@@ -136,6 +143,12 @@ class TestReader:
                 np.zeros((100, 100, 3), dtype=np.uint8),
                 [face],
             )
+
+    def test_unknown_model_type_is_rejected(self) -> None:
+        from blitzid.exceptions import BlitzIDError
+
+        with pytest.raises(BlitzIDError, match="model_type"):
+            FaceAttributeReader(model_type="gigantic")  # type: ignore[arg-type]
 
 
 def test_softmax_rejects_non_finite_logits() -> None:

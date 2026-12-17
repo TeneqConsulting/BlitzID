@@ -2,43 +2,67 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-17
 
 ### Changed
 
-- Dashboard UX: key create/rotate now use a one-time reveal redirect
-  (refresh-safe PRG), revocation has a server-side confirmation step,
-  rotate has a confirmation and visible 24-hour overlap hint, key/account
-  actions redirect to their sections with alert placement and hash focus,
-  rotating keys are distinguished from primary keys, usage/quota/activity
-  copy matches post-2xx metering, usage chart has accessible per-day data,
-  mobile key tables keep timestamps, UTC labels and copy fallback were
-  clarified, and analysis outcomes are collapsed by default.
-- API metering now charges the monthly quota and records usage only after
-  a successful 2xx response; failed validation, errors, and over-limit
-  rejections are not counted. Concurrent requests may overshoot the quota
-  by a few requests before the next pre-check rejects. Quota seeding from
-  Postgres no longer fails open or drops a single-request month.
-- Stripe lifecycle webhooks refresh the current subscription state from
-  Stripe for update events, repeated `invoice.payment_failed` events no
-  longer extend the grace period, unknown price IDs fail closed, and
-  checkout runs under an organization row lock with open-checkout and
-  live-subscription guards to prevent duplicate subscriptions. Webhook
-  processing uses its own database session in the worker thread.
-- Key rotation at a plan's key limit now allows rotating additional keys
-  while capping rotating overlap at the plan's key allowance; rotating an
-  already-rotating key is rejected. `/v1/health` tolerates a missing auth
-  resolver instead of raising.
-- Hosted accounts now record Terms of Service acceptance (`terms_accepted_at`,
-  `terms_version`) at account creation via migration `d1a6f0c9b2e4`; the
-  account export includes the record. Privacy Notice and Terms updated
-  (16 December 2026): removed stale race/temp-file wording, describe
-  EU-based GDPR model providers without naming the routing vendor, and
-  document the new log retention.
-- Application logs now write to daily-rotating files in the shared
-  `blitzid_logs` volume with a `logs` sidecar pruning files older than
-  14 days; container runtime stdout logging is disabled for the stack so
-  no unrotated log copy is retained.
+- Passive anti-spoofing now uses the retrained MiniFASNetV2-SE model
+  (facenox, Apache-2.0, INT8, ~0.6 MB, 2025 training on CelebA-Spoof)
+  instead of the 2020 MiniFASNetV2 export. **Breaking:**
+  `AntiSpoofResult` carries the binary `live_score`/`spoof_score`
+  (printed photo and screen replay both score as spoof);
+  `paper_score` and `screen_score` are removed from the record, the
+  API `antispoof` section, and the smoke script. Preprocessing now
+  follows the upstream reference exactly (1.5x square reflect-padded
+  crop, 128x128, RGB [0,1]) and faces are classified in one batched
+  session call.
+- MRZ reading gained a bottom-zone fast path and a dedicated fallback
+  recognizer. `MRZReader.read` OCRs the bottom 40% of the image first
+  (the code strip lives in the lower third of TD1/TD2/TD3 documents)
+  and falls back to the full image when the zone holds no valid MRZ —
+  median MRZ read drops from ~305 ms to ~194 ms on the audit specimen
+  with identical results. On a parse failure, a dedicated
+  37-character CTC recognizer (FastMRZ weights, Apache-2.0, ~2.4 MB,
+  pinned digest) re-reads the candidate strips and its output goes
+  through the same strict ICAO 9303 check-digit gates; a fallback that
+  still does not validate raises the primary error. `MRZReader` gains
+  `fast_crop`/`deep_fallback`/`model_dir`/`allow_downloads` options
+  and `parse()` accepts the source image to arm the fallback.
+- OCR quality escalation: a weak primary read (fewer than two lines
+  or mean recognition confidence below 0.75) is retried with the
+  PP-OCRv6 medium engine and the stronger result is returned
+  (~+1.2 pp card-text accuracy at ~2.4x latency, paid only when
+  needed). `RapidOCRReader` gains `fallback_model_type` (default
+  `"medium"`, `None` disables), `use_angle_classifier` (default on;
+  disable for guaranteed-upright crops, ~3% faster), and
+  `inference_precision` (OpenVINO `bf16` hint for AVX-512-BF16 hosts).
+  New env knobs: `BLITZID_OCR_FALLBACK_MODEL_TYPE`,
+  `BLITZID_OCR_USE_ANGLE_CLASSIFIER`, `BLITZID_OCR_PRECISION`.
+- RapidOCR model files are now pinned independently: every ONNX file
+  is verified against a blitzid-pinned SHA-256 after download and a
+  mismatch fails the reader before any inference runs.
+- Face attributes gained a `model_type="small"` preset: FastFace
+  Small 112 (MobileNetV3-Small, ~4.9 MB, parity with the default on
+  ID portraits). The upstream INT8 static variants were evaluated and
+  rejected — static quantization shifts the age head by several bands
+  on ID portraits (e.g. 50-59 read as 3-9).
+- Consistency analysis now cross-checks the PDF417/AAMVA barcode
+  against the printed (visual-zone) fields — and against the MRZ
+  where both copies exist. New `barcode_comparisons` rows in the
+  report and API `consistency` section; `cross_check` accepts
+  `barcode=` and an optional `mrz=` (a US-style license back with no
+  MRZ now reports barcode rows instead of failing the section).
+- Benchmark script reports the end-to-end ID-read flow
+  (detect → OCR+MRZ → verify) as median and p95 rows: ~221 ms median /
+  ~222 ms p95 warm on the audit host.
+- CI gained a permissive-licenses-only gate
+  (`scripts/check_licenses.py`) over the full dependency set (all
+  extras), and a nightly workflow runs the model-backed test suite
+  (`BLITZID_OCR_INTEGRATION=1`), verifies every model downloads and
+  loads standalone, and smoke-runs the benchmark.
+- Third-party notices now record the 2026-12-17 license verification
+  against primary sources (OpenCV Zoo, Hugging Face, GitHub LICENSE
+  files, and the FastMRZ wheel's LICENSE), and the new model entries.
 - OCR runtime: OpenVINO is now a core dependency (Apache-2.0, free) and
   the default CPU backend for RapidOCR, cutting OCR median latency on
   the audit specimen from ~492 ms to ~297 ms; onnxruntime remains
@@ -75,6 +99,42 @@ All notable changes to this project will be documented in this file.
   anywhere. Docs and third-party notices state that weights are not
   part of the repository or Docker image and keep their upstream
   licenses.
+
+### Hosted service
+
+- Dashboard UX: key create/rotate now use a one-time reveal redirect
+  (refresh-safe PRG), revocation has a server-side confirmation step,
+  rotate has a confirmation and visible 24-hour overlap hint, key/account
+  actions redirect to their sections with alert placement and hash focus,
+  rotating keys are distinguished from primary keys, usage/quota/activity
+  copy matches post-2xx metering, usage chart has accessible per-day data,
+  mobile key tables keep timestamps, UTC labels and copy fallback were
+  clarified, and analysis outcomes are collapsed by default.
+- API metering now charges the monthly quota and records usage only after
+  a successful 2xx response; failed validation, errors, and over-limit
+  rejections are not counted. Concurrent requests may overshoot the quota
+  by a few requests before the next pre-check rejects. Quota seeding from
+  Postgres no longer fails open or drops a single-request month.
+- Stripe lifecycle webhooks refresh the current subscription state from
+  Stripe for update events, repeated `invoice.payment_failed` events no
+  longer extend the grace period, unknown price IDs fail closed, and
+  checkout runs under an organization row lock with open-checkout and
+  live-subscription guards to prevent duplicate subscriptions. Webhook
+  processing uses its own database session in the worker thread.
+- Key rotation at a plan's key limit now allows rotating additional keys
+  while capping rotating overlap at the plan's key allowance; rotating an
+  already-rotating key is rejected. `/v1/health` tolerates a missing auth
+  resolver instead of raising.
+- Hosted accounts now record Terms of Service acceptance (`terms_accepted_at`,
+  `terms_version`) at account creation via migration `d1a6f0c9b2e4`; the
+  account export includes the record. Privacy Notice and Terms updated
+  (16 December 2026): removed stale race/temp-file wording, describe
+  EU-based GDPR model providers without naming the routing vendor, and
+  document the new log retention.
+- Application logs now write to daily-rotating files in the shared
+  `blitzid_logs` volume with a `logs` sidecar pruning files older than
+  14 days; container runtime stdout logging is disabled for the stack so
+  no unrotated log copy is retained.
 
 ## [0.5.3] - 2026-12-16
 

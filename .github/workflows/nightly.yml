@@ -1,0 +1,41 @@
+name: Nightly model-backed tests
+
+# The per-push suite runs model-free (pure functions, stubs, and the
+# small committed weights). Nightly, the full suite runs with the
+# OCR integration flag set: the RapidOCR/PP-OCR engines load their
+# real weights and the specimen images go through the true OCR path.
+# Weights download on first use into the uv-managed cache.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-models
+  cancel-in-progress: true
+
+jobs:
+  models:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v6.0.2
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run the full suite with the real OCR engines
+        env:
+          BLITZID_OCR_INTEGRATION: "1"
+        run: uv run --extra dev pytest tests/ -q
+
+      - name: Verify every model downloads and loads standalone
+        run: |
+          uv run python scripts/download_models.py --models-dir "$RUNNER_TEMP/models" --ocr-model-type small
+          uv run python scripts/download_models.py --models-dir "$RUNNER_TEMP/models" --ocr-model-type medium
+
+      - name: Benchmark smoke (three runs, results discarded)
+        run: uv run python scripts/benchmark.py --runs 3 --results-dir "$RUNNER_TEMP/results"

@@ -285,15 +285,12 @@ def _check_antispoof_job(client: TestClient) -> None:
     faces = _section(_submit_job(client, _ID_CARD, "antispoof"), "antispoof")["faces"]
     assert faces, "no face found"
     first = faces[0]
-    print(
-        f"  live={first['live_score']} paper={first['paper_score']} "
-        f"screen={first['screen_score']}"
-    )
-    total = first["live_score"] + first["paper_score"] + first["screen_score"]
+    print(f"  live={first['live_score']} spoof={first['spoof_score']}")
+    total = first["live_score"] + first["spoof_score"]
     assert 0.99 <= total <= 1.01, first
-    assert all(
-        0.0 <= first[f"{kind}_score"] <= 1.0 for kind in ("live", "paper", "screen")
-    ), first
+    assert all(0.0 <= first[f"{kind}_score"] <= 1.0 for kind in ("live", "spoof")), (
+        first
+    )
 
 
 def _check_liveness_session(

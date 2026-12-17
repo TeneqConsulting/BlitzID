@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import platform
 import statistics
 import time
@@ -177,6 +178,61 @@ def _benchmark_ocr(mrz_image: Path, runs: int) -> list[tuple[str, str, float, fl
     ]
 
 
+def _benchmark_end_to_end(
+    image: Path, runs: int
+) -> list[tuple[str, str, float, float]]:
+    """Time the full ID-read flow: detect → OCR+MRZ → 1:1 verify, in memory.
+
+    Reported as two rows — the warm median and the p95 — over *runs*
+    executions. The p95 is the number to hold against a sub-second
+    full-ID-read bar. (Document crop is benchmarked separately; a
+    crop-then-read flow depends on the document filling the frame.)
+    """
+    from blitzid import FaceVerifier, MRZReader, RapidOCRReader
+
+    ocr_reader = RapidOCRReader(log_level=logging.WARNING)
+    mrz_reader = MRZReader(reader=ocr_reader, log_level=logging.WARNING)
+    detector = FaceDetectorDNN.create_balanced_detector(log_level=logging.WARNING)
+    verifier = FaceVerifier(log_level=logging.WARNING)
+
+    def flow() -> None:
+        loaded = cv2.imread(str(image))
+        if loaded is None:
+            raise SystemExit(f"cannot read benchmark image: {image}")
+        faces, _, _ = detector.detect_from_array(loaded)
+        mrz_reader.read(loaded)
+        if faces:
+            x, y, w, h = faces[0].bbox
+            face_crop = loaded[max(0, y) : y + h, max(0, x) : x + w]
+            verifier.verify(face_crop, face_crop)
+
+    start = time.perf_counter()
+    flow()
+    init_ms = (time.perf_counter() - start) * 1000
+    timings = _timed_ms(flow, runs)
+    return [
+        (
+            "End-to-end",
+            f"detect+ocr+mrz+verify median ({image.name})",
+            init_ms,
+            statistics.median(timings),
+        ),
+        (
+            "End-to-end",
+            f"detect+ocr+mrz+verify p95 ({image.name})",
+            0.0,
+            _percentile(timings, 0.95),
+        ),
+    ]
+
+
+def _percentile(values: list[float], fraction: float) -> float:
+    """Nearest-rank percentile of timing samples."""
+    ordered = sorted(values)
+    rank = min(len(ordered), max(1, math.ceil(fraction * len(ordered))))
+    return ordered[rank - 1]
+
+
 def _benchmark_classifier_row(
     name: str,
     factory: Callable[[], FaceAttributeReader | AntiSpoofReader],
@@ -303,6 +359,7 @@ def main(argv: Iterable[str] | None = None) -> None:
     rows.append(_benchmark_crop(args.image, args.runs))
     rows.append(_benchmark_crop(args.crop_image, args.runs))
     rows.extend(_benchmark_ocr(args.mrz_image, args.runs))
+    rows.extend(_benchmark_end_to_end(args.mrz_image, args.runs))
 
     _print_header(args.markdown)
     for row in rows:

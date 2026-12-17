@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -25,20 +28,54 @@ from numpy.typing import NDArray
 
 from blitzid._image import ImageInput, crop_with_padding, load_image
 from blitzid._models import ModelManager
-from blitzid.exceptions import ImageError, ModelError
+from blitzid.exceptions import BlitzIDError, ImageError, ModelError
 from blitzid.face._face import Face
 from blitzid.face.detector import FaceDetectorDNN
 
-__all__ = ["AGE_GROUPS", "GENDERS", "FaceAttributeReader", "FaceAttributes"]
+__all__ = [
+    "AGE_GROUPS",
+    "ATTRIBUTE_INPUT_SIZE",
+    "GENDERS",
+    "FaceAttributeReader",
+    "FaceAttributes",
+]
 
-ATTRIBUTE_MODEL_FILENAME = "fastface_large_128.onnx"
-ATTRIBUTE_MODEL_URL = (
-    "https://huggingface.co/iFurySt/fastface/resolve/main/"
-    "models/fastface-large-128/model_fp32.onnx"
+AttributeModelType = Literal["large", "small"]
+
+_ATTRIBUTE_MODELS: Mapping[str, tuple[str, str, str, tuple[int, int]]] = (
+    MappingProxyType(
+        {
+            # model_type: (filename, url, sha256, input size)
+            "large": (
+                "fastface_large_128.onnx",
+                (
+                    "https://huggingface.co/iFurySt/fastface/resolve/main/"
+                    "models/fastface-large-128/model_fp32.onnx"
+                ),
+                "359532121277eed67423c91b1b68eb45fbb80e2f6172ce0605da423afc6dced8",
+                (128, 128),
+            ),
+            "small": (
+                "fastface_small_112.onnx",
+                (
+                    "https://huggingface.co/iFurySt/fastface/resolve/main/"
+                    "models/fastface-small-112/model_fp32.onnx"
+                ),
+                "0c3981b6c6bc67f32eca6d2d7be70dd3d11aa636c6506b79234adf4bb52d0af5",
+                (112, 112),
+            ),
+            # The upstream model_int8_static.onnx variants of both models
+            # were evaluated and rejected: static INT8 quantization shifts
+            # the age head by several bands on ID portraits (e.g. 50-59
+            # read as 3-9 for large-int8 on the specimen) while gender is
+            # unaffected. The fp32 small model keeps parity with large at
+            # ~4.9 MB, so only the fp32 variants ship.
+        }
+    )
 )
-ATTRIBUTE_MODEL_SHA256 = (
-    "359532121277eed67423c91b1b68eb45fbb80e2f6172ce0605da423afc6dced8"
-)
+
+#: The default ("large") model's input shape, used by tests and by
+#: callers that need the reference blob size.
 ATTRIBUTE_INPUT_SIZE = (128, 128)
 
 AGE_GROUPS = (
@@ -94,20 +131,23 @@ class FaceAttributes:
 
 
 def to_blob(
-    img: NDArray[np.uint8], bbox: tuple[int, int, int, int]
+    img: NDArray[np.uint8],
+    bbox: tuple[int, int, int, int],
+    input_size: tuple[int, int],
 ) -> NDArray[np.float32]:
     """Crop one face (20% margin) and build the model's input blob.
 
     Args:
         img: BGR image array.
         bbox: The face's ``(x, y, w, h)`` box in image pixels.
+        input_size: The model's ``(width, height)`` input shape.
 
     Returns:
-        ``(1, 3, 128, 128)`` float32 blob, ImageNet-normalized.
+        ``(1, 3, H, W)`` float32 blob, ImageNet-normalized.
     """
     crop = crop_with_padding(img, bbox, _CROP_MARGIN)
     try:
-        resized = cv2.resize(crop, ATTRIBUTE_INPUT_SIZE)
+        resized = cv2.resize(crop, input_size)
         rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
     except cv2.error as exc:
         raise ImageError(f"Attribute crop failed ({type(exc).__name__})") from exc
@@ -163,6 +203,11 @@ class FaceAttributeReader:
             supplied detector's models directory, else the default one.
         log_level: Logging level for the reader's logger.
         allow_downloads: Whether missing weights may be downloaded.
+        model_type: Which FastFace variant to run — ``"large"`` (the
+            accurate default) or ``"small"`` (MobileNetV3-Small,
+            ~4.9 MB, highest throughput, parity on ID portraits). The
+            upstream INT8 variants were evaluated and rejected: they
+            shift the age head by several bands on ID portraits.
 
     Raises:
         BlitzIDError: On a bad parameter or weights that will not load.
@@ -174,7 +219,14 @@ class FaceAttributeReader:
         model_dir: Path | None = None,
         log_level: int = logging.INFO,
         allow_downloads: bool = True,
+        model_type: AttributeModelType = "large",
     ) -> None:
+        if model_type not in _ATTRIBUTE_MODELS:
+            raise BlitzIDError(
+                f"model_type must be one of {sorted(_ATTRIBUTE_MODELS)}, "
+                f"got {model_type!r}"
+            )
+        self.model_type = model_type
         self.logger = logging.getLogger(__name__)
         self.logger.setLevel(log_level)
         self.detector = (
@@ -188,13 +240,15 @@ class FaceAttributeReader:
         )
         if model_dir is None:
             model_dir = self.detector.model_manager.model_dir
+        filename, url, sha256, input_size = _ATTRIBUTE_MODELS[model_type]
+        self._input_size = input_size
         self.model_manager = ModelManager(
             model_dir,
             self.logger,
             allow_downloads=allow_downloads,
-            filename=ATTRIBUTE_MODEL_FILENAME,
-            url=ATTRIBUTE_MODEL_URL,
-            sha256=ATTRIBUTE_MODEL_SHA256,
+            filename=filename,
+            url=url,
+            sha256=sha256,
         )
         self.session = self.model_manager.load_session()
         outputs = self.session.get_outputs()
@@ -241,7 +295,7 @@ class FaceAttributeReader:
         confidence: float,
     ) -> FaceAttributes:
         """Run the age and gender heads for one face crop."""
-        blob = to_blob(img, bbox)
+        blob = to_blob(img, bbox, self._input_size)
         try:
             results = self.session.run(None, {self._input_name: blob})
             if len(results) < 3:

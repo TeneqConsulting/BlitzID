@@ -8,8 +8,11 @@ from typing import Literal, cast
 
 OCREngine = Literal["auto", "onnxruntime", "openvino"]
 OCRModelType = Literal["small", "medium"]
+OCRPrecision = Literal["f32", "bf16"]
+_OCRRFALLBACK_TYPES = frozenset({"small", "medium", "none"})
 _OCR_ENGINES = frozenset({"auto", "onnxruntime", "openvino"})
 _OCR_MODEL_TYPES = frozenset({"small", "medium"})
+_OCR_PRECISIONS = frozenset({"f32", "bf16"})
 
 
 def _env_choice(name: str, default: str, allowed: frozenset[str]) -> str:
@@ -46,6 +49,9 @@ class ApiConfig:
     cv_threads: int = 8
     ocr_engine: OCREngine = "auto"
     ocr_model_type: OCRModelType = "small"
+    ocr_fallback_model_type: str = "medium"
+    ocr_use_angle_classifier: bool = True
+    ocr_inference_precision: OCRPrecision = "f32"
 
     @classmethod
     def from_env(cls) -> ApiConfig:
@@ -98,5 +104,16 @@ class ApiConfig:
             ocr_model_type=cast(
                 OCRModelType,
                 _env_choice("BLITZID_OCR_MODEL_TYPE", "small", _OCR_MODEL_TYPES),
+            ),
+            ocr_fallback_model_type=_env_choice(
+                "BLITZID_OCR_FALLBACK_MODEL_TYPE", "medium", _OCRRFALLBACK_TYPES
+            ),
+            ocr_use_angle_classifier=os.environ.get(
+                "BLITZID_OCR_USE_ANGLE_CLASSIFIER", "1"
+            ).lower()
+            not in {"0", "false", "no", "off"},
+            ocr_inference_precision=cast(
+                OCRPrecision,
+                _env_choice("BLITZID_OCR_PRECISION", "f32", _OCR_PRECISIONS),
             ),
         )

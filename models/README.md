@@ -19,11 +19,18 @@ python scripts/download_models.py --models-dir /models
   ~39 MB, 128-d embeddings); managed by `ModelManager` with the
   `filename`/`url`/`sha256` overrides.
 - `fastface_large_128.onnx` — FastFace Large 128 attribute model (age
-  group and gender per face, ~14 MB); managed by `ModelManager` with
-  the `filename`/`url`/`sha256` overrides.
-- `minifasnet_v2.onnx` — MiniFASNetV2 anti-spoof model (live vs
-  printed photo vs screen photo, ~1.7 MB); managed by `ModelManager`
-  with the `filename`/`url`/`sha256` overrides.
+  group and gender per face, ~14 MB), the default; managed by
+  `ModelManager` with the `filename`/`url`/`sha256` overrides.
+- `fastface_small_112.onnx` — FastFace Small 112 attribute model
+  (MobileNetV3-Small, ~4.9 MB, same heads, select with
+  `FaceAttributeReader(model_type="small")`).
+- `minifasnet_v2_se_int8.onnx` — MiniFASNetV2-SE retrained anti-spoof
+  model (real vs spoof — printed photo and screen replay both score
+  as spoof, ~0.6 MB); managed by `ModelManager` with the
+  `filename`/`url`/`sha256` overrides.
+- `mrz_rec.onnx` — dedicated 37-character MRZ line recognizer (the
+  checksum-failure fallback inside `MRZReader`, ~2.4 MB); managed by
+  `ModelManager` with the `filename`/`url`/`sha256` overrides.
 - `docaligner_fastvit_t8.onnx` — DocAligner FastViT-T8 document-corner
   model (fallback when the classical crop finds no plausible quad,
   ~13 MB); managed by `ModelManager` with the `filename`/`url`/`sha256`
@@ -36,10 +43,14 @@ python scripts/download_models.py --models-dir /models
   files. Managed by RapidOCR's downloader, redirected from its
   in-package default.
 
-The YuNet, SFace, FastFace, MiniFASNet, and DocAligner downloads are
-verified against pinned SHA-256 digests before being moved into place;
-RapidOCR uses its own downloader. Model weights are not covered by
-blitzid's MIT license; see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+The YuNet, SFace, FastFace, MiniFASNetV2-SE, MRZ-recognizer, and
+DocAligner downloads are verified against pinned SHA-256 digests
+before being moved into place. RapidOCR uses its own downloader, and
+every RapidOCR ONNX file is then verified against blitzid-pinned
+SHA-256 digests (`src/blitzid/reading/ocr.py`); a mismatch fails the
+reader before any inference runs. Model weights are not covered by
+blitzid's MIT license; see
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 ## Default location
 

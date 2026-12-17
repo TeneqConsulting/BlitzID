@@ -6,7 +6,8 @@ Run examples::
     python scripts/download_models.py --models-dir /models
 
 YuNet (face detection), SFace (face recognition), FastFace (age/gender
-attributes), MiniFASNet (anti-spoofing), DocAligner (document-crop
+attributes, both fp32 variants), MiniFASNetV2-SE (anti-spoofing), the
+dedicated MRZ recognizer, DocAligner (document-crop
 fallback), and RapidOCR text weights all download into the target
 directory (all are core dependencies).
 """
@@ -26,11 +27,7 @@ from blitzid.face._antispoof import (
     ANTISPOOF_MODEL_SHA256,
     ANTISPOOF_MODEL_URL,
 )
-from blitzid.face._attributes import (
-    ATTRIBUTE_MODEL_FILENAME,
-    ATTRIBUTE_MODEL_SHA256,
-    ATTRIBUTE_MODEL_URL,
-)
+from blitzid.face._attributes import _ATTRIBUTE_MODELS
 from blitzid.face._sface import (
     SFACE_MODEL_FILENAME,
     SFACE_MODEL_SHA256,
@@ -45,6 +42,11 @@ from blitzid.reading._docaligner import (
     DOCALIGNER_MODEL_FILENAME,
     DOCALIGNER_MODEL_SHA256,
     DOCALIGNER_MODEL_URL,
+)
+from blitzid.reading._mrz_rec import (
+    MRZREC_MODEL_FILENAME,
+    MRZREC_MODEL_SHA256,
+    MRZREC_MODEL_URL,
 )
 
 
@@ -97,21 +99,25 @@ def _download_sface(models_dir: Path) -> None:
 
 
 def _download_attributes(models_dir: Path) -> None:
-    """Download the FastFace attribute weights if missing."""
-    manager = ModelManager(
-        models_dir,
-        logging.getLogger("download_models"),
-        filename=ATTRIBUTE_MODEL_FILENAME,
-        url=ATTRIBUTE_MODEL_URL,
-        sha256=ATTRIBUTE_MODEL_SHA256,
-    )
-    manager.ensure_model_exists()
-    size_kb = manager.model_path.stat().st_size / 1024
-    print(f"FastFace attributes: {manager.model_path} ({size_kb:.0f} KB)")
+    """Download every FastFace attribute variant (both fp32 models)."""
+    for model_type, (filename, url, sha256, _input_size) in _ATTRIBUTE_MODELS.items():
+        manager = ModelManager(
+            models_dir,
+            logging.getLogger("download_models"),
+            filename=filename,
+            url=url,
+            sha256=sha256,
+        )
+        manager.ensure_model_exists()
+        size_kb = manager.model_path.stat().st_size / 1024
+        print(
+            f"FastFace attributes ({model_type}): {manager.model_path} "
+            f"({size_kb:.0f} KB)"
+        )
 
 
 def _download_antispoof(models_dir: Path) -> None:
-    """Download the MiniFASNet anti-spoof weights if missing."""
+    """Download the MiniFASNetV2-SE anti-spoof weights if missing."""
     manager = ModelManager(
         models_dir,
         logging.getLogger("download_models"),
@@ -121,7 +127,21 @@ def _download_antispoof(models_dir: Path) -> None:
     )
     manager.ensure_model_exists()
     size_kb = manager.model_path.stat().st_size / 1024
-    print(f"MiniFASNet anti-spoof: {manager.model_path} ({size_kb:.0f} KB)")
+    print(f"MiniFASNetV2-SE anti-spoof: {manager.model_path} ({size_kb:.0f} KB)")
+
+
+def _download_mrz_recognizer(models_dir: Path) -> None:
+    """Download the dedicated MRZ recognizer weights if missing."""
+    manager = ModelManager(
+        models_dir,
+        logging.getLogger("download_models"),
+        filename=MRZREC_MODEL_FILENAME,
+        url=MRZREC_MODEL_URL,
+        sha256=MRZREC_MODEL_SHA256,
+    )
+    manager.ensure_model_exists()
+    size_kb = manager.model_path.stat().st_size / 1024
+    print(f"MRZ recognizer: {manager.model_path} ({size_kb:.0f} KB)")
 
 
 def _download_docaligner(models_dir: Path) -> None:
@@ -173,6 +193,7 @@ def main(argv: Iterable[str] | None = None) -> None:
     _download_sface(args.models_dir)
     _download_attributes(args.models_dir)
     _download_antispoof(args.models_dir)
+    _download_mrz_recognizer(args.models_dir)
     _download_docaligner(args.models_dir)
     _download_rapidocr(args.models_dir, ocr_model_type)
 

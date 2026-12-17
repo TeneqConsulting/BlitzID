@@ -69,7 +69,11 @@ class TestToOCRTexts:
 def _install_fake_rapidocr(
     monkeypatch: pytest.MonkeyPatch, captured: dict[str, object]
 ) -> tuple[type, type]:
-    """Install a fake rapidocr module and return its EngineType/ModelType."""
+    """Install a fake rapidocr module and return its EngineType/ModelType.
+
+    The digest verification is stubbed out: the fake engine never
+    downloads the model files it is pinned against.
+    """
     from enum import Enum
     from types import ModuleType
 
@@ -89,6 +93,7 @@ def _install_fake_rapidocr(
     fake.EngineType = EngineType
     fake.ModelType = ModelType
     monkeypatch.setitem(sys.modules, "rapidocr", fake)
+    monkeypatch.setattr("blitzid.reading.ocr._verify_pinned_models", lambda *a: None)
     return EngineType, ModelType
 
 
@@ -155,6 +160,91 @@ class TestEngineSelection:
         assert captured["Det.model_type"] is ModelType.MEDIUM
         assert captured["Rec.model_type"] is ModelType.MEDIUM
 
+    def test_angle_classifier_and_precision_knobs_reach_the_engine(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        captured: dict[str, object] = {}
+        EngineType, _ = _install_fake_rapidocr(monkeypatch, captured)
+        monkeypatch.setattr("blitzid.reading.ocr._openvino_available", lambda: True)
+        RapidOCRReader(
+            model_dir=tmp_path,
+            use_angle_classifier=False,
+            inference_precision="bf16",
+        )
+        assert captured["Global.use_cls"] is False
+        assert captured["Cls.engine_type"] is EngineType.OPENVINO
+        assert captured["EngineConfig.openvino.inference_precision_hint"] == "bf16"
+
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"inference_precision": "int8"}, "inference_precision"),
+            ({"fallback_model_type": "tiny"}, "fallback_model_type"),
+        ],
+    )
+    def test_invalid_new_options_raise(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        kwargs: dict[str, Any],
+        match: str,
+    ) -> None:
+        captured: dict[str, object] = {}
+        _install_fake_rapidocr(monkeypatch, captured)
+        with pytest.raises(BlitzIDError, match=match):
+            RapidOCRReader(model_dir=tmp_path, engine="onnxruntime", **kwargs)
+
+    def test_fallback_equal_to_primary_is_disabled(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        captured: dict[str, object] = {}
+        _install_fake_rapidocr(monkeypatch, captured)
+        reader = RapidOCRReader(
+            model_dir=tmp_path, engine="onnxruntime", model_type="medium"
+        )
+        assert reader.fallback_model_type is None
+
+
+class TestPinnedModelVerification:
+    """The independent RapidOCR digest pin must fail closed."""
+
+    def test_missing_model_file_raises(self, tmp_path: Path) -> None:
+        from blitzid.reading.ocr import _verify_pinned_models
+
+        with pytest.raises(ModelError, match="missing"):
+            _verify_pinned_models(tmp_path, "small")
+
+    def test_tampered_model_file_raises(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from blitzid.reading import ocr as ocr_module
+
+        for name in (
+            "PP-OCRv6_det_small.onnx",
+            "PP-OCRv6_rec_small.onnx",
+            "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+        ):
+            (tmp_path / name).write_bytes(b"tampered")
+        monkeypatch.setattr(ocr_module, "_sha256_of", lambda path: "0" * 64)
+        with pytest.raises(ModelError, match="failed digest verification"):
+            ocr_module._verify_pinned_models(tmp_path, "small")
+
+    def test_matching_digests_pass(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from blitzid.reading import ocr as ocr_module
+
+        for name in (
+            "PP-OCRv6_det_small.onnx",
+            "PP-OCRv6_rec_small.onnx",
+            "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+        ):
+            (tmp_path / name).write_bytes(b"weights")
+        monkeypatch.setattr(
+            ocr_module, "_sha256_of", lambda path: ocr_module._PINNED_SHA256[path.name]
+        )
+        ocr_module._verify_pinned_models(tmp_path, "small")
+
     @pytest.mark.parametrize(
         ("engine", "model_type", "match"),
         [
@@ -186,6 +276,9 @@ def _stub_reader(engine: object) -> RapidOCRReader:
     reader.logger = logging.getLogger(__name__)
     reader.model_dir = Path(".")
     reader.engine = engine
+    reader.fallback_model_type = None
+    reader._fallback_engine = None
+    reader._fallback_failed = False
     return reader
 
 

@@ -33,7 +33,7 @@ from dataclasses import replace
 from importlib.metadata import version
 from threading import BoundedSemaphore
 from types import MappingProxyType
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 import cv2
 import numpy as np
@@ -59,7 +59,7 @@ from blitzid.api._activity import (
 )
 from blitzid.api._analyze import FACE_CROP_PADDING, Engines
 from blitzid.api._auth import SaasError, build_api_auth, require_api_key
-from blitzid.api._config import ApiConfig
+from blitzid.api._config import ApiConfig, OCRModelType
 from blitzid.api._headers import PRIVACY_HEADERS, PrivacyHeadersMiddleware
 from blitzid.api._jobs import (
     JobSnapshot,
@@ -228,6 +228,13 @@ def _build_engines(config: ApiConfig) -> Engines:
             log_level=logging.WARNING,
             engine=config.ocr_engine,
             model_type=config.ocr_model_type,
+            use_angle_classifier=config.ocr_use_angle_classifier,
+            inference_precision=config.ocr_inference_precision,
+            fallback_model_type=(
+                None
+                if config.ocr_fallback_model_type == "none"
+                else cast(OCRModelType, config.ocr_fallback_model_type)
+            ),
         )
         mrz_reader = MRZReader(reader=ocr_reader, log_level=logging.WARNING)
     except BlitzIDError as e:
@@ -542,9 +549,9 @@ _ENGINE_CHECKS: Mapping[str, Callable[[Engines], bool]] = MappingProxyType(
             engines.structured_reader is None or engines.ocr_reader is None
         ),
         "consistency": lambda engines: (
-            engines.mrz_reader is None
-            or engines.structured_reader is None
+            engines.structured_reader is None
             or engines.ocr_reader is None
+            or (engines.mrz_reader is None and engines.barcode_reader is None)
         ),
     }
 )
@@ -571,9 +578,10 @@ def _ensure_engines(types: list[str], engines: Engines, request: Request) -> Non
             f"analysis engine(s) unavailable: {', '.join(unavailable)}; "
             "ocr/mrz need the RapidOCR engine, barcode the zxing-cpp engine, "
             "face/attributes/antispoof need the YuNet weights "
-            "(attributes also FastFace, antispoof also MiniFASNet), and "
-            "structured/consistency need the OCR engine plus BLITZID_LLM_* "
-            "config",
+            "(attributes also FastFace, antispoof also MiniFASNet), "
+            "structured needs the OCR engine plus BLITZID_LLM_* config, "
+            "and consistency needs the OCR engine, BLITZID_LLM_* config, "
+            "and the MRZ or barcode engine",
         )
 
 

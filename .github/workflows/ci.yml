@@ -17,6 +17,17 @@ jobs:
       - run: uv run ruff format --check src/ tests/ scripts/
       - run: uv run mypy src/ scripts/
 
+  licenses:
+    # Permissive-licenses-only gate over the full dependency set —
+    # this project ships as a paid service, so copyleft and
+    # non-commercial licenses must never slip in via a transitive bump.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6.0.2
+      - uses: astral-sh/setup-uv@v8.1.0
+      - run: uv sync --all-extras
+      - run: uv run --no-sync python scripts/check_licenses.py
+
   test:
     runs-on: ubuntu-latest
     strategy:

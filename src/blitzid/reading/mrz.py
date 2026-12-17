@@ -22,11 +22,20 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import combinations
+from pathlib import Path
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
-from blitzid._image import ImageInput
-from blitzid.exceptions import MRZError
+import cv2
+import numpy as np
+
+from blitzid._image import ImageInput, load_image
+from blitzid.exceptions import BlitzIDError, ModelError, MRZError
+from blitzid.reading._mrz_rec import MRZRecognizer
 from blitzid.reading.ocr import OCRText, RapidOCRReader
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 __all__ = ["MRZReader", "MRZRecord", "printed_lines"]
 
@@ -38,6 +47,13 @@ _LINE_COUNT: Mapping[int, int] = MappingProxyType({30: 3, 36: 2, 44: 2})
 MAX_MRZ_CANDIDATE_LINES = 12
 #: Failed candidate messages included in the final error (the rest are counted).
 MAX_MRZ_ERROR_DETAILS = 5
+#: The bottom fraction of the image searched first for the code strip
+#: (TD1/TD2/TD3 zones all sit in the lower third of their documents;
+#: ~25% faster than a full-image OCR pass). A failed zone read falls
+#: back to the full image, so the fast path never changes the result.
+MRZ_ZONE_FRACTION = 0.40
+#: Rows shorter than this fraction of the image width are not strips.
+_STRIP_MIN_WIDTH_FRACTION = 0.15
 
 # Obvious OCR confusions: one-to-one between digits and the letters
 # they are misread from. A digit in a letters-only field can only be
@@ -481,12 +497,135 @@ def _parse_td3(l1: str, l2: str) -> MRZRecord:
     )
 
 
+def _group_rows(
+    spans: list[tuple[int, int, int, int]],
+) -> list[dict[str, int]]:
+    """Group ``(y1, y2, x1, x2)`` line spans into rows by vertical overlap."""
+    rows: list[dict[str, int]] = []
+    for y1, y2, x1, x2 in sorted(spans):
+        placed = False
+        for row in rows:
+            overlap = min(row["y2"], y2) - max(row["y1"], y1)
+            if overlap > 0.5 * min(row["y2"] - row["y1"], y2 - y1):
+                row["y1"] = min(row["y1"], y1)
+                row["y2"] = max(row["y2"], y2)
+                row["x1"] = min(row["x1"], x1)
+                row["x2"] = max(row["x2"], x2)
+                placed = True
+                break
+        if not placed:
+            rows.append({"y1": y1, "y2": y2, "x1": x1, "x2": x2})
+    return rows
+
+
+def _strip_rects_from_texts(
+    img: NDArray[np.uint8], texts: list[OCRText]
+) -> list[tuple[int, int, int, int]]:
+    """Candidate MRZ strip rectangles, built from the OCR line boxes.
+
+    The bottom-most rows of merged line boxes become strips — even
+    rows whose text failed the MRZ shape filter, since the dedicated
+    recognizer re-reads the pixels and is not bound by what the
+    generic OCR tokenized.
+    """
+    height, width = img.shape[:2]
+    if not texts:
+        return []
+    spans = [
+        (
+            text.bbox[1],
+            text.bbox[1] + max(text.bbox[3], 1),
+            text.bbox[0],
+            text.bbox[0] + max(text.bbox[2], 1),
+        )
+        for text in texts
+    ]
+    rows = _group_rows(spans)
+    bottom = [row for row in rows if row["y1"] >= 0.5 * height]
+    if len(bottom) < 2:
+        bottom = rows
+    minimum = max(60.0, _STRIP_MIN_WIDTH_FRACTION * width)
+    strips = [row for row in bottom if row["x2"] - row["x1"] >= minimum]
+    return [
+        (
+            row["x1"],
+            row["y1"],
+            row["x2"],
+            row["y2"],
+        )
+        for row in strips[-3:]
+    ]
+
+
+def _ink_band_rects(img: NDArray[np.uint8]) -> list[tuple[int, int, int, int]]:
+    """Candidate strip rectangles from ink alone (OCR found nothing).
+
+    A blackhat morphological pass over the lower half of the image
+    merges MRZ characters into text-line blobs even when the generic
+    OCR pass missed the strip entirely; the bands feed the dedicated
+    recognizer, and the check digits still gate the result.
+    """
+    height, width = img.shape[:2]
+    top = max(0, height - int(height * 0.55))
+    zone = img[top:, :]
+    gray = cv2.cvtColor(zone, cv2.COLOR_BGR2GRAY)
+    blurred = cv2.GaussianBlur(gray, (3, 3), 0)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (19, 19))
+    blackhat = cv2.morphologyEx(blurred, cv2.MORPH_BLACKHAT, kernel)
+    blackhat = cv2.blur(blackhat, (3, 3))
+    threshold, _ = cv2.threshold(blackhat, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    binary = (blackhat > max(float(threshold), 8.0)).astype(np.uint8)
+    closed = cv2.morphologyEx(
+        binary, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (25, 1))
+    )
+    ink = closed.sum(axis=1, dtype=np.int64)
+    active = ink >= max(3, int(0.02 * width))
+    minimum = max(60.0, _STRIP_MIN_WIDTH_FRACTION * width)
+    bands: list[tuple[int, int, int, int]] = []
+    start = None
+    for index, on in enumerate(active):
+        if on and start is None:
+            start = index
+        elif not on and start is not None:
+            if index - start >= 6:
+                cols = np.where(closed[start:index].any(axis=0))[0]
+                if cols.size and cols[-1] - cols[0] >= minimum:
+                    bands.append(
+                        (int(cols[0]), top + start, int(cols[-1]), top + index)
+                    )
+            start = None
+    if start is not None and len(active) - start >= 6:
+        cols = np.where(closed[start:].any(axis=0))[0]
+        if cols.size and cols[-1] - cols[0] >= minimum:
+            bands.append((int(cols[0]), top + start, int(cols[-1]), top + len(active)))
+    return bands[-3:]
+
+
 class MRZReader:
     """Reads the ICAO 9303 machine-readable zone from document images.
+
+    The primary path OCRs the bottom zone of the image first (the code
+    strip lives in the lower third of TD1/TD2/TD3 documents) and falls
+    back to the full image when the zone holds no valid MRZ, so the
+    fast path never changes the result. When generic OCR does find
+    candidate lines but every group fails validation, a dedicated
+    37-character CTC recognizer re-reads the strips as a last resort —
+    its output goes through the same check-digit gates, and a fallback
+    that still does not validate raises like the primary failure.
 
     Args:
         reader: RapidOCRReader to reuse. Default-constructed when None.
         log_level: Logging level for the reader's logger.
+        fast_crop: Search the bottom zone first (the default). Pass
+            False to always OCR the full image.
+        deep_fallback: Re-read failed strips with the dedicated MRZ
+            recognizer (the default). Pass False for a hard bound on
+            model usage. The weights download on first use like every
+            other model.
+        model_dir: Where the fallback recognizer weights live.
+            Defaults to the blitzid models dir.
+        allow_downloads: Whether missing fallback weights may be
+            downloaded.
 
     Raises:
         BlitzIDError: If the rapidocr dependency is unavailable.
@@ -496,12 +635,22 @@ class MRZReader:
         self,
         reader: RapidOCRReader | None = None,
         log_level: int = logging.INFO,
+        fast_crop: bool = True,
+        deep_fallback: bool = True,
+        model_dir: Path | None = None,
+        allow_downloads: bool = True,
     ) -> None:
         self.logger = logging.getLogger(__name__)
         self.logger.setLevel(log_level)
         self.reader = (
             reader if reader is not None else RapidOCRReader(log_level=log_level)
         )
+        self.fast_crop = fast_crop
+        self.deep_fallback = deep_fallback
+        self.model_dir = model_dir
+        self.allow_downloads = allow_downloads
+        self._fallback: MRZRecognizer | None = None
+        self._fallback_failed = False
 
     def read(self, image_input: ImageInput) -> MRZRecord:
         """Read the MRZ from an image.
@@ -517,9 +666,36 @@ class MRZReader:
             ModelError: If the OCR engine returns a partial result.
             MRZError: If no MRZ is found or a check digit fails.
         """
-        return self.parse(self.reader.read(image_input))
+        img = load_image(image_input, self.logger)
+        if self.fast_crop and img.shape[0] * MRZ_ZONE_FRACTION >= 32:
+            record = self._read_zone(img)
+            if record is not None:
+                return record
+        return self._read_full(img)
 
-    def parse(self, lines: list[OCRText]) -> MRZRecord:
+    def _read_zone(self, img: NDArray[np.uint8]) -> MRZRecord | None:
+        """Parse the MRZ from the bottom zone; None when it holds none."""
+        height = img.shape[0]
+        crop = img[int(height * (1.0 - MRZ_ZONE_FRACTION)) :, :]
+        try:
+            return self._read_lines(self.reader.read(crop), crop)
+        except MRZError:
+            self.logger.debug(
+                "no valid MRZ in the bottom %.0f%% of the image; "
+                "retrying the full image",
+                MRZ_ZONE_FRACTION * 100,
+            )
+            return None
+
+    def _read_full(self, img: NDArray[np.uint8]) -> MRZRecord:
+        """Parse the MRZ from a full-image OCR pass."""
+        return self._read_lines(self.reader.read(img), img)
+
+    def parse(
+        self,
+        lines: list[OCRText],
+        img: NDArray[np.uint8] | None = None,
+    ) -> MRZRecord:
         """Parse the MRZ from already-read OCR text lines.
 
         Lets callers that ran :class:`RapidOCRReader` once reuse its
@@ -527,6 +703,9 @@ class MRZReader:
 
         Args:
             lines: Text lines as returned by :meth:`RapidOCRReader.read`.
+            img: The BGR image the lines were read from. When given,
+                a parse failure triggers the dedicated recognizer
+                fallback; without it, a failed parse raises directly.
 
         Returns:
             The parsed :class:`MRZRecord`.
@@ -534,6 +713,96 @@ class MRZReader:
         Raises:
             MRZError: If no MRZ is found or a check digit fails.
         """
-        record = _read_mrz(lines)
+        if img is None:
+            record = _read_mrz(lines)
+            self.logger.info("MRZ read: %s", record.mrz_type)
+            return record
+        return self._read_lines(lines, img)
+
+    def _read_lines(self, lines: list[OCRText], img: NDArray[np.uint8]) -> MRZRecord:
+        """Parse the lines, running the dedicated fallback on failure."""
+        try:
+            record = _read_mrz(lines)
+        except MRZError:
+            fallback_lines = self._deep_read(img, lines)
+            if fallback_lines is not None:
+                try:
+                    record = _read_mrz(fallback_lines)
+                except MRZError:
+                    pass
+                else:
+                    self.logger.info(
+                        "MRZ read: %s (dedicated recognizer fallback)",
+                        record.mrz_type,
+                    )
+                    return record
+            raise
         self.logger.info("MRZ read: %s", record.mrz_type)
         return record
+
+    def _deep_read(
+        self, img: NDArray[np.uint8], texts: list[OCRText]
+    ) -> list[OCRText] | None:
+        """Re-read candidate strips with the dedicated MRZ recognizer.
+
+        Returns the recognized lines (possibly empty), or None when the
+        fallback is disabled, its weights are unavailable, or no
+        candidate strip exists.
+        """
+        if not self.deep_fallback:
+            return None
+        recognizer = self._fallback_recognizer()
+        if recognizer is None:
+            return None
+        rects = _strip_rects_from_texts(img, texts)
+        if not rects:
+            rects = _ink_band_rects(img)
+        if not rects:
+            return None
+        height = img.shape[0]
+        strips = [
+            img[
+                max(0, y1 - max(1, int(0.15 * (y2 - y1)))) : min(
+                    height, y2 + max(1, int(0.15 * (y2 - y1)))
+                ),
+                x1:x2,
+            ]
+            for x1, y1, x2, y2 in rects
+        ]
+        try:
+            recognized = recognizer.recognize(strips)
+        except ModelError as exc:
+            self.logger.warning("MRZ fallback read failed: %s", type(exc).__name__)
+            return None
+        return [
+            OCRText(
+                bbox=(x1, y1, x2 - x1, y2 - y1),
+                text=line.text,
+                confidence=line.confidence,
+            )
+            for (x1, y1, x2, y2), line in zip(rects, recognized, strict=True)
+        ]
+
+    def _fallback_recognizer(self) -> MRZRecognizer | None:
+        """Lazily load the dedicated recognizer; None when unavailable.
+
+        A load failure is logged once and remembered — a broken
+        fallback degrades to the strict primary error instead of
+        failing every read.
+        """
+        if self._fallback_failed:
+            return None
+        if self._fallback is None:
+            try:
+                self._fallback = MRZRecognizer(
+                    model_dir=self.model_dir,
+                    log_level=logging.WARNING,
+                    allow_downloads=self.allow_downloads,
+                )
+            except (BlitzIDError, ModelError) as exc:
+                self._fallback_failed = True
+                self.logger.warning(
+                    "MRZ dedicated recognizer unavailable: %s",
+                    type(exc).__name__,
+                )
+        return self._fallback

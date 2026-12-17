@@ -185,6 +185,14 @@ class Workers:
                 _LOG.warning("job %s lease renewal failed: %s", claimed.job_id, e)
 
     def _claim_safely(self) -> ClaimedJob | None:
+        """Claim the next job; a store outage backs off instead of spinning.
+
+        The loop polls (``RedisJobStore.claim()`` is non-blocking);
+        self-hosters wanting the blocking variant can call
+        ``claim(timeout=...)`` — the store supports ``BLMOVE`` with a
+        bounded wait. The 0.1 s poll costs at most one poll interval
+        of start latency against a ~300 ms OCR-bound job.
+        """
         try:
             return self._store.claim()
         except redis.RedisError:
