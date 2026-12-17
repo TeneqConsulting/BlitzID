@@ -56,15 +56,18 @@ document.querySelectorAll("[data-copy]").forEach((button) => {
       }
       button.textContent = "Copied";
       button.setAttribute("data-copied", "true");
+      window.clearTimeout(reset);
+      reset = window.setTimeout(() => {
+        button.textContent = original;
+        button.removeAttribute("data-copied");
+      }, 1500);
     } catch {
-      button.textContent = "Failed";
+      button.textContent = "Copy failed — select the key";
+      window.clearTimeout(reset);
+      reset = window.setTimeout(() => {
+        button.textContent = original;
+      }, 4000);
     }
-
-    window.clearTimeout(reset);
-    reset = window.setTimeout(() => {
-      button.textContent = original;
-      button.removeAttribute("data-copied");
-    }, 1500);
   });
 
   button.hidden = false;
@@ -75,6 +78,16 @@ document.querySelectorAll("form[data-confirm]").forEach((form) => {
     if (!window.confirm(form.dataset.confirm)) event.preventDefault();
   });
 });
+
+const focusHashTarget = () => {
+  if (!window.location.hash) return;
+  const target = document.getElementById(window.location.hash.slice(1));
+  if (!target) return;
+  if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+  target.focus({ preventScroll: true });
+};
+focusHashTarget();
+window.addEventListener("hashchange", focusHashTarget);
 
 const header = document.querySelector(".site-header");
 if (header) {

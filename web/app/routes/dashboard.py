@@ -76,6 +76,11 @@ _ERRORS = {
         "Transfer ownership or remove the other members first."
     ),
     "inactive": "Only active keys can be rotated.",
+    "revoke": "Confirm key revocation from the API keys section.",
+    "reveal": (
+        "That one-time key display expired or was already viewed. "
+        "If you did not save the key, rotate it to get a new secret."
+    ),
 }
 
 _CHECKOUT_NOTICES = {
@@ -225,6 +230,36 @@ def _rotation_blocked(
     return permanent >= limits.max_keys or rotating >= limits.max_keys
 
 
+def _key_rows(
+    keys: list[ApiKey], now: datetime, entitled: bool
+) -> list[dict[str, Any]]:
+    """Build per-key view rows, marking suspended and rotating states."""
+    rows: list[dict[str, Any]] = []
+    for key in keys:
+        status = key_status(key, now)
+        if not entitled and status in {"Active", "Rotating"}:
+            status = "Suspended"
+        expires_at = aware_utc(key.expires_at)
+        rows.append(
+            {
+                "key": key,
+                "status": status,
+                "active": is_active(key, now),
+                "rotating": expires_at is not None,
+                "expires_at": expires_at,
+                "last_used": aware_utc(key.last_used_at),
+            }
+        )
+    return rows
+
+
+def _key_counts(rows: list[dict[str, Any]]) -> tuple[int, int, int]:
+    """Return (active, permanent, rotating) key counts."""
+    active = sum(1 for row in rows if row["active"])
+    rotating = sum(1 for row in rows if row["active"] and row["rotating"])
+    return active, active - rotating, rotating
+
+
 def _dashboard_context(
     request: Request, db: Session, ctx: auth.SessionContext, **extra: Any
 ) -> dict[str, Any]:
@@ -248,18 +283,11 @@ def _dashboard_context(
     quota = limits.request_quota if limits else 0
     percent = min(100, round(used * 100 / quota)) if quota else 0
     entitled = is_entitled(org, now)
-    rows = [
-        {
-            "key": key,
-            "status": (
-                "Suspended"
-                if not entitled and key_status(key, now) in {"Active", "Rotating"}
-                else key_status(key, now)
-            ),
-            "active": is_active(key, now),
-            "last_used": aware_utc(key.last_used_at),
-        }
-        for key in keys
+    rows = _key_rows(keys, now, entitled)
+    active_keys, permanent_keys, rotating_keys = _key_counts(rows)
+    usage_days = [
+        now.date().replace(day=1) + timedelta(days=offset)
+        for offset in range(len(usage_series))
     ]
     return {
         "org": org,
@@ -281,10 +309,13 @@ def _dashboard_context(
         "percent": percent,
         "usage_projection": _usage_projection(used, quota or None, now.date()),
         "usage_series": usage_series,
+        "usage_daily": list(zip(usage_days, usage_series, strict=True)),
         "endpoint_usage": endpoint_usage,
         "activity": activity,
         "keys": rows,
-        "active_keys": sum(1 for row in rows if row["active"]),
+        "active_keys": active_keys,
+        "permanent_keys": permanent_keys,
+        "rotating_keys": rotating_keys,
         "period_end": aware_utc(org.current_period_end),
         **extra,
     }
@@ -301,13 +332,22 @@ def dashboard_page(
     )
     context.update(_dashboard_flags(query, context))
     notice, tone = _dashboard_notice(query, context)
-    context.update(notice=notice, notice_tone=tone)
+    context.update(notice=notice, notice_tone=tone, alert_at=query.get("at") or "")
+    revoke_id = query.get("revoke") or ""
+    context["key_to_revoke"] = next(
+        (
+            row["key"]
+            for row in context["keys"]
+            if str(row["key"].id) == revoke_id and row["active"]
+        ),
+        None,
+    )
     return render_page(
         request, "dashboard.html", "dashboard", signed_in=True, **context
     )
 
 
-@router.post("/dashboard/keys", response_class=HTMLResponse)
+@router.post("/dashboard/keys")
 def create_key(
     request: Request,
     db: Annotated[Session, Depends(get_db)],
@@ -317,10 +357,12 @@ def create_key(
     ctx = auth.current_session(request, db)
     auth.check_csrf(request, csrf_token)
     if not is_entitled(ctx.org):
-        return RedirectResponse("/dashboard?error=plan", status_code=303)
+        return RedirectResponse("/dashboard?error=plan&at=keys#keys", status_code=303)
     db.refresh(ctx.org, with_for_update=True)
     if _at_key_limit(db, ctx.org.id, limits_for(ctx.org.plan)):
-        return RedirectResponse("/dashboard?error=keylimit", status_code=303)
+        return RedirectResponse(
+            "/dashboard?error=keylimit&at=keys#keys", status_code=303
+        )
     generated = generate_api_key()
     key = ApiKey(
         org_id=ctx.org.id,
@@ -341,14 +383,41 @@ def create_key(
         metadata={"name": key.name},
     )
     db.commit()
+    token = request.app.state.key_cache.store_reveal(
+        {
+            "org_id": str(ctx.org.id),
+            "plaintext": generated.full,
+            "name": key.name,
+            "rotated": False,
+        }
+    )
+    return RedirectResponse(f"/dashboard/keys/revealed?token={token}", status_code=303)
+
+
+@router.get("/dashboard/keys/revealed", response_class=HTMLResponse)
+def reveal_key(
+    request: Request,
+    db: Annotated[Session, Depends(get_db)],
+    token: str = "",
+) -> Response:
+    """Show a newly created or rotated API key exactly once."""
+    ctx = auth.current_session(request, db)
+    payload = request.app.state.key_cache.pop_reveal(token)
+    if (
+        payload is None
+        or payload.get("org_id") != str(ctx.org.id)
+        or not isinstance(payload.get("plaintext"), str)
+        or not isinstance(payload.get("name"), str)
+    ):
+        return RedirectResponse("/dashboard?error=reveal&at=keys#keys", status_code=303)
     return render_page(
         request,
         "key_created.html",
         "dashboard",
         signed_in=True,
-        **_dashboard_context(
-            request, db, ctx, plaintext=generated.full, created_name=key.name
-        ),
+        plaintext=payload["plaintext"],
+        created_name=payload["name"],
+        rotated=bool(payload.get("rotated")),
     )
 
 
@@ -358,12 +427,17 @@ def revoke_key(
     request: Request,
     db: Annotated[Session, Depends(get_db)],
     csrf_token: Annotated[str, Form()] = "",
+    confirm: Annotated[str, Form()] = "",
 ) -> Response:
     ctx = auth.current_session(request, db)
     auth.check_csrf(request, csrf_token)
+    if confirm != "revoke":
+        return RedirectResponse("/dashboard?error=revoke&at=keys#keys", status_code=303)
     key = db.get(ApiKey, key_id)
     if key is None or key.org_id != ctx.org.id:
-        return RedirectResponse("/dashboard?error=notfound", status_code=303)
+        return RedirectResponse(
+            "/dashboard?error=notfound&at=keys#keys", status_code=303
+        )
     if key.revoked_at is None:
         key.revoked_at = utcnow()
         audit.record(
@@ -377,10 +451,12 @@ def revoke_key(
         )
         db.commit()
         request.app.state.key_cache.invalidate_key(str(ctx.org.id), key.prefix)
-    return RedirectResponse("/dashboard?notice=key-revoked", status_code=303)
+    return RedirectResponse(
+        "/dashboard?notice=key-revoked&at=keys#keys", status_code=303
+    )
 
 
-@router.post("/dashboard/keys/{key_id}/rotate", response_class=HTMLResponse)
+@router.post("/dashboard/keys/{key_id}/rotate")
 def rotate_key(
     key_id: uuid.UUID,
     request: Request,
@@ -390,15 +466,21 @@ def rotate_key(
     ctx = auth.current_session(request, db)
     auth.check_csrf(request, csrf_token)
     if not is_entitled(ctx.org):
-        return RedirectResponse("/dashboard?error=plan", status_code=303)
+        return RedirectResponse("/dashboard?error=plan&at=keys#keys", status_code=303)
     old = db.get(ApiKey, key_id)
     if old is None or old.org_id != ctx.org.id:
-        return RedirectResponse("/dashboard?error=notfound", status_code=303)
+        return RedirectResponse(
+            "/dashboard?error=notfound&at=keys#keys", status_code=303
+        )
     if not is_active(old, utcnow()) or old.expires_at is not None:
-        return RedirectResponse("/dashboard?error=inactive", status_code=303)
+        return RedirectResponse(
+            "/dashboard?error=inactive&at=keys#keys", status_code=303
+        )
     db.refresh(ctx.org, with_for_update=True)
     if _rotation_blocked(db, ctx.org.id, old.id, limits_for(ctx.org.plan)):
-        return RedirectResponse("/dashboard?error=keylimit", status_code=303)
+        return RedirectResponse(
+            "/dashboard?error=keylimit&at=keys#keys", status_code=303
+        )
     generated = generate_api_key()
     old.expires_at = utcnow() + timedelta(hours=24)
     new = ApiKey(
@@ -421,20 +503,15 @@ def rotate_key(
     )
     db.commit()
     request.app.state.key_cache.invalidate_key(str(ctx.org.id), old.prefix)
-    return render_page(
-        request,
-        "key_created.html",
-        "dashboard",
-        signed_in=True,
-        **_dashboard_context(
-            request,
-            db,
-            ctx,
-            plaintext=generated.full,
-            created_name=new.name,
-            rotated=True,
-        ),
+    token = request.app.state.key_cache.store_reveal(
+        {
+            "org_id": str(ctx.org.id),
+            "plaintext": generated.full,
+            "name": new.name,
+            "rotated": True,
+        }
     )
+    return RedirectResponse(f"/dashboard/keys/revealed?token={token}", status_code=303)
 
 
 def _iso(value: Any) -> str | None:
@@ -683,7 +760,9 @@ def delete_account(
     user = ctx.user
     sole_org_ids, blocker = _plan_deletion(db, user)
     if blocker is not None:
-        return RedirectResponse(f"/dashboard?error={blocker}#account", status_code=303)
+        return RedirectResponse(
+            f"/dashboard?error={blocker}&at=account#account", status_code=303
+        )
     for org_id in sole_org_ids:
         _delete_organization_data(request, db, org_id)
     memberships = list(

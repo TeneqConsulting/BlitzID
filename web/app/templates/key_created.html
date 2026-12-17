@@ -22,17 +22,18 @@
           </p>
           <div class="key-display">
             <pre class="key-value" id="new-key">{{ plaintext }}</pre>
-            <button class="button button--secondary" type="button" data-copy="new-key" hidden>Copy key</button>
+            <button class="button button--secondary" type="button" data-copy="new-key" aria-live="polite" hidden>Copy key</button>
           </div>
           {% if rotated %}
           <p class="app-note">The previous key keeps working for 24 hours, then expires.</p>
           {% endif %}
+          <noscript><p class="app-note">Select the key above and copy it manually.</p></noscript>
           <p class="app-note">
             Use it as <code class="inline-code">Authorization: Bearer &lt;key&gt;</code>.
             See the <a href="/docs">API docs</a>.
           </p>
           <div class="row-actions app-panel__actions">
-            <a class="button button--primary" href="/dashboard">Back to dashboard</a>
+            <a class="button button--primary" href="/dashboard#keys">Back to API keys</a>
           </div>
         </section>
       </div>

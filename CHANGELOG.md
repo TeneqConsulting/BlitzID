@@ -6,6 +6,14 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Dashboard UX: key create/rotate now use a one-time reveal redirect
+  (refresh-safe PRG), revocation has a server-side confirmation step,
+  rotate has a confirmation and visible 24-hour overlap hint, key/account
+  actions redirect to their sections with alert placement and hash focus,
+  rotating keys are distinguished from primary keys, usage/quota/activity
+  copy matches post-2xx metering, usage chart has accessible per-day data,
+  mobile key tables keep timestamps, UTC labels and copy fallback were
+  clarified, and analysis outcomes are collapsed by default.
 - API metering now charges the monthly quota and records usage only after
   a successful 2xx response; failed validation, errors, and over-limit
   rejections are not counted. Concurrent requests may overshoot the quota

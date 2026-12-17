@@ -383,7 +383,7 @@ def test_no_plan_blocks_key_creation(app: Any, client: TestClient) -> None:
         follow_redirects=False,
     )
     assert response.status_code == 303
-    assert response.headers["location"] == "/dashboard?error=plan"
+    assert response.headers["location"] == "/dashboard?error=plan&at=keys#keys"
     with app.state.db.session_factory() as db:
         assert db.scalar(select(func.count()).select_from(ApiKey)) == 0
 
@@ -444,7 +444,7 @@ def test_lapsed_billing_period_suspends_access_until_renewal(
         follow_redirects=False,
     )
     assert response.status_code == 303
-    assert response.headers["location"] == "/dashboard?error=plan"
+    assert response.headers["location"] == "/dashboard?error=plan&at=keys#keys"
     dashboard = client.get("/dashboard")
     assert "Create key" not in dashboard.text
     assert "An active plan is required to create API keys." in dashboard.text
@@ -471,22 +471,41 @@ def _assert_key_stored_as_hash(app: Any, plaintext: str) -> None:
         assert key.name == "Prod"
 
 
+def _create_key_and_get_reveal_url(client: TestClient, token: str) -> str:
+    response = client.post(
+        "/dashboard/keys",
+        data={"name": "Prod", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    reveal_url = response.headers["location"]
+    assert reveal_url.startswith("/dashboard/keys/revealed?token=")
+    return reveal_url
+
+
+def _assert_revealed_key_page(app: Any, client: TestClient, reveal_url: str) -> str:
+    shown = client.get(reveal_url)
+    assert shown.status_code == 200
+    assert "shown once" in shown.text
+    assert 'href="/dashboard#keys">Back to API keys</a>' in shown.text
+    assert shown.headers["cache-control"] == "no-store"
+    _assert_noindex_head(shown.text)
+    match = KEY_RE.search(shown.text)
+    assert match is not None
+    plaintext = match.group(0)
+    _assert_key_stored_as_hash(app, plaintext)
+    return plaintext
+
+
 def test_create_key_shows_plaintext_once(app: Any, client: TestClient) -> None:
     _login(client)
     _activate(app, plan="starter")
     token = _csrf(client)
-    response = client.post(
-        "/dashboard/keys",
-        data={"name": "Prod", "csrf_token": token},
-    )
-    assert response.status_code == 200
-    assert "shown once" in response.text
-    assert response.headers["cache-control"] == "no-store"
-    _assert_noindex_head(response.text)
-    match = KEY_RE.search(response.text)
-    assert match is not None
-    plaintext = match.group(0)
-    _assert_key_stored_as_hash(app, plaintext)
+    reveal_url = _create_key_and_get_reveal_url(client, token)
+    plaintext = _assert_revealed_key_page(app, client, reveal_url)
+    refreshed = client.get(reveal_url, follow_redirects=False)
+    assert refreshed.status_code == 303
+    assert refreshed.headers["location"] == "/dashboard?error=reveal&at=keys#keys"
     dashboard = client.get("/dashboard")
     assert plaintext not in dashboard.text
     _assert_noindex_head(dashboard.text)
@@ -508,11 +527,67 @@ def test_create_key_enforces_active_key_limit(app: Any, client: TestClient) -> N
         follow_redirects=False,
     )
     assert second.status_code == 303
-    assert second.headers["location"] == "/dashboard?error=keylimit"
+    assert second.headers["location"] == "/dashboard?error=keylimit&at=keys#keys"
     dashboard = client.get("/dashboard").text
     assert "1 of 1 active" in dashboard
     assert "To add another key, revoke an existing one." in dashboard
     assert 'action="/dashboard/keys"' not in dashboard
+
+
+def test_reveal_token_is_required_and_single_use(app: Any, client: TestClient) -> None:
+    _login(client)
+    _activate(app, plan="starter")
+    missing = client.get(
+        "/dashboard/keys/revealed?token=unknown", follow_redirects=False
+    )
+    assert missing.status_code == 303
+    assert missing.headers["location"] == "/dashboard?error=reveal&at=keys#keys"
+    token = _csrf(client)
+    created = client.post(
+        "/dashboard/keys",
+        data={"name": "Prod", "csrf_token": token},
+        follow_redirects=False,
+    )
+    reveal_url = created.headers["location"]
+    assert client.get(reveal_url).status_code == 200
+    used = client.get(reveal_url, follow_redirects=False)
+    assert used.status_code == 303
+    assert used.headers["location"] == "/dashboard?error=reveal&at=keys#keys"
+    with app.state.db.session_factory() as db:
+        assert db.scalar(select(func.count()).select_from(ApiKey)) == 1
+
+
+def test_dashboard_key_table_usage_accessibility_and_hints(
+    app: Any, client: TestClient
+) -> None:
+    _login(client)
+    _activate(app, plan="starter")
+    token = _csrf(client)
+    initial = client.get("/dashboard").text
+    assert "Optional — leave blank to name it “Default”." in initial
+    assert 'aria-describedby="key-name-hint"' in initial
+    client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
+    dashboard = client.get("/dashboard").text
+    assert "Created (UTC)" in dashboard
+    assert "Last used (UTC)" in dashboard
+    assert 'class="app-table__mobile-meta"' in dashboard
+    assert "Daily requests (UTC)" not in dashboard
+
+    with app.state.db.session_factory() as db:
+        key = db.scalars(select(ApiKey)).one()
+        db.add(
+            UsageDaily(
+                org_id=key.org_id,
+                api_key_id=key.id,
+                day=utcnow().date(),
+                requests=2,
+            )
+        )
+        db.commit()
+    dashboard = client.get("/dashboard").text
+    assert "Daily requests (UTC)" in dashboard
+    assert '<ul class="visually-hidden">' in dashboard
+    assert "requests</li>" in dashboard
 
 
 def test_dashboard_shows_endpoint_usage(app: Any, client: TestClient) -> None:
@@ -539,7 +614,7 @@ def test_dashboard_shows_endpoint_usage(app: Any, client: TestClient) -> None:
     dashboard = client.get("/dashboard").text
     assert 'Member since <time datetime="2024-05">May 2024</time>' in dashboard
     assert usage_day.strftime("%B %Y (UTC)") in dashboard
-    assert 'id="endpoints-title">Metered requests</h2>' in dashboard
+    assert 'id="endpoints-title">Requests by endpoint</h2>' in dashboard
     assert "/v1/analyze" in dashboard
     assert "/v1/barcode" in dashboard
     assert ">12<" in dashboard
@@ -619,34 +694,85 @@ def _assert_key_revoked(app: Any, key_id: Any) -> None:
         assert key is not None and key.revoked_at is not None
 
 
+def _assert_key_controls(dashboard: str) -> None:
+    assert 'href="/dashboard?revoke=' in dashboard
+    assert ">Revoke</a>" in dashboard
+    assert 'data-confirm="Rotate this API key?' in dashboard
+    assert "Rotate replaces a key; the old key keeps working for 24 hours" in dashboard
+
+
+def _revoke_via_confirmation(client: TestClient, key_id: Any, token: str) -> str:
+    confirm = client.get("/dashboard", params={"revoke": str(key_id)})
+    assert "Revoke “Prod”?" in confirm.text
+    assert 'name="confirm" value="revoke"' in confirm.text
+    missing = client.post(
+        f"/dashboard/keys/{key_id}/revoke",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert missing.status_code == 303
+    assert missing.headers["location"] == "/dashboard?error=revoke&at=keys#keys"
+    revoked = client.post(
+        f"/dashboard/keys/{key_id}/revoke",
+        data={"csrf_token": token, "confirm": "revoke"},
+        follow_redirects=False,
+    )
+    assert revoked.status_code == 303
+    assert revoked.headers["location"] == "/dashboard?notice=key-revoked&at=keys#keys"
+    return str(revoked.headers["location"])
+
+
 def test_rotate_and_revoke(app: Any, client: TestClient) -> None:
     _login(client)
     _activate(app, plan="starter")
     token = _csrf(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
-    assert 'button--danger button--small" type="submit">Revoke' in (
-        client.get("/dashboard").text
-    )
+    _assert_key_controls(client.get("/dashboard").text)
+    with app.state.db.session_factory() as db:
+        old_id = db.scalars(select(ApiKey.id)).one()
+    reveal_url = client.post(
+        f"/dashboard/keys/{old_id}/rotate",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    ).headers["location"]
+    assert reveal_url.startswith("/dashboard/keys/revealed?token=")
+    _assert_key_rotating(client.get(reveal_url), client.get("/dashboard").text)
+    _assert_rotation_created_a_second_key(app, old_id)
+    new_id = _other_key_id(app, old_id)
+    location = _revoke_via_confirmation(client, new_id, token)
+    _assert_key_revoked(app, new_id)
+    assert "API key revoked." in client.get(location).text
+    assert "Revoked" in client.get("/dashboard").text
+
+
+def _other_key_id(app: Any, old_id: Any) -> Any:
+    with app.state.db.session_factory() as db:
+        keys = list(db.scalars(select(ApiKey)))
+    return next(k.id for k in keys if k.id != old_id)
+
+
+def test_rotating_key_overlap_copy_and_controls(app: Any, client: TestClient) -> None:
+    _login(client)
+    _activate(app, plan="starter")
+    token = _csrf(client)
+    client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
     with app.state.db.session_factory() as db:
         old_id = db.scalars(select(ApiKey.id)).one()
     rotated = client.post(
-        f"/dashboard/keys/{old_id}/rotate", data={"csrf_token": token}
-    )
-    _assert_key_rotating(rotated, client.get("/dashboard").text)
-    _assert_rotation_created_a_second_key(app, old_id)
-    with app.state.db.session_factory() as db:
-        keys = list(db.scalars(select(ApiKey)))
-    new_id = next(k.id for k in keys if k.id != old_id)
-    revoked = client.post(
-        f"/dashboard/keys/{new_id}/revoke",
+        f"/dashboard/keys/{old_id}/rotate",
         data={"csrf_token": token},
         follow_redirects=False,
     )
-    assert revoked.status_code == 303
-    assert revoked.headers["location"] == "/dashboard?notice=key-revoked"
-    _assert_key_revoked(app, new_id)
-    assert "API key revoked." in client.get(revoked.headers["location"]).text
-    assert "Revoked" in client.get("/dashboard").text
+    assert rotated.status_code == 303
+    reveal_url = rotated.headers["location"]
+    assert "Key rotated" in client.get(reveal_url).text
+    dashboard = client.get("/dashboard").text
+    assert "1 of 1 active · 1 rotating" in dashboard
+    assert "Your plan's key slots include 1 rotating key." in dashboard
+    assert dashboard.count("/rotate") == 0
+    assert 'action="/dashboard/keys"' not in dashboard
+    second = client.get(reveal_url, follow_redirects=False)
+    assert second.headers["location"] == "/dashboard?error=reveal&at=keys#keys"
 
 
 def test_rotating_an_inactive_key_is_rejected(app: Any, client: TestClient) -> None:
@@ -655,11 +781,11 @@ def test_rotating_an_inactive_key_is_rejected(app: Any, client: TestClient) -> N
     token = _csrf(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
     keys = client.get("/dashboard").text
-    key_id = re.search(r'action="/dashboard/keys/([0-9a-f-]+)/revoke"', keys)
+    key_id = re.search(r'href="/dashboard\?revoke=([0-9a-f-]+)#keys"', keys)
     assert key_id is not None
     revoked = client.post(
         f"/dashboard/keys/{key_id.group(1)}/revoke",
-        data={"csrf_token": token},
+        data={"csrf_token": token, "confirm": "revoke"},
         follow_redirects=False,
     )
     assert revoked.status_code == 303
@@ -669,7 +795,7 @@ def test_rotating_an_inactive_key_is_rejected(app: Any, client: TestClient) -> N
         follow_redirects=False,
     )
     assert response.status_code == 303
-    assert response.headers["location"] == "/dashboard?error=inactive"
+    assert response.headers["location"] == "/dashboard?error=inactive&at=keys#keys"
     with app.state.db.session_factory() as db:
         active = [key for key in db.scalars(select(ApiKey)) if key.revoked_at is None]
         assert active == []
@@ -741,7 +867,10 @@ def test_delete_account_is_blocked_by_an_active_plan(
         "/dashboard/delete", data={"csrf_token": token}, follow_redirects=False
     )
     assert response.status_code == 303
-    assert response.headers["location"] == "/dashboard?error=delete-billing#account"
+    assert (
+        response.headers["location"]
+        == "/dashboard?error=delete-billing&at=account#account"
+    )
     warning = client.get("/dashboard", params={"error": "delete-billing"})
     assert "Cancel your plan before deleting your account" in warning.text
     assert client.get("/dashboard").status_code == 200
@@ -782,7 +911,10 @@ def test_delete_account_is_blocked_by_other_members(
         "/dashboard/delete", data={"csrf_token": token}, follow_redirects=False
     )
     assert response.status_code == 303
-    assert response.headers["location"] == "/dashboard?error=delete-members#account"
+    assert (
+        response.headers["location"]
+        == "/dashboard?error=delete-members&at=account#account"
+    )
     warning = client.get("/dashboard", params={"error": "delete-members"})
     assert "only owner of an organization with other members" in warning.text
     assert client.get("/dashboard").status_code == 200
@@ -1742,6 +1874,7 @@ def test_dashboard_activity_shows_no_data_without_aggregates(
 def _assert_activity_health(dashboard: str) -> None:
     assert "Recorded requests" in dashboard
     assert "Successful responses (2xx)" in dashboard
+    assert "Includes 202 job submissions counted when queued." in dashboard
     assert "<strong>61.1%</strong> 11 of 18" in dashboard
     assert "Service errors (5xx)" in dashboard
     assert 'class="activity-error-count">2</strong>' in dashboard
@@ -1749,6 +1882,7 @@ def _assert_activity_health(dashboard: str) -> None:
 
 
 def _assert_activity_outcomes(dashboard: str) -> None:
+    assert 'class="activity-details activity-outcomes-details"' in dashboard
     assert "7 jobs finished" in dashboard
     assert 'class="activity-outcomes__bar" aria-hidden="true"' in dashboard
     for label, count in (("Completed", 5), ("Partial", 1), ("Failed", 1)):
@@ -1777,6 +1911,7 @@ def _assert_activity_breakdown(dashboard: str) -> None:
 def _assert_activity_footnote(dashboard: str, today: Any) -> None:
     assert "Earliest data:" in dashboard
     assert f'<time datetime="{today.isoformat()}">{today:%b %d, %Y}</time>' in dashboard
+    assert "so it can be higher than quota usage." in dashboard
     assert "Excludes job polls and health checks." in dashboard
 
 
@@ -2008,11 +2143,15 @@ def test_dashboard_shows_quota_projection_and_definition(
     _seed_request_day(app, org_id, today, success_2xx=3)
     dashboard = client.get("/dashboard").text
     quota = limits_for("starter").request_quota
-    assert "Counts metered requests that passed authentication and limits." in dashboard
+    assert (
+        "Counts successful metered requests (2xx); "
+        "failed or rejected requests are not counted."
+    ) in dashboard
     assert "On pace for" in dashboard
     assert f"of {quota:,} requests" in dashboard
     assert (
-        "Counts every authenticated outcome, including limited requests." in dashboard
+        "Counts every authenticated outcome, including invalid and limited requests, "
+        "so it can be higher than quota usage." in dashboard
     )
 
 
@@ -2093,4 +2232,6 @@ def test_rotating_multiple_keys_allowed_at_plan_limit(
             follow_redirects=False,
         )
         assert rejected.status_code == 303
-        assert rejected.headers["location"] == f"/dashboard?error={error}"
+        assert rejected.headers["location"] == (
+            f"/dashboard?error={error}&at=keys#keys"
+        )

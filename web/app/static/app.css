@@ -1635,6 +1635,10 @@ a:hover {
   font-size: var(--fs-sm);
 }
 
+.app-panel > .app-alert {
+  margin-bottom: var(--sp-2);
+}
+
 .app-alert--error {
   border-color: var(--danger-soft);
   border-left-color: var(--danger);
@@ -1758,10 +1762,18 @@ a:hover {
   padding-block: var(--sp-2);
 }
 
-.app-table__key-prefix {
+.app-table__key-prefix,
+.app-table__mobile-meta {
   display: none;
   color: var(--muted);
   font-weight: 400;
+}
+
+.app-table__mobile-meta {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  white-space: normal;
 }
 
 .app-table td:first-child {
@@ -1845,6 +1857,10 @@ a:hover {
 .key-create {
   max-width: 480px;
   margin-bottom: var(--sp-2);
+}
+
+.key-create__hint {
+  margin: 0 0 var(--sp-1);
 }
 
 .key-create__row {
@@ -2425,6 +2441,16 @@ a:hover {
   font-size: var(--fs-sm);
 }
 
+.activity-outcomes-details {
+  margin-top: 0;
+  border-top: 0;
+}
+
+.activity-outcomes-details > .activity-outcomes {
+  margin-top: var(--sp-2);
+  padding-inline: var(--sp-1);
+}
+
 .activity-details summary {
   display: flex;
   align-items: center;
@@ -2767,6 +2793,10 @@ body.login-page {
 
   .app-table--keys :is(th, td):is(:nth-child(3), :nth-child(4)) {
     display: none;
+  }
+
+  .app-table__mobile-meta {
+    display: block;
   }
 }
 
