@@ -40,6 +40,7 @@ _DEFAULT_LOOKUP_LIMIT_PER_MINUTE = 1200
 #: Monthly request quota and per-minute rate limit per plan (``None`` =
 #: unlimited). Enforced here; mirrored for display by the web dashboard.
 PLAN_LIMITS: dict[str, tuple[int | None, int | None]] = {
+    "free": (100, 10),
     "starter": (1_000, 30),
     "pro": (10_000, 120),
     "enterprise": (None, None),
@@ -111,8 +112,11 @@ _RENEWAL_BUFFER = timedelta(hours=1)
 
 
 def _entitled(record: dict[str, Any], now: datetime) -> bool:
-    if record.get("plan") not in PLAN_LIMITS:
+    plan = record.get("plan")
+    if plan not in PLAN_LIMITS:
         return False
+    if plan == "free":
+        return True
     cancel_at = _as_utc(record.get("cancel_at"))
     if cancel_at is not None and cancel_at <= now:
         return False

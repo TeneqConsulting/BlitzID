@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.1] - 2026-12-18
+
+### Added
+
+- Hosted Free plan: 100 requests per month, 10 requests per minute, and
+  1 API key. New organizations start on it automatically; upgrades go
+  through Stripe Checkout. Canceled or ended paid subscriptions, including
+  lapsed local preview plans, return to Free with existing keys staying
+  valid at Free limits. Existing organizations without a paid plan move to
+  Free via an Alembic data migration. Landing pricing, dashboard copy,
+  Terms of Service, and the web guide are updated.
+
 ## [0.6.0] - 2026-12-17
 
 ### Changed

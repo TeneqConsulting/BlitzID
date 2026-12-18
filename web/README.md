@@ -1,12 +1,13 @@
 # BlitzID website and hosted dashboard
 
-The public site and the paid hosted product:
+The public site and the hosted product:
 
 - Landing, login, legal pages, and one `/docs` page with the quickstart and the
   interactive Scalar reference.
 - Google/GitHub OAuth, personal organizations, and signed sessions.
 - API keys (create once, rotate, revoke) with plan limits and audit rows.
-- Stripe Checkout, plan changes, Customer Portal, webhooks, and entitlements.
+- A Free plan by default (100 requests/month, 10/minute, 1 key), with paid
+  Starter and Pro upgrades through Stripe Checkout and the Customer Portal.
 - Usage for the current month, read from `usage_daily`.
 
 Self-hosting the API does not require any of this: leave
@@ -66,11 +67,12 @@ forward webhooks with
 `stripe listen --forward-to localhost:18081/webhooks/stripe`.
 
 With the local compose overlay (`docker-compose.local.yml`, which sets
-`ENVIRONMENT=development` and `BLITZID_WEB_LOCAL_BILLING=1`), accounts without a Stripe customer can choose
-and switch between Starter and Pro locally without a charge. They can also
-cancel the preview plan immediately without deleting their account or keys.
-These shortcuts are disabled in production and whenever
-`BLITZID_WEB_LOCAL_BILLING` is unset.
+`ENVIRONMENT=development` and `BLITZID_WEB_LOCAL_BILLING=1`), accounts
+without a Stripe customer can upgrade from the Free plan to Starter or Pro
+and switch between paid plans locally without a charge. They can also cancel
+the preview plan immediately without deleting their account or keys; the
+organization returns to the Free plan. These shortcuts are disabled in
+production and whenever `BLITZID_WEB_LOCAL_BILLING` is unset.
 
 In Stripe's default Customer Portal configuration, enable **Switch plan** and
 add both configured monthly prices. Configure proration and effective timing
@@ -84,10 +86,11 @@ Enable **Cancel subscriptions** in the default Stripe Customer Portal and
 select **At the end of the billing period**. **Cancel plan** opens Stripe's
 confirmation for the existing subscription. The `customer.subscription.updated`
 and `customer.subscription.deleted` webhooks sync the scheduled end date and
-final status. API access continues until the scheduled end date, then stops;
-login and invoice history remain available. Run `alembic upgrade head` against
-the shared database before updating the hosted API so it can enforce scheduled
-cancellation dates.
+final status. API access continues on the paid plan until the scheduled end
+date, then the organization returns to the Free plan and keys stay valid
+within Free limits; login and invoice history remain available. Run
+`alembic upgrade head` against the shared database before updating the hosted
+API so it can enforce scheduled cancellation dates.
 
 Stripe Checkout collects the billing address, optional company name, and
 optional VAT/tax ID where supported. Stripe generates subscription invoices.

@@ -23,7 +23,7 @@
               <a class="button button--primary button--lg" href="{{ '/dashboard' if signed_in else '#pricing' }}">{{ "Open dashboard" if signed_in else "View hosted plans" }}</a>
               <a class="button button--on-dark button--lg" href="/docs">Read the docs</a>
             </div>
-            {% set starting_price = "Hosted plans from $" ~ plans.starter.monthly_price_usd ~ "/month" %}
+            {% set starting_price = "Free tier · Hosted plans from $" ~ plans.starter.monthly_price_usd ~ "/month" %}
             <p class="proof-line">
               {% if signed_in %}<a href="#pricing">{{ starting_price }}</a>
               {% else %}<span>{{ starting_price }}</span>{% endif %}
@@ -342,8 +342,9 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
           <div class="section-head">
             <h2 id="pricing-title">Hosted plans</h2>
             <p>
-              In preview. Paid monthly, no free tier or trial — cancel
-              anytime in the Stripe portal.
+              In preview. Start free with {{ "{:,}".format(plans.free.request_quota) }}
+              requests a month; upgrade to a paid plan anytime — cancel in the
+              Stripe portal.
             </p>
           </div>
 
@@ -355,7 +356,7 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
               <ul class="price-card__features">
                 <li>{{ "{:,}".format(plan.request_quota) }} requests / month</li>
                 <li>{{ plan.requests_per_minute }} requests / minute</li>
-                <li>{{ "Priority email support" if plan_id == "pro" else "Email support" }}</li>
+                <li>{{ "Priority email support" if plan_id == "pro" else ("Community support" if plan_id == "free" else "Email support") }}</li>
               </ul>
               <a class="button button--{{ 'soft' if plan_id == 'pro' else 'secondary' }} button--block" href="{{ '/dashboard?plans=1#plan-options' if signed_in else '/login' }}">{{ "View plans" if signed_in else "Choose " ~ (plan_id | capitalize) }}</a>
             </article>
@@ -399,7 +400,10 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
               <details>
                 <summary>Can I try it before paying?</summary>
                 <p>
-                  There's no free hosted plan, but you can
+                  Yes. Every account starts on the Free plan with
+                  {{ "{:,}".format(plans.free.request_quota) }} requests a month
+                  and one API key; upgrade from the dashboard when you need
+                  more. You can also
                   <a href="https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md#run-the-stack">run the open-source API locally</a>
                   without an account. The self-hosted API has no built-in auth;
                   put it behind your own auth proxy if you expose it.

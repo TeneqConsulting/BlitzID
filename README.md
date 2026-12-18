@@ -486,9 +486,8 @@ is logged, dropped, and never fails an API request. Quota accounting
 page, login preview, and a single docs page that combines the quickstart with
 an interactive API reference generated from the OpenAPI document baked into
 the image at build time. It is a FastAPI + Jinja app with Google/GitHub OAuth,
-API-key management, Stripe plans, and a usage dashboard with an API
-activity panel. Self-hosting the API
-does not require it.
+API-key management, free and paid plans, and a usage dashboard with an API
+activity panel. Self-hosting the API does not require it.
 
 ```bash
 # set POSTGRES_PASSWORD in the untracked .env file first

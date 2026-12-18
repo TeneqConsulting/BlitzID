@@ -22,7 +22,7 @@ from app.billing import (
 )
 from app.db import get_db
 from app.models import utcnow
-from app.plans import SELF_SERVE_PLANS
+from app.plans import FREE_PLAN, SELF_SERVE_PLANS
 
 _LOG = logging.getLogger(__name__)
 
@@ -154,8 +154,8 @@ def cancel_plan(
         # Only a local, non-production preview can take this branch.
         if not confirm_preview:
             return RedirectResponse("/dashboard?cancel=1#cancel-plan", status_code=303)
-        ctx.org.plan = "none"
-        ctx.org.subscription_status = "canceled"
+        ctx.org.plan = FREE_PLAN
+        ctx.org.subscription_status = "free"
         ctx.org.current_period_end = None
         ctx.org.grace_until = None
         db.commit()

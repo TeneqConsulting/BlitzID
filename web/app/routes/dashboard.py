@@ -46,7 +46,7 @@ from app.models import (
     aware_utc,
     utcnow,
 )
-from app.plans import SELF_SERVE_PLANS, Plan, limits_for
+from app.plans import FREE_PLAN, SELF_SERVE_PLANS, Plan, limits_for
 from app.templating import render_page
 
 router = APIRouter()
@@ -96,7 +96,8 @@ def _dashboard_flags(
     """Derive the one-shot dashboard view flags from the query string."""
     return {
         "awaiting_checkout": (
-            query.get("checkout") == "success" and not context["entitled"]
+            query.get("checkout") == "success"
+            and (not context["entitled"] or context["org"].plan == FREE_PLAN)
         ),
         "confirming_preview_cancellation": (
             context["can_cancel_plan"]
@@ -114,23 +115,35 @@ def _billing_result_notice(
     """Notice and tone for a checkout or billing return."""
     checkout = query.get("checkout")
     if checkout == "success":
-        if context["entitled"]:
+        if context["entitled"] and not context["awaiting_checkout"]:
             return "Your plan is active.", "ok"
         return "Stripe is confirming your subscription. Refresh in a moment.", "warning"
+    return _billing_query_notice(query, context) or _CHECKOUT_NOTICES.get(
+        checkout or "", ("", "")
+    )
+
+
+def _billing_query_notice(
+    query: Mapping[str, str], context: dict[str, Any]
+) -> tuple[str, str] | None:
+    """Notice for a billing return query parameter, if any."""
     billing = query.get("billing")
     if (
         billing == "cancellation"
         and context["can_cancel_plan"]
         and not context["local_billing"]
     ):
-        return "Stripe is syncing your cancellation. Refresh in a moment.", "warning"
+        return (
+            "Stripe is syncing your cancellation. Refresh in a moment.",
+            "warning",
+        )
     if (
         billing == "preview-canceled"
         and context["local_billing"]
-        and context["org"].subscription_status == "canceled"
+        and context["org"].plan == FREE_PLAN
     ):
-        return "Preview plan canceled. Your account and keys were kept.", "ok"
-    return _CHECKOUT_NOTICES.get(checkout or "", ("", ""))
+        return "Preview plan canceled. You're on the Free plan.", "ok"
+    return None
 
 
 def _dashboard_notice(
@@ -294,7 +307,10 @@ def _dashboard_context(
         "user": ctx.user,
         "entitled": entitled,
         "month_label": now.strftime("%B %Y"),
-        "subscription_active": org.subscription_status in ACTIVE_SUBSCRIPTION_STATUSES,
+        "subscription_active": (
+            org.subscription_status in ACTIVE_SUBSCRIPTION_STATUSES
+            or org.plan == FREE_PLAN
+        ),
         "limits": limits,
         "plans": SELF_SERVE_PLANS,
         "can_checkout": org.subscription_status not in CHECKOUT_BLOCKING_STATUSES,

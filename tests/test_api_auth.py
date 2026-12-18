@@ -148,8 +148,8 @@ def test_health_authentication_skips_rate_and_quota_counters(
         "secret_hash": _auth._hash_secret(secret),
         "revoked_at": None,
         "expires_at": None,
-        "plan": next(iter(PLAN_LIMITS)),
-        "subscription_status": "active",
+        "plan": "free",
+        "subscription_status": "free",
         "current_period_end": None,
         "cancel_at": None,
         "grace_until": None,
@@ -390,6 +390,34 @@ def test_unknown_period_end_leaves_the_status_in_charge() -> None:
     }
     assert _entitled(lapsed, datetime(2027, 1, 1, tzinfo=UTC))
     assert not _entitled(lapsed, datetime(2027, 1, 3, tzinfo=UTC))
+
+
+def test_free_plan_is_entitled_at_its_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert PLAN_LIMITS["free"] == (100, 10)
+    now = datetime(2027, 1, 1, tzinfo=UTC)
+    assert _entitled({"plan": "free", "subscription_status": "free"}, now)
+
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    record = {
+        "key_id": "key-id",
+        "org_id": "org-test",
+        "secret_hash": _auth._hash_secret("s" * 43),
+        "revoked_at": None,
+        "expires_at": None,
+        "plan": "free",
+        "subscription_status": "free",
+        "current_period_end": None,
+        "cancel_at": None,
+        "grace_until": None,
+    }
+    monkeypatch.setattr(resolver, "_resolve_record", lambda _prefix, _now: record)
+    monkeypatch.setattr(resolver, "_month_requests", lambda _org_id, _now: 100)
+    with pytest.raises(SaasError) as exc:
+        resolver.authenticate_and_enforce(VALID_KEY)
+    assert exc.value.code == "quota_exceeded"
 
 
 def _load_web_plans() -> ModuleType:

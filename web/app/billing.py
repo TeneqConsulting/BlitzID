@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.entitlement import ACTIVE_STATUSES, entitled
 from app.models import Organization, aware_utc
-from app.plans import PLANS, SELF_SERVE_PLANS
+from app.plans import FREE_PLAN, PLANS, SELF_SERVE_PLANS
 
 _LOG = logging.getLogger(__name__)
 
@@ -26,6 +26,7 @@ CHECKOUT_BLOCKING_STATUSES = ACTIVE_STATUSES | {"past_due"}
 _CLOSED_SUBSCRIPTION_STATUSES = frozenset(
     {"canceled", "incomplete", "incomplete_expired"}
 )
+_ENDED_SUBSCRIPTION_STATUSES = _CLOSED_SUBSCRIPTION_STATUSES | {"unpaid"}
 
 
 class BillingUnavailable(RuntimeError):
@@ -54,6 +55,8 @@ class BillingEvent:
 
 def is_entitled(org: Organization, now: datetime | None = None) -> bool:
     """Whether the organization may create/use API keys right now."""
+    if org.plan == FREE_PLAN:
+        return True
     now = now or datetime.now(UTC)
     if org.plan not in PLANS:
         return False
@@ -378,30 +381,35 @@ class StripeBilling:
         )
 
 
+def _downgrade_to_free(org: Organization) -> None:
+    """Return an organization to the free plan after a subscription ends."""
+    org.plan = FREE_PLAN
+    org.subscription_status = "free"
+    org.current_period_end = None
+    org.cancel_at = None
+    org.grace_until = None
+
+
 def apply_subscription(
     org: Organization, snapshot: SubscriptionSnapshot, settings: Settings
 ) -> None:
     """Copy a Stripe subscription snapshot onto the local organization."""
+    if snapshot.status in _ENDED_SUBSCRIPTION_STATUSES:
+        _downgrade_to_free(org)
+        return
     plan = plan_for_price(snapshot.price_id, settings)
     org.subscription_status = snapshot.status
     org.current_period_end = snapshot.current_period_end
     org.cancel_at = snapshot.cancel_at
     if plan is not None:
         org.plan = plan
-    elif (
-        snapshot.status not in _CLOSED_SUBSCRIPTION_STATUSES
-        and org.plan != "enterprise"
-    ):
+    elif org.plan != "enterprise":
         _LOG.error(
             "Unknown Stripe price %s for organization %s; clearing plan",
             snapshot.price_id,
             org.id,
         )
         org.plan = "none"
-        org.grace_until = None
-    if snapshot.status in {"canceled", "unpaid", "incomplete_expired"}:
-        org.plan = "none"
-        org.cancel_at = None
         org.grace_until = None
     if snapshot.status == "past_due" and org.grace_until is None:
         org.grace_until = datetime.now(UTC) + GRACE_PERIOD
@@ -490,6 +498,35 @@ def _org_for_customer(db: Session, customer: object) -> Organization | None:
     )
 
 
+def _apply_subscription_event(
+    org: Organization,
+    event: BillingEvent,
+    gateway: BillingGateway,
+    settings: Settings,
+) -> None:
+    """Apply a subscription create, update, or delete event."""
+    if event.type == "customer.subscription.deleted":
+        apply_subscription(org, snapshot_from_object(event.object), settings)
+        return
+    subscription_id = event.object.get("id")
+    snapshot = (
+        gateway.fetch_subscription(str(subscription_id)) if subscription_id else None
+    )
+    if snapshot is None:
+        snapshot = snapshot_from_object(event.object)
+    apply_subscription(org, snapshot, settings)
+
+
+def _apply_payment_failed(org: Organization) -> None:
+    """Start the grace period for a failed paid-plan invoice."""
+    if org.plan == FREE_PLAN or org.plan not in PLANS:
+        return
+    if org.grace_until is None:
+        org.grace_until = datetime.now(UTC) + GRACE_PERIOD
+    if org.subscription_status not in ACTIVE_SUBSCRIPTION_STATUSES:
+        org.subscription_status = "past_due"
+
+
 def _apply_lifecycle_event(
     org: Organization,
     event: BillingEvent,
@@ -497,30 +534,16 @@ def _apply_lifecycle_event(
     settings: Settings,
 ) -> Organization | None:
     """Apply a subscription or invoice event to the organization."""
-    if event.type == "customer.subscription.deleted":
-        apply_subscription(org, snapshot_from_object(event.object), settings)
-    elif event.type in {
+    if event.type in {
         "customer.subscription.created",
         "customer.subscription.updated",
+        "customer.subscription.deleted",
     }:
-        subscription_id = event.object.get("id")
-        snapshot = (
-            gateway.fetch_subscription(str(subscription_id))
-            if subscription_id
-            else None
-        )
-        if snapshot is None:
-            snapshot = snapshot_from_object(event.object)
-        apply_subscription(org, snapshot, settings)
+        _apply_subscription_event(org, event, gateway, settings)
     elif event.type == "invoice.paid":
         org.grace_until = None
     elif event.type == "invoice.payment_failed":
-        if org.plan not in PLANS:
-            return None
-        if org.grace_until is None:
-            org.grace_until = datetime.now(UTC) + GRACE_PERIOD
-        if org.subscription_status not in ACTIVE_SUBSCRIPTION_STATUSES:
-            org.subscription_status = "past_due"
+        _apply_payment_failed(org)
     else:
         return None
     return org

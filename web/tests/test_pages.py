@@ -19,7 +19,14 @@ def _assert_landing_hero(text: str) -> None:
     assert 'href="/docs">Read the docs</a>' in text
     assert 'href="#pricing">View hosted plans</a>' in text
     assert 'id="pricing"' in text
-    assert "<span>Hosted plans from $5/month</span>" in text
+    assert "<span>Free tier · Hosted plans from $5/month</span>" in text
+
+
+def _assert_landing_pricing(text: str) -> None:
+    assert "$0 <span>/ month</span>" in text
+    assert "100 requests / month" in text
+    assert "Community support" in text
+    assert "upgrade to a paid plan" in " ".join(text.split())
 
 
 def _assert_landing_copy(text: str) -> None:
@@ -61,6 +68,7 @@ def test_landing_renders(client: TestClient) -> None:
     assert response.status_code == 200
     text = response.text
     _assert_landing_hero(text)
+    _assert_landing_pricing(text)
     _assert_landing_copy(text)
     _assert_landing_retention(text)
     _assert_landing_footer(text)

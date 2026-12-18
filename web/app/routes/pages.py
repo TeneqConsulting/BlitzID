@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from app import auth
-from app.plans import SELF_SERVE_PLANS
+from app.plans import PUBLIC_PLANS
 from app.templating import render_page
 
 router = APIRouter()
@@ -15,7 +15,7 @@ router = APIRouter()
 @router.get("/", response_class=HTMLResponse)
 def landing(request: Request) -> HTMLResponse:
     """The one-page marketing site."""
-    return render_page(request, "landing.html", "home", plans=SELF_SERVE_PLANS)
+    return render_page(request, "landing.html", "home", plans=PUBLIC_PLANS)
 
 
 @router.get("/pricing")

@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+#: Plan granted to every new organization; it is not sold through Stripe.
+FREE_PLAN = "free"
+
 
 @dataclass(frozen=True)
 class Plan:
@@ -25,6 +28,9 @@ class Plan:
 
 
 PLANS: dict[str, Plan] = {
+    FREE_PLAN: Plan(
+        monthly_price_usd=0, request_quota=100, max_keys=1, requests_per_minute=10
+    ),
     "starter": Plan(
         monthly_price_usd=5, request_quota=1_000, max_keys=1, requests_per_minute=30
     ),
@@ -38,7 +44,14 @@ PLANS: dict[str, Plan] = {
         requests_per_minute=None,
     ),
 }
+
+#: Plans sold through Stripe Checkout and the Customer Portal.
 SELF_SERVE_PLANS = {
+    name: plan for name, plan in PLANS.items() if plan.monthly_price_usd
+}
+
+#: Plans shown on the public pricing section, free tier included.
+PUBLIC_PLANS = {
     name: plan for name, plan in PLANS.items() if plan.monthly_price_usd is not None
 }
 

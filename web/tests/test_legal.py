@@ -24,7 +24,7 @@ def _assert_operator_identity(text: str) -> None:
     assert "sales@blitzid.io" not in text
 
 
-def _assert_published(text: str) -> None:
+def _assert_published(text: str, updated: str = "16 December 2026") -> None:
     """No draft scaffolding survives publication."""
     assert "Draft note" not in text
     assert "Draft for operator" not in text
@@ -32,7 +32,7 @@ def _assert_published(text: str) -> None:
     assert "(Draft)" not in text
     assert "to be confirmed" not in text.lower()
     assert "publication blocker" not in text.lower()
-    assert "Last updated: 16 December 2026" in text
+    assert f"Last updated: {updated}" in text
 
 
 def _assert_privacy_claims(text: str) -> None:
@@ -61,6 +61,9 @@ def _assert_privacy_processing(text: str) -> None:
 def _assert_terms_claims(text: str) -> None:
     assert "<title>Terms of Service | BlitzID</title>" in text
     assert "MIT License" in text
+    assert "Free — $0/month" in text
+    assert "100 requests per month" in text
+    assert "no free tier" not in text.lower()
     assert "$5/month" in text
     assert "$19/month" in text
     assert "automatically renew each month" in text
@@ -84,7 +87,7 @@ def test_terms_of_service_renders_at_terms(client: TestClient) -> None:
     assert response.status_code == 200
     text = _flat(response.text)
     _assert_operator_identity(text)
-    _assert_published(text)
+    _assert_published(text, "18 December 2026")
     _assert_terms_claims(text)
 
 
@@ -107,10 +110,13 @@ def test_production_serves_the_published_notices(schema_file: Path) -> None:
             )
         )
     )
-    for path, title in (("/privacy", "Privacy Notice"), ("/terms", "Terms of Service")):
+    for path, title, updated in (
+        ("/privacy", "Privacy Notice", "16 December 2026"),
+        ("/terms", "Terms of Service", "18 December 2026"),
+    ):
         response = client.get(path)
         assert response.status_code == 200
         assert f"<h1>{title}</h1>" in response.text
         assert "This page is being finalized" not in response.text
         assert "Teneq Consulting LLC" in response.text
-        _assert_published(_flat(response.text))
+        _assert_published(_flat(response.text), updated)

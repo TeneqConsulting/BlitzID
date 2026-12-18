@@ -342,6 +342,9 @@ def test_oauth_callback_creates_one_user_and_org(app: Any, client: TestClient) -
     dashboard = client.get("/dashboard")
     assert dashboard.status_code == 200
     assert "Choose a plan" in dashboard.text
+    assert "<strong>Free</strong>" in dashboard.text
+    assert "$0 / month" in dashboard.text
+    assert "100 requests remaining" in dashboard.text
     assert _app_counts(app) == (1, 1, 1)
     accepted_at, version = _user_terms(app)
     assert accepted_at is not None and version == auth.TERMS_VERSION
@@ -351,6 +354,34 @@ def test_oauth_callback_creates_one_user_and_org(app: Any, client: TestClient) -
     client.get("/auth/callback/google?code=x&state=y", follow_redirects=False)
     assert _app_counts(app) == (1, 1, 1)
     assert _user_terms(app) == (accepted_at, auth.TERMS_VERSION)
+
+
+def test_new_accounts_start_on_the_free_plan(app: Any, client: TestClient) -> None:
+    _login(client)
+    dashboard = client.get("/dashboard")
+    assert dashboard.status_code == 200
+    assert "<strong>Free</strong>" in dashboard.text
+    assert "Upgrade to Starter" in dashboard.text
+    assert "Upgrade to Pro" in dashboard.text
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        assert (org.plan, org.subscription_status) == ("free", "free")
+    token = _csrf(client)
+    created = client.post(
+        "/dashboard/keys",
+        data={"name": "Prod", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    reveal_url = created.headers["location"]
+    assert reveal_url.startswith("/dashboard/keys/revealed?token=")
+    _assert_revealed_key_page(app, client, reveal_url)
+    second = client.post(
+        "/dashboard/keys",
+        data={"name": "Second", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert second.headers["location"] == "/dashboard?error=keylimit&at=keys#keys"
 
 
 def test_oauth_failure_redirects_with_error(app: Any, client: TestClient) -> None:
@@ -376,6 +407,12 @@ def test_logout_requires_csrf_and_clears_session(app: Any, client: TestClient) -
 
 def test_no_plan_blocks_key_creation(app: Any, client: TestClient) -> None:
     _login(client)
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        assert org is not None
+        org.plan = "none"
+        org.subscription_status = "inactive"
+        db.commit()
     token = _csrf(client)
     response = client.post(
         "/dashboard/keys",
@@ -388,7 +425,7 @@ def test_no_plan_blocks_key_creation(app: Any, client: TestClient) -> None:
         assert db.scalar(select(func.count()).select_from(ApiKey)) == 0
 
 
-def test_canceled_plan_shows_keys_suspended_until_resubscribe(
+def test_canceled_plan_returns_to_free_and_keeps_keys(
     app: Any, client: TestClient
 ) -> None:
     _login(client)
@@ -411,9 +448,11 @@ def test_canceled_plan_shows_keys_suspended_until_resubscribe(
 
     dashboard = client.get("/dashboard")
     assert "blz_live_" in dashboard.text
-    assert "Suspended" in dashboard.text
+    assert "Suspended" not in dashboard.text
+    assert "<strong>Free</strong>" in dashboard.text
+    assert "1 of 1 active" in dashboard.text
     assert "Create key" not in dashboard.text
-    assert "requests return 403" in dashboard.text
+    assert "Upgrade to Pro" in dashboard.text
 
     client.post(
         "/billing/checkout",
@@ -423,6 +462,8 @@ def test_canceled_plan_shows_keys_suspended_until_resubscribe(
     dashboard = client.get("/dashboard")
     assert "blz_live_" in dashboard.text
     assert "Suspended" not in dashboard.text
+    assert "<strong>Pro</strong>" in dashboard.text
+    assert "1 of 5 active" in dashboard.text
     assert "Create key" in dashboard.text
 
 
@@ -1427,23 +1468,24 @@ def test_local_plan_switch_keeps_billing_period_and_existing_keys(
 
 
 def _assert_cancellation_confirmation(confirmation: Any) -> None:
-    assert "Cancel preview plan?" in confirmation.text
-    assert "API access stops immediately. Your account and keys are kept." in (
-        confirmation.text
-    )
+    assert "Switch to the Free plan?" in confirmation.text
+    assert "Existing keys stay valid within Free limits." in confirmation.text
     assert "Keep plan" in confirmation.text
     assert "Usage this month" in confirmation.text
 
 
 def _assert_preview_canceled(app: Any, canceled: Any) -> None:
-    assert "Preview plan canceled" in canceled.text
+    assert "Preview plan canceled." in canceled.text
+    assert "You&#39;re on the Free plan." in canceled.text
     assert "Choose a plan" in canceled.text
-    assert "Usage this month" not in canceled.text
+    assert "<strong>Free</strong>" in canceled.text
+    assert "100 requests remaining" in canceled.text
+    assert "Usage this month" in canceled.text
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).one()
         assert (org.plan, org.subscription_status, org.current_period_end) == (
-            "none",
-            "canceled",
+            "free",
+            "free",
             None,
         )
         assert db.scalar(select(func.count()).select_from(ApiKey)) == 1
@@ -1545,10 +1587,11 @@ def _assert_ended_org_state(app: Any) -> None:
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).one()
         assert (org.plan, org.subscription_status, org.cancel_at) == (
-            "none",
-            "canceled",
+            "free",
+            "free",
             None,
         )
+        assert org.grace_until is None
         assert org.stripe_customer_id == "cus_test"
         assert db.scalar(select(func.count()).select_from(ApiKey)) == 1
 
@@ -1607,8 +1650,10 @@ def test_webhook_syncs_scheduled_cancellation_and_plan_end(
     )
     assert final_invoice_failure.status_code == 200
     ended = client.get("/dashboard").text
-    assert "Your previous plan has ended" in ended
+    assert "You're on the Free plan" in ended
+    assert "<strong>Free</strong>" in ended
     assert "Manage billing" in ended and "Choose a plan" in ended
+    assert "Usage this month" in ended
     _assert_ended_org_state(app)
 
 
@@ -1739,8 +1784,8 @@ def test_webhook_subscription_uses_fetched_current_state(
     assert response.status_code == 200
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).one()
-        assert org.plan == "none"
-        assert org.subscription_status == "canceled"
+        assert org.plan == "free"
+        assert org.subscription_status == "free"
 
 
 def test_repeated_payment_failures_do_not_extend_grace(
