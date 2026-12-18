@@ -94,6 +94,7 @@ def _install_fake_rapidocr(
     fake.ModelType = ModelType
     monkeypatch.setitem(sys.modules, "rapidocr", fake)
     monkeypatch.setattr("blitzid.reading.ocr._verify_pinned_models", lambda *a: None)
+    monkeypatch.setattr("blitzid.reading.ocr._ensure_pinned_models", lambda *a: None)
     return EngineType, ModelType
 
 
@@ -244,6 +245,23 @@ class TestPinnedModelVerification:
             ocr_module, "_sha256_of", lambda path: ocr_module._PINNED_SHA256[path.name]
         )
         ocr_module._verify_pinned_models(tmp_path, "small")
+
+    def test_weights_are_fetched_before_digest_verification(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """RapidOCR downloads lazily; the reader must fetch before pinning."""
+        events: list[str] = []
+        _install_fake_rapidocr(monkeypatch, {})
+        monkeypatch.setattr(
+            "blitzid.reading.ocr._ensure_pinned_models",
+            lambda *a: events.append("download"),
+        )
+        monkeypatch.setattr(
+            "blitzid.reading.ocr._verify_pinned_models",
+            lambda *a: events.append("verify"),
+        )
+        RapidOCRReader(model_dir=tmp_path, engine="onnxruntime")
+        assert events == ["download", "verify"]
 
     @pytest.mark.parametrize(
         ("engine", "model_type", "match"),

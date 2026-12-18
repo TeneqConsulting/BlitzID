@@ -124,6 +124,42 @@ def _verify_pinned_models(model_dir: Path, model_type: OCRModelType) -> None:
             )
 
 
+def _ensure_pinned_models(
+    engine: RapidOCR, model_dir: Path, logger: logging.Logger
+) -> None:
+    """Fetch the RapidOCR weights this engine will run into *model_dir*.
+
+    RapidOCR resolves and downloads its weights lazily on first
+    inference, so a cold cache would fail the digest pin before any
+    file existed. Pull the detection, classification, and recognition
+    weights eagerly through RapidOCR's own downloader (which applies
+    its manifest digests) using the engine's resolved task config, so
+    the files on disk are exactly the ones inference would fetch.
+    """
+    from rapidocr.inference_engine.base import FileInfo
+    from rapidocr.utils.download_models import download_task
+
+    cfg = engine.cfg
+    for section in (cfg.Det, cfg.Cls, cfg.Rec):
+        task = section.task_type
+        try:
+            download_task(
+                model_dir,
+                FileInfo(
+                    engine_type=section.engine_type,
+                    ocr_version=section.ocr_version,
+                    task_type=task,
+                    lang_type=section.lang_type,
+                    model_type=section.model_type,
+                ),
+            )
+        except Exception as e:
+            raise ModelError(
+                f"Failed to download RapidOCR {getattr(task, 'value', task)} "
+                f"weights ({type(e).__name__})"
+            ) from e
+
+
 @dataclass(frozen=True)
 class OCRText:
     """One recognized text line.
@@ -193,7 +229,7 @@ def _mean_confidence(texts: list[OCRText]) -> float:
 class RapidOCRReader:
     """OCR text reader backed by RapidOCR on CPU.
 
-    PP-OCR ONNX models download on first use into
+    PP-OCR ONNX models download at reader construction into
     ``user_cache_dir("blitzid")/models/rapidocr`` and are verified
     against blitzid-pinned digests before the reader accepts them.
 
@@ -386,7 +422,12 @@ class RapidOCRReader:
         return self._fallback_engine
 
     def _create_engine(self, model_type: OCRModelType) -> RapidOCR:
-        """Build the RapidOCR engine with the selected backend and model size."""
+        """Build the RapidOCR engine with the selected backend and model size.
+
+        The weights the engine would fetch lazily on first inference are
+        downloaded here instead, so the caller's digest pin sees them
+        before any inference runs.
+        """
         try:
             from rapidocr import EngineType, ModelType, RapidOCR
         except ImportError as e:
@@ -432,8 +473,10 @@ class RapidOCRReader:
                 }
             )
         try:
-            return RapidOCR(params=params)
+            engine = RapidOCR(params=params)
         except Exception as e:
             raise ModelError(
                 f"Failed to initialize RapidOCR ({type(e).__name__})"
             ) from e
+        _ensure_pinned_models(engine, self.model_dir, self.logger)
+        return engine
