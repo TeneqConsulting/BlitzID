@@ -96,17 +96,27 @@ def test_usable_subscription_still_maps_the_price_to_a_plan(
     assert (org.plan, org.subscription_status) == ("starter", status)
 
 
-def test_assign_plan_stamps_a_fresh_budget_base(db: Session) -> None:
+def test_assign_plan_stamps_a_fresh_budget_base(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    frozen = datetime(2026, 12, 15, 12, tzinfo=UTC)
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return frozen if tz is None else frozen.astimezone(tz)
+
+    monkeypatch.setattr("app.billing.datetime", FixedDatetime)
     org = _org(db, plan="starter", subscription_status="active")
     org.plan_changed_at = datetime(2020, 1, 1, tzinfo=UTC)
     org.usage_base = 7
     _usage(db, org, date(2026, 12, 1), 3)
     _usage(db, org, date(2026, 12, 15), 5)
-    assert month_requests(db, org.id, datetime(2026, 12, 15, tzinfo=UTC)) == 8
+    assert month_requests(db, org.id, frozen) == 8
 
     assign_plan(db, org, "free")
     assert org.plan == "free"
-    assert org.plan_changed_at > datetime(2020, 1, 1, tzinfo=UTC)
+    assert org.plan_changed_at == frozen
     # The new budget starts from the usage metered under the old plan.
     assert org.usage_base == 8
 

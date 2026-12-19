@@ -425,6 +425,13 @@ def test_no_plan_blocks_key_creation(app: Any, client: TestClient) -> None:
         assert db.scalar(select(func.count()).select_from(ApiKey)) == 0
 
 
+def _assert_dashboard_plan(dashboard: str, plan: str, keys: str) -> None:
+    assert "blz_live_" in dashboard
+    assert "Suspended" not in dashboard
+    assert f"<strong>{plan}</strong>" in dashboard
+    assert keys in dashboard
+
+
 def test_canceled_plan_returns_to_free_and_keeps_keys(
     app: Any, client: TestClient
 ) -> None:
@@ -446,25 +453,52 @@ def test_canceled_plan_returns_to_free_and_keeps_keys(
     )
     assert response.status_code == 303
 
-    dashboard = client.get("/dashboard")
-    assert "blz_live_" in dashboard.text
-    assert "Suspended" not in dashboard.text
-    assert "<strong>Free</strong>" in dashboard.text
-    assert "1 of 1 active" in dashboard.text
-    assert "Create key" not in dashboard.text
-    assert "Upgrade to Pro" in dashboard.text
+    dashboard = client.get("/dashboard").text
+    _assert_dashboard_plan(dashboard, "Free", "1 of 1 active")
+    assert "Create key" not in dashboard
+    assert "Upgrade to Pro" in dashboard
 
     client.post(
         "/billing/checkout",
         data={"plan": "pro", "csrf_token": token},
         follow_redirects=False,
     )
-    dashboard = client.get("/dashboard")
-    assert "blz_live_" in dashboard.text
-    assert "Suspended" not in dashboard.text
-    assert "<strong>Pro</strong>" in dashboard.text
-    assert "1 of 5 active" in dashboard.text
-    assert "Create key" in dashboard.text
+    dashboard = client.get("/dashboard").text
+    _assert_dashboard_plan(dashboard, "Pro", "1 of 5 active")
+    assert "Create key" in dashboard
+
+
+def test_ended_paid_plan_enforces_free_key_limits(app: Any, client: TestClient) -> None:
+    _login(client)
+    _activate(app, plan="pro")
+    token = _csrf(client)
+    for name in ("First", "Second"):
+        created = client.post(
+            "/dashboard/keys",
+            data={"name": name, "csrf_token": token},
+            follow_redirects=False,
+        )
+        assert created.headers["location"].startswith("/dashboard/keys/revealed")
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        assert org is not None
+        org.cancel_at = utcnow() - timedelta(minutes=1)
+        db.commit()
+        key_id = db.scalars(select(ApiKey.id)).first()
+        assert key_id is not None
+
+    created = client.post(
+        "/dashboard/keys",
+        data={"name": "Third", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert created.headers["location"] == "/dashboard?error=keylimit&at=keys#keys"
+    rotated = client.post(
+        f"/dashboard/keys/{key_id}/rotate",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert rotated.headers["location"] == "/dashboard?error=keylimit&at=keys#keys"
 
 
 def test_lapsed_billing_period_suspends_access_until_renewal(
@@ -1065,6 +1099,22 @@ def test_legacy_billing_return_waits_for_checkout_sync(client: TestClient) -> No
     dashboard = client.get(redirect.headers["location"]).text
     assert "Stripe is confirming your subscription" in dashboard
     assert 'class="app-alert app-alert--warning" role="status"' in dashboard
+    assert 'action="/billing/checkout"' not in dashboard
+
+
+def test_lapsed_plan_waiting_for_new_checkout_stays_in_confirmation(
+    app: Any, client: TestClient
+) -> None:
+    _login(client)
+    _activate(app, plan="starter")
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        assert org is not None
+        org.cancel_at = utcnow() - timedelta(minutes=1)
+        db.commit()
+    dashboard = client.get("/dashboard?checkout=success").text
+    assert "Stripe is confirming your subscription" in dashboard
+    assert "Your plan is active." not in dashboard
     assert 'action="/billing/checkout"' not in dashboard
 
 

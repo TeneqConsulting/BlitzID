@@ -58,14 +58,18 @@ def _assert_privacy_processing(text: str) -> None:
     assert "deleted after 7 days" in text
 
 
-def _assert_terms_claims(text: str) -> None:
-    assert "<title>Terms of Service | BlitzID</title>" in text
-    assert "MIT License" in text
+def _assert_terms_pricing(text: str) -> None:
     assert "Free — $0/month" in text
     assert "100 requests per month" in text
     assert "no free tier" not in text.lower()
     assert "$5/month" in text
     assert "$19/month" in text
+
+
+def _assert_terms_claims(text: str) -> None:
+    assert "<title>Terms of Service | BlitzID</title>" in text
+    assert "MIT License" in text
+    _assert_terms_pricing(text)
     assert "automatically renew each month" in text
     assert "Wyoming" in text
     assert "genuine" in text

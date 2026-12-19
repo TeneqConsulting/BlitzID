@@ -99,7 +99,7 @@ def _dashboard_flags(
     return {
         "awaiting_checkout": (
             query.get("checkout") == "success"
-            and (not context["entitled"] or context["org"].plan == FREE_PLAN)
+            and (not context["entitled"] or context["plan_name"] == FREE_PLAN)
         ),
         "confirming_preview_cancellation": (
             context["can_cancel_plan"]
@@ -223,6 +223,14 @@ def _at_key_limit(
         if key.id != exclude and is_active(key, utcnow())
     )
     return active >= limits.max_keys
+
+
+def _effective_limits(org: Organization, now: datetime) -> Plan | None:
+    """Plan limits for the plan the organization is served on at ``now``."""
+    effective = effective_plan(
+        org.plan, org.subscription_status, aware_utc(org.cancel_at), now
+    )
+    return limits_for(effective)
 
 
 def _rotation_blocked(
@@ -395,7 +403,7 @@ def create_key(
     if not is_entitled(ctx.org):
         return RedirectResponse("/dashboard?error=plan&at=keys#keys", status_code=303)
     db.refresh(ctx.org, with_for_update=True)
-    if _at_key_limit(db, ctx.org.id, limits_for(ctx.org.plan)):
+    if _at_key_limit(db, ctx.org.id, _effective_limits(ctx.org, utcnow())):
         return RedirectResponse(
             "/dashboard?error=keylimit&at=keys#keys", status_code=303
         )
@@ -513,7 +521,7 @@ def rotate_key(
             "/dashboard?error=inactive&at=keys#keys", status_code=303
         )
     db.refresh(ctx.org, with_for_update=True)
-    if _rotation_blocked(db, ctx.org.id, old.id, limits_for(ctx.org.plan)):
+    if _rotation_blocked(db, ctx.org.id, old.id, _effective_limits(ctx.org, utcnow())):
         return RedirectResponse(
             "/dashboard?error=keylimit&at=keys#keys", status_code=303
         )

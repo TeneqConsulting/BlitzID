@@ -166,6 +166,19 @@ def _entitled(record: dict[str, Any], now: datetime) -> bool:
     return _paid_entitled(record, now)
 
 
+def _budget_anchor(record: dict[str, Any], now: datetime) -> datetime | None:
+    """Instant the current quota budget began, if one is recorded."""
+    changed = _as_utc(record.get("plan_changed_at"))
+    cancel_at = _as_utc(record.get("cancel_at"))
+    if (
+        cancel_at is not None
+        and cancel_at <= now
+        and (changed is None or cancel_at > changed)
+    ):
+        return cancel_at
+    return changed
+
+
 def _budget_since(record: dict[str, Any], now: datetime) -> date:
     """First day counted against the current plan's monthly quota.
 
@@ -173,15 +186,8 @@ def _budget_since(record: dict[str, Any], now: datetime) -> date:
     end, at the free floor) belonged to the previous plan. Mirrors
     ``web/app/entitlement.py``'s ``budget_since``.
     """
-    since = _as_utc(record.get("plan_changed_at"))
-    cancel_at = _as_utc(record.get("cancel_at"))
-    if (
-        cancel_at is not None
-        and cancel_at <= now
-        and (since is None or cancel_at > since)
-    ):
-        since = cancel_at
-    return since.date() if since is not None else date.min
+    anchor = _budget_anchor(record, now)
+    return anchor.date() if anchor is not None else date.min
 
 
 def _budget_used(
@@ -469,14 +475,20 @@ class PostgresApiAuth:
             ) from exc
 
     @staticmethod
-    def _quota_key(org_id: str, now: datetime, since: date) -> str:
-        # isoformat keeps small years zero-padded, unlike strftime("%Y").
-        return f"quota:{org_id}:{now:%Y%m}:{since.isoformat().replace('-', '')}"
+    def _quota_key(org_id: str, now: datetime, anchor: datetime | None) -> str:
+        # The full instant separates same-day plan changes; a date-only
+        # window would reuse the previous budget's counter.
+        window = (
+            anchor.astimezone(UTC).isoformat().replace("-", "").replace(":", "")
+            if anchor is not None
+            else date.min.isoformat().replace("-", "")
+        )
+        return f"quota:{org_id}:{now:%Y%m}:{window}"
 
     def _quota_used(self, org_id: str, now: datetime, record: dict[str, Any]) -> int:
         """Current plan budget's counter, seeded once from persisted usage."""
         since = _budget_since(record, now)
-        key = self._quota_key(org_id, now, since)
+        key = self._quota_key(org_id, now, _budget_anchor(record, now))
         raw = self._redis.get(key)
         if raw is not None:
             return int(raw)
@@ -493,9 +505,11 @@ class PostgresApiAuth:
         raw = self._redis.get(key)
         return int(raw if raw is not None else persisted)
 
-    def _increment_quota(self, org_id: str, now: datetime, since: date) -> None:
+    def _increment_quota(
+        self, org_id: str, now: datetime, anchor: datetime | None
+    ) -> None:
         """Count one successful metered request in the plan's quota budget."""
-        key = self._quota_key(org_id, now, since)
+        key = self._quota_key(org_id, now, anchor)
         try:
             if self._redis.exists(key):
                 self._redis.incr(key)
@@ -560,7 +574,7 @@ class PostgresApiAuth:
                 )
         except Exception as exc:
             _LOG.warning("usage recording failed: %s", exc)
-        self._increment_quota(str(record["org_id"]), now, _budget_since(record, now))
+        self._increment_quota(str(record["org_id"]), now, _budget_anchor(record, now))
         if not endpoint:
             return
         try:

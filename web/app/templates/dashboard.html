@@ -119,14 +119,14 @@
                 </form>
               </div>
             </div>
-            {% elif show_compare_link or can_manage_billing or can_cancel_plan or org.plan == "enterprise" or org.plan == "free" %}
+            {% elif show_compare_link or can_manage_billing or can_cancel_plan or org.plan == "enterprise" or plan_name == "free" %}
             <div class="row-actions app-panel__actions">
               {% if show_compare_link %}
               <a class="button button--soft" href="/dashboard?plans=1#plan-options">Compare plans</a>
               {% endif %}
               {% if can_manage_billing %}
               {{ billing_button(quiet=can_switch_plan) }}
-              {% elif org.plan == "free" %}
+              {% elif plan_name == "free" %}
               <a class="button button--primary" href="#plan-options">Upgrade plan</a>
               {% elif org.plan == "enterprise" %}
               <a class="button button--secondary" href="mailto:hello@blitzid.io?subject=BlitzID%20Enterprise">Contact sales</a>
@@ -153,7 +153,7 @@
             <div>
               <h2 id="plan-options"{% if comparing_plans %} tabindex="-1"{% endif %}>{{ "Compare plans" if comparing_plans else "Choose a plan" }}</h2>
               <p class="app-note">
-                {% if org.plan == "free" %}You're on the Free plan. Upgrade to Starter or Pro for higher limits.{% if local_billing %} No payment is taken in this preview.{% else %} Paid plans can be canceled anytime in Stripe.{% endif %}
+                {% if plan_name == "free" %}You're on the Free plan. Upgrade to Starter or Pro for higher limits.{% if local_billing %} No payment is taken in this preview.{% else %} Paid plans can be canceled anytime in Stripe.{% endif %}
                 {% elif org.subscription_status == "canceled" and can_manage_billing %}Your previous plan has ended. Choose a plan to restore API access.
                 {% elif comparing_plans %}
                   {{ "Plan changes take effect immediately in this preview." if local_billing else "Stripe shows any price adjustment before you confirm." }}
@@ -180,7 +180,7 @@
               <form class="plan-card__action" method="post" action="{{ '/billing/change-plan' if comparing_plans else '/billing/checkout' }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <input type="hidden" name="plan" value="{{ id }}" />
-                <button class="button button--block {{ 'button--primary' if id == 'pro' else 'button--secondary' }}" type="submit">{{ "Switch to" if comparing_plans else ("Upgrade to" if org.plan == "free" else "Choose") }} {{ id | capitalize }}</button>
+                <button class="button button--block {{ 'button--primary' if id == 'pro' else 'button--secondary' }}" type="submit">{{ "Switch to" if comparing_plans else ("Upgrade to" if plan_name == "free" else "Choose") }} {{ id | capitalize }}</button>
               </form>
               {% endif %}
             </article>

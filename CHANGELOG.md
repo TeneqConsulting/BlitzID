@@ -12,7 +12,11 @@ All notable changes to this project will be documented in this file.
 - A plan change now grants the new plan's full monthly quota from the
   change; usage metered under the previous plan no longer consumes it.
   The budget is snapshotted at the change, so the dashboard meter and
-  the quota seed stay exact even across Redis restarts.
+  the quota seed stay exact even across Redis restarts and same-day
+  plan changes.
+- A paid plan that has already ended enforces the Free plan's API-key
+  limit when creating or rotating keys instead of the stored paid plan's
+  limit.
 - Subscription events that end or leave a paid subscription unusable no
   longer clear an Enterprise organization's plan; self-serve
   organizations still return to the Free plan.

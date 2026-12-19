@@ -601,7 +601,7 @@ def test_quota_seeds_without_incrementing_and_charges_after_success(
     assert resolver._redis.get("quota:org-1:202701:00010101") == "42"
     resolver._enforce_limits(record, quota=50, per_minute=None, now=now)
     assert resolver._redis.get("quota:org-1:202701:00010101") == "42"
-    resolver._increment_quota("org-1", now, date.min)
+    resolver._increment_quota("org-1", now, None)
     assert resolver._redis.get("quota:org-1:202701:00010101") == "43"
 
     # A plan change opens a fresh budget window seeded after the
@@ -613,7 +613,7 @@ def test_quota_seeds_without_incrementing_and_charges_after_success(
         "usage_base": 20,
     }
     resolver._enforce_limits(changed, quota=50, per_minute=None, now=now)
-    assert resolver._redis.get("quota:org-1:202701:20270103") == "22"
+    assert resolver._redis.get("quota:org-1:202701:20270103T000000+0000") == "22"
 
     with pytest.raises(SaasError) as exc:
         resolver._enforce_limits(record, quota=43, per_minute=None, now=now)
@@ -636,6 +636,28 @@ def test_quota_seeds_without_incrementing_and_charges_after_success(
             now=now,
         )
     assert exc.value.code == "quota_exceeded"
+
+
+def test_quota_budget_separates_same_day_plan_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(resolver, "_usage_counts", lambda org_id, now, since: (100, 0))
+    now = datetime(2027, 1, 5, 12, tzinfo=UTC)
+    first = {
+        "key_id": "key-1",
+        "org_id": "org-1",
+        "plan_changed_at": datetime(2027, 1, 5, 8, tzinfo=UTC).isoformat(),
+        "usage_base": 0,
+    }
+    resolver._enforce_limits(first, quota=1000, per_minute=None, now=now)
+    second = {
+        **first,
+        "plan_changed_at": datetime(2027, 1, 5, 9, tzinfo=UTC).isoformat(),
+        "usage_base": 100,
+    }
+    resolver._enforce_limits(second, quota=100, per_minute=None, now=now)
 
 
 def test_quota_seed_db_failure_fails_closed() -> None:
