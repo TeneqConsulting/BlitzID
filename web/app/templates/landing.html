@@ -11,23 +11,23 @@
       <section class="hero">
         <div class="container hero__grid">
           <div class="hero__copy">
-            <h1>
-              We read the ID.
-              <span>You keep the rules.</span>
-            </h1>
+            <h1>ID documents <span>to JSON.</span></h1>
             <p class="lead">
               Extract names, document numbers, and expiry dates from passports,
-              ID cards, and driver's licenses as JSON.
+              ID cards, and driver's licenses with one API.
             </p>
             <div class="actions">
-              <a class="button button--primary button--lg" href="{{ '/dashboard' if signed_in else '#pricing' }}">{{ "Open dashboard" if signed_in else "View hosted plans" }}</a>
-              <a class="button button--on-dark button--lg" href="/docs">Read the docs</a>
+              <a class="button button--primary button--lg" href="{{ '/dashboard' if signed_in else '/login' }}">{{ "Open dashboard" if signed_in else "Start free" }}</a>
+              <a class="button button--on-dark button--lg" href="/docs">Read the API docs</a>
             </div>
-            {% set starting_price = "Free tier · Hosted plans from $" ~ plans.starter.monthly_price_usd ~ "/month" %}
             <p class="proof-line">
-              {% if signed_in %}<a href="#pricing">{{ starting_price }}</a>
-              {% else %}<span>{{ starting_price }}</span>{% endif %}
+              <span>{{ "{:,}".format(plans.free.request_quota) }} requests/month. No card required.</span>
+              <a href="/privacy">Privacy</a>
               <a href="#data-handling">Data handling</a>
+            </p>
+            <p class="hero__selfhost">
+              Prefer to run it yourself?
+              <a href="https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md#run-the-stack">Self-host the open-source API</a>.
             </p>
           </div>
 
@@ -37,7 +37,7 @@
                 <button type="button" role="tab" id="tab-result" aria-controls="panel-result" aria-selected="true">Result</button>
                 <button type="button" role="tab" id="tab-request" aria-controls="panel-request" aria-selected="false" tabindex="-1">Request</button>
               </div>
-              <span class="demo__label">td3_passport_specimen.jpg</span>
+              <span class="demo__label">Passport specimen</span>
             </div>
 
             <div class="demo__panels">
@@ -71,28 +71,79 @@
                     <button type="button" role="tab" id="tab-js" aria-controls="panel-js" aria-selected="false" tabindex="-1">js</button>
                   </div>
                 </div>
-                <pre class="code-block" id="panel-curl" role="tabpanel" aria-labelledby="tab-curl"><span class="tok-cmd">curl</span> https://api.blitzid.io/v1/analyze \
-  -H <span class="tok-str">"Authorization: Bearer $BLITZID_API_KEY"</span> \
-  -F <span class="tok-str">image=@td3_passport_specimen.jpg</span> \
-  -F <span class="tok-str">types=mrz</span></pre>
-                <pre class="code-block" id="panel-python" role="tabpanel" aria-labelledby="tab-python" hidden><span class="tok-key">import</span> requests
+                <pre class="code-block" id="panel-curl" role="tabpanel" aria-labelledby="tab-curl">export BLITZID_API_BASE="${BLITZID_API_BASE:-https://api.blitzid.io}"
+export BLITZID_API_KEY="REPLACE_WITH_YOUR_KEY"
+curl -fsS -X POST "$BLITZID_API_BASE/v1/analyze" \
+  -H "Authorization: Bearer $BLITZID_API_KEY" \
+  -F "image=@td3_passport_specimen.jpg" -F "types=mrz"</pre>
+                <pre class="code-block" id="panel-python" role="tabpanel" aria-labelledby="tab-python" hidden>import json
+import os
+import time
 
-response = requests.post(
-    <span class="tok-str">"https://api.blitzid.io/v1/analyze"</span>,
-    headers={<span class="tok-str">"Authorization"</span>: <span class="tok-str">f"Bearer {api_key}"</span>},
-    files={<span class="tok-str">"image"</span>: open(<span class="tok-str">"td3_passport_specimen.jpg"</span>, <span class="tok-str">"rb"</span>)},
-    data={<span class="tok-str">"types"</span>: <span class="tok-str">"mrz"</span>},
-)</pre>
-                <pre class="code-block" id="panel-js" role="tabpanel" aria-labelledby="tab-js" hidden><span class="tok-key">const</span> body = <span class="tok-key">new</span> FormData();
-body.append(<span class="tok-str">"image"</span>, <span class="tok-cmd">await</span> openAsBlob(<span class="tok-str">"td3_passport_specimen.jpg"</span>));
-body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</span>);
+import requests
 
-<span class="tok-key">const</span> response = <span class="tok-cmd">await</span> fetch(<span class="tok-str">"https://api.blitzid.io/v1/analyze"</span>, {
-  method: <span class="tok-str">"POST"</span>,
-  headers: { Authorization: <span class="tok-str">`Bearer ${api_key}`</span> },
+api_base = os.environ.get("BLITZID_API_BASE", "https://api.blitzid.io")
+api_key = os.environ["BLITZID_API_KEY"]
+with open("td3_passport_specimen.jpg", "rb") as image:
+    submitted = requests.post(
+        f"{api_base}/v1/analyze",
+        headers={"Authorization": f"Bearer {api_key}"},
+        files={"image": image},
+        data={"types": "mrz"},
+        timeout=30,
+    )
+submitted.raise_for_status()
+status_url = submitted.json()["status_url"]
+if not status_url.startswith("http"):
+    status_url = f"{api_base}{status_url}"
+while True:
+    poll = requests.get(
+        status_url,
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=30,
+    )
+    poll.raise_for_status()
+    payload = poll.json()
+    if payload["status"] in {"done", "failed"}:
+        with open("result.json", "w", encoding="utf-8") as out:
+            json.dump(payload, out, indent=2)
+        break
+    time.sleep(1)</pre>
+                <pre class="code-block" id="panel-js" role="tabpanel" aria-labelledby="tab-js" hidden>import { openAsBlob } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const apiBase = process.env.BLITZID_API_BASE ?? "https://api.blitzid.io";
+const apiKey = process.env.BLITZID_API_KEY;
+if (!apiKey) throw new Error("Set BLITZID_API_KEY");
+
+const body = new FormData();
+body.append("image", await openAsBlob("td3_passport_specimen.jpg"));
+body.append("types", "mrz");
+
+const submitted = await fetch(`${apiBase}/v1/analyze`, {
+  method: "POST",
+  headers: { Authorization: `Bearer ${apiKey}` },
   body,
-});</pre>
-                <p class="demo__caption">Returns 202 with a status_url to poll. <a href="https://raw.githubusercontent.com/malvavisc0/blitzid/HEAD/images/td3_passport_specimen.jpg">Get the specimen</a></p>
+});
+if (!submitted.ok) throw new Error(`Submit failed: ${submitted.status}`);
+let statusUrl = (await submitted.json()).status_url;
+if (!statusUrl.startsWith("http")) statusUrl = `${apiBase}${statusUrl}`;
+
+for (;;) {
+  const response = await fetch(statusUrl, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+  });
+  if (!response.ok) throw new Error(`Poll failed: ${response.status}`);
+  const text = await response.text();
+  const payload = JSON.parse(text);
+  if (payload.status === "done" || payload.status === "failed") {
+    await writeFile("result.json", text);
+    break;
+  }
+  await sleep(1000);
+}</pre>
+                <p class="demo__caption">Returns 202 with a status_url to poll. Python needs Python 3 with <code class="inline-code">requests</code>; Node.js needs Node.js 20+. <a href="https://raw.githubusercontent.com/malvavisc0/blitzid/HEAD/images/td3_passport_specimen.jpg">Get the specimen</a></p>
               </div>
             </div>
           </div>
@@ -114,9 +165,11 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
               <div class="ledger__doc">
                 <h3>Text, MRZ &amp; barcodes</h3>
                 <p>
-                  Printed text with confidence scores, TD1/TD2/TD3 machine
-                  readable zones parsed field by field, and PDF417 barcodes
-                  decoded from US and Canadian licenses.
+                  Printed text with confidence scores, ICAO TD1/TD2/TD3
+                  machine-readable zones parsed field by field (check digits
+                  are validated during parsing, not returned as a separate
+                  block), and PDF417/AAMVA records decoded from US and
+                  Canadian license backs.
                 </p>
                 <ul class="ledger__types">
                   <li>ocr</li>
@@ -126,32 +179,57 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
               </div>
               <pre class="ledger__fields"><span class="k">"mrz"</span>: {
   <span class="k">"record"</span>: {
-    <span class="k">"document_number"</span>: <span class="n">"L898902C3"</span>,
+    <span class="k">"mrz_type"</span>: <span class="s">"TD3"</span>,
+    <span class="k">"document_number"</span>: <span class="s">"L898902C3"</span>,
     <span class="k">"expiry_date"</span>: <span class="s">"120415"</span>,
     <span class="k">"surname"</span>: <span class="s">"ERIKSSON"</span>,
-    <span class="k">"check_digits"</span>: { <span class="s">"document_number"</span>: <span class="s">"valid"</span> }
+    <span class="k">"given_names"</span>: <span class="s">"ANNA MARIA"</span>,
+    <span class="k">"optional_data1"</span>: <span class="s">"ZE184226B&lt;&lt;&lt;&lt;&lt;10"</span>
+  }
+},
+<span class="k">"barcode"</span>: {
+  <span class="k">"record"</span>: {
+    <span class="k">"jurisdiction"</span>: <span class="s">"636014"</span>,
+    <span class="k">"license_number"</span>: <span class="s">"D1234567"</span>,
+    <span class="k">"symbology"</span>: <span class="s">"PDF417"</span>
   }
 }</pre>
             </article>
 
             <article class="ledger__row">
               <div class="ledger__doc">
-                <h3>Face signals</h3>
+                <h3>Face &amp; antispoof signals</h3>
                 <p>
-                  Portrait crops, a 1:1 score between an ID photo and a
-                  selfie, and anti-spoof scores. Liveness is a separate
-                  challenge flow with three frames of its own.
+                  Face detection returns portraits, boxes, landmarks, and
+                  confidence; antispoof returns per-face live/spoof scores.
+                  One-to-one matching is the separate
+                  <code class="inline-code">POST /v1/verify</code> endpoint,
+                  not an analysis type. Liveness is its own three-frame
+                  challenge flow.
                 </p>
                 <ul class="ledger__types">
                   <li>face</li>
                   <li>antispoof</li>
-                  <li>verify</li>
                 </ul>
               </div>
               <pre class="ledger__fields"><span class="k">"face"</span>: {
-  <span class="k">"bbox"</span>: [<span class="n">143</span>, <span class="n">132</span>, <span class="n">164</span>, <span class="n">198</span>],
-  <span class="k">"quality"</span>: <span class="n">0.91</span>,
-  <span class="k">"spoof"</span>: { <span class="k">"score"</span>: <span class="n">0.03</span>, <span class="k">"label"</span>: <span class="s">"live"</span> }
+  <span class="k">"faces"</span>: [{
+    <span class="k">"bbox"</span>: [<span class="n">143</span>, <span class="n">132</span>, <span class="n">164</span>, <span class="n">198</span>],
+    <span class="k">"confidence"</span>: <span class="n">0.99</span>,
+    <span class="k">"landmarks"</span>: [
+      [<span class="n">190</span>, <span class="n">180</span>], [<span class="n">258</span>, <span class="n">181</span>],
+      [<span class="n">223</span>, <span class="n">216</span>],
+      [<span class="n">194</span>, <span class="n">252</span>], [<span class="n">252</span>, <span class="n">251</span>]
+    ],
+    <span class="k">"crop_base64"</span>: <span class="s">"/9j/4AAQ..."</span>
+  }]
+},
+<span class="k">"antispoof"</span>: {
+  <span class="k">"faces"</span>: [{
+    <span class="k">"bbox"</span>: [<span class="n">143</span>, <span class="n">132</span>, <span class="n">164</span>, <span class="n">198</span>],
+    <span class="k">"live_score"</span>: <span class="n">0.97</span>,
+    <span class="k">"spoof_score"</span>: <span class="n">0.03</span>
+  }]
 }</pre>
             </article>
 
@@ -160,8 +238,9 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
                 <h3>Structured extraction</h3>
                 <p>
                   Printed text becomes named fields, then a consistency pass
-                  compares those fields with the MRZ so mismatches surface as
-                  data, not as guesses.
+                  compares printed fields with the MRZ and PDF417/AAMVA
+                  barcode. Separate advisory rows check the portrait against
+                  document age and sex fields.
                 </p>
                 <ul class="ledger__types">
                   <li>structured</li>
@@ -169,10 +248,22 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
                 </ul>
               </div>
               <pre class="ledger__fields"><span class="k">"consistency"</span>: {
-  <span class="k">"checks"</span>: [
-    { <span class="k">"field"</span>: <span class="s">"document_number"</span>, <span class="k">"status"</span>: <span class="s">"match"</span> },
-    { <span class="k">"field"</span>: <span class="s">"date_of_birth"</span>, <span class="k">"status"</span>: <span class="s">"match"</span> }
-  ]
+  <span class="k">"comparisons"</span>: [{
+    <span class="k">"field"</span>: <span class="s">"document_number"</span>,
+    <span class="k">"verdict"</span>: <span class="s">"match"</span>,
+    <span class="k">"mrz_value"</span>: <span class="s">"L898902C3"</span>,
+    <span class="k">"printed_value"</span>: <span class="s">"L898902C3"</span>,
+    <span class="k">"printed_confidence"</span>: <span class="n">0.99</span>
+  }],
+  <span class="k">"photo_comparisons"</span>: [{
+    <span class="k">"field"</span>: <span class="s">"sex"</span>,
+    <span class="k">"verdict"</span>: <span class="s">"match"</span>,
+    <span class="k">"document_value"</span>: <span class="s">"F"</span>,
+    <span class="k">"photo_value"</span>: <span class="s">"Female"</span>,
+    <span class="k">"photo_confidence"</span>: <span class="n">0.97</span>
+  }],
+  <span class="k">"barcode_comparisons"</span>: [],
+  <span class="k">"consistent"</span>: <span class="n">true</span>
 }</pre>
             </article>
           </div>
@@ -280,8 +371,9 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
           <div class="section-head">
             <h2 id="security-title">How we handle ID data</h2>
             <p>
-              Where analysis runs and what the default self-hosted Docker
-              setup keeps while handling an upload.
+              Hosted and self-hosted deployments handle data differently. The
+              hosted service is covered by the
+              <a href="/privacy">Privacy Notice</a>.
             </p>
           </div>
 
@@ -289,27 +381,34 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
             <div>
               <ul class="claim-list">
                 <li>
-                  <strong>Built-in analyses</strong>
-                  <p>
-                    When you self-host, OCR, MRZ, barcode, and face analysis
-                    run on your own CPU. No GPU or external inference service
-                    required.
-                  </p>
-                </li>
-                <li>
-                  <strong>Structured extraction</strong>
-                  <p>
-                    The model receives OCR text, not images. BlitzID manages
-                    the model for the hosted API. If you self-host, you choose
-                    the model endpoint.
-                  </p>
-                </li>
-                <li>
                   <strong>Hosted API</strong>
                   <p>
-                    <a href="mailto:hello@blitzid.io?subject=BlitzID%20data%20handling">Contact us</a>
-                    about data residency and retention before sending
-                    production IDs.
+                    Built-in OCR, MRZ, barcode, face, and antispoof analyses
+                    run on BlitzID's hosted stack. Hosted structured
+                    extraction and consistency checks send extracted OCR text
+                    — not document images — to a model provider. Liveness runs
+                    as its own three-frame challenge flow.
+                  </p>
+                </li>
+                <li>
+                  <strong>Hosted retention</strong>
+                  <p>
+                    Uploads and results sit in a RAM-only job store with
+                    Redis persistence off by default; the first read claims
+                    the result and unread results expire. Read the
+                    <a href="/privacy">Privacy Notice</a> for full hosted
+                    retention, processors, and your rights.
+                  </p>
+                </li>
+                <li>
+                  <strong>Self-hosted API</strong>
+                  <p>
+                    You run the stack, the built-in analyses run on your own
+                    CPU, and you choose any external model endpoint and
+                    tracing. The open-source API has no built-in auth — put
+                    it behind your own auth boundary. Hosted model
+                    configuration and tracing are not part of the open-source
+                    defaults.
                   </p>
                 </li>
               </ul>
@@ -317,7 +416,7 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
             </div>
 
             <section class="retention-panel" aria-labelledby="retention-title">
-              <h3 id="retention-title">What gets stored</h3>
+              <h3 id="retention-title">Default job storage</h3>
               <ol class="retention">
                 <li>
                   <h4>Queue in memory</h4>
@@ -332,6 +431,11 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
                   <p>The first fetch removes the result. If unread, it expires after 15 minutes by default.</p>
                 </li>
               </ol>
+              <p class="app-meta">
+                Hosted onboarding: <a href="/privacy">Privacy Notice</a>.
+                Data residency or custom retention needs owner approval;
+                contact us before sending production IDs.
+              </p>
             </section>
           </div>
         </div>
@@ -343,8 +447,8 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
             <h2 id="pricing-title">Hosted plans</h2>
             <p>
               In preview. Start free with {{ "{:,}".format(plans.free.request_quota) }}
-              requests a month; upgrade to a paid plan anytime — cancel in the
-              Stripe portal.
+              requests/month. No card required. Paid plans are billed through
+              Stripe and can be canceled from the dashboard.
             </p>
           </div>
 
@@ -356,9 +460,15 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
               <ul class="price-card__features">
                 <li>{{ "{:,}".format(plan.request_quota) }} requests / month</li>
                 <li>{{ plan.requests_per_minute }} requests / minute</li>
-                <li>{{ "Priority email support" if plan_id == "pro" else ("Community support" if plan_id == "free" else "Email support") }}</li>
+                <li>{{ plan.max_keys }} active API key{{ "" if plan.max_keys == 1 else "s" }}</li>
+                <li>Hosted dashboard and API docs</li>
+                <li>Email contact, best effort (no SLA)</li>
               </ul>
-              <a class="button button--{{ 'soft' if plan_id == 'pro' else 'secondary' }} button--block" href="{{ '/dashboard?plans=1#plan-options' if signed_in else '/login' }}">{{ "View plans" if signed_in else "Choose " ~ (plan_id | capitalize) }}</a>
+              {% if plan_id == "free" %}
+              <a class="button button--primary button--block" href="{{ '/dashboard' if signed_in else '/login' }}">{{ "Open dashboard" if signed_in else "Start free" }}</a>
+              {% else %}
+              <a class="button button--{{ 'soft' if plan_id == 'pro' else 'secondary' }} button--block" href="{{ '/dashboard?plans=1&plan=' ~ plan_id ~ '#plan-options' if signed_in else '/login?plan=' ~ plan_id }}">Choose {{ plan_id | capitalize }}</a>
+              {% endif %}
             </article>
             {% endfor %}
 
@@ -366,14 +476,14 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
               <p class="price-card__tier">Enterprise</p>
               <p class="price price--custom">Custom</p>
               <ul class="price-card__features">
-                <li>Self-host or VPC deployment</li>
-                <li>SSO/SAML and access controls</li>
-                <li>SLA and dedicated support</li>
-                <li>Unlimited volume and quotas</li>
+                <li>Custom volume and limits agreed in writing</li>
+                <li>Deployment and access-control requirements scoped with sales</li>
+                <li>Service levels and support only under a separate signed agreement</li>
               </ul>
               <a class="button button--on-dark button--block" href="mailto:hello@blitzid.io?subject=BlitzID%20Enterprise">Contact sales</a>
             </article>
           </div>
+          <p class="pricing-note">When you rotate a key, the old key can keep working for up to 24 hours so you can update your clients.</p>
         </div>
       </section>
 
@@ -391,19 +501,24 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
               <details>
                 <summary>Which documents are supported?</summary>
                 <p>
-                  Passports, national ID cards, and driver's licenses, including
-                  US and Canadian licenses with PDF417 barcodes. The OCR pass is
-                  not limited to a document list: if text can be read and an MRZ
-                  or barcode is present, fields can be extracted.
+                  Printed text is read from photos of passports, ID cards,
+                  driver's licenses, and similar documents. MRZ parsing covers
+                  ICAO TD1/TD2/TD3 code strips, and barcode parsing covers
+                  PDF417/AAMVA fields on US and Canadian driver's-license
+                  backs. Structured extraction prompts are tuned for identity
+                  documents, code strips, and plates; other layouts return
+                  generic field names. The integration guide has the
+                  per-document type table.
                 </p>
               </details>
               <details>
                 <summary>Can I try it before paying?</summary>
                 <p>
                   Yes. Every account starts on the Free plan with
-                  {{ "{:,}".format(plans.free.request_quota) }} requests a month
-                  and one API key; upgrade from the dashboard when you need
-                  more. You can also
+                  {{ "{:,}".format(plans.free.request_quota) }} requests/month.
+                  No card required. Free includes 1 active API key (plus a
+                  24-hour rotation overlap for an old key); upgrade from the
+                  dashboard when you need more. You can also
                   <a href="https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md#run-the-stack">run the open-source API locally</a>
                   without an account. The self-hosted API has no built-in auth;
                   put it behind your own auth proxy if you expose it.
@@ -412,28 +527,35 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
               <details>
                 <summary>Does a valid MRZ prove the ID is genuine?</summary>
                 <p>
-                  No. MRZ check digits test whether the encoded fields are
-                  consistent, not whether the document is genuine. BlitzID reports
-                  those checks; your application decides what to accept.
+                  No. BlitzID validates MRZ check digits when it parses the
+                  code strip, which tests whether the encoded fields are
+                  consistent with the check digits, not whether the document
+                  is genuine. Your application decides what to accept,
+                  including eligibility decisions.
                 </p>
               </details>
               <details>
                 <summary>How long does analysis take?</summary>
                 <p>
-                  OCR and MRZ each took about one second per specimen image in a
-                  <a href="https://github.com/malvavisc0/blitzid#performance">warm laptop CPU benchmark</a>.
-                  Hosted latency also depends on upload time, queue time, and
-                  the analyses you request.
+                  In the project's warm CPU benchmark on a 32-core AMD Ryzen
+                  Threadripper desktop, OCR took about 0.3s and MRZ about 0.2s
+                  per specimen image; the end-to-end detect + OCR/MRZ + verify
+                  flow had a ~220 ms median warm time. Hosted latency also
+                  depends on upload time, queue time, and the analyses you
+                  request.
                 </p>
               </details>
               <details>
                 <summary>What errors should I retry?</summary>
                 <p>
-                  Retry <code class="inline-code">503</code> after the
-                  <code class="inline-code">Retry-After</code> delay; the queue is
-                  full or briefly unavailable. Don't retry
-                  <code class="inline-code">410</code>: that result was already
-                  read or has expired. See the
+                  Retry <code class="inline-code">503</code> with backoff and
+                  honor <code class="inline-code">Retry-After</code> when present. Retry
+                  <code class="inline-code">429</code> after
+                  <code class="inline-code">Retry-After</code> for per-minute
+                  rate limits; a monthly quota hit waits for the reset or an
+                  upgrade. Don't retry <code class="inline-code">410</code>
+                  (result was already read or expired) or
+                  <code class="inline-code">404</code> (unknown job id). See the
                   <a href="https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md#when-things-fail">error handling guide</a>
                   for the rest.
                 </p>
@@ -451,10 +573,13 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
                 <summary>What happens when I hit a rate limit or quota?</summary>
                 <p>
                   Requests over the per-minute rate get
-                  <code class="inline-code">429</code> with a
+                  <code class="inline-code">429 rate_limited</code> with a
                   <code class="inline-code">Retry-After</code> header. When the
-                  monthly quota is used, the dashboard shows it and API calls are
-                  rejected until the next period or an upgrade.
+                  monthly quota is used, API calls get
+                  <code class="inline-code">429 quota_exceeded</code> until the
+                  next budget reset or a plan change raises the limit; the
+                  dashboard shows both the current-plan quota and calendar-month
+                  requests.
                 </p>
               </details>
               <details>
@@ -474,12 +599,16 @@ body.append(<span class="tok-str">"types"</span>, <span class="tok-str">"mrz"</s
         <div class="container final-cta__inner">
           <div>
             <h2 id="cta-title">Try the BlitzID API</h2>
-            <p>POST /v1/analyze &rarr; poll &rarr; JSON. Self-host free or use the hosted API.</p>
+            <p>{{ "{:,}".format(plans.free.request_quota) }} requests/month. No card required. POST /v1/analyze &rarr; poll &rarr; JSON.</p>
           </div>
           <div class="actions">
-            <a class="button button--primary button--lg" href="https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md#run-the-stack">Run it locally</a>
-            <a class="button button--on-dark button--lg" href="/docs">Read the API reference</a>
+            <a class="button button--primary button--lg" href="{{ '/dashboard' if signed_in else '/login' }}">{{ "Open dashboard" if signed_in else "Start free" }}</a>
+            <a class="button button--on-dark button--lg" href="/docs">Read the API docs</a>
           </div>
+          <p class="final-cta__selfhost">
+            Prefer to run it yourself?
+            <a href="https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md#run-the-stack">Self-host the open-source API</a>.
+          </p>
         </div>
       </section>
     </main>

@@ -14,19 +14,40 @@ from app.main import create_app
 
 
 def _assert_landing_hero(text: str) -> None:
-    assert "You keep the rules" in text
+    assert "<h1>ID documents <span>to JSON.</span></h1>" in text
     assert "/static/passport-specimen.webp" in text
-    assert 'href="/docs">Read the docs</a>' in text
-    assert 'href="#pricing">View hosted plans</a>' in text
+    assert 'href="/docs">Read the API docs</a>' in text
+    assert 'href="/login">Start free</a>' in text
     assert 'id="pricing"' in text
-    assert "<span>Free tier · Hosted plans from $5/month</span>" in text
+    assert "100 requests/month. No card required." in text
+    assert 'href="/privacy">Privacy</a>' in text
+    assert "Self-host the open-source API" in text
 
 
 def _assert_landing_pricing(text: str) -> None:
     assert "$0 <span>/ month</span>" in text
     assert "100 requests / month" in text
-    assert "Community support" in text
-    assert "upgrade to a paid plan" in " ".join(text.split())
+    assert "1 active API key" in text
+    assert "Unlimited volume" not in text
+    assert "SSO/SAML" not in text
+    assert "Priority email support" not in text
+    assert "upgrade from the dashboard" in " ".join(text.split())
+    assert "/login?plan=starter" in text
+    assert "/login?plan=pro" in text
+
+
+def _assert_landing_data_claims(flat: str, text: str) -> None:
+    assert "MRZ check digits" in flat
+    assert "not whether the document is genuine" in flat
+    assert "warm CPU benchmark" in flat
+    assert "warm laptop" not in flat
+    assert (
+        "Hosted structured extraction and consistency checks send extracted "
+        "OCR text — not document images — to a model provider."
+    ) in flat
+    assert "POST /v1/verify" in text
+    assert '"check_digits"' not in text
+    assert '"quality"' not in text.split('"face"', 1)[1].split("</pre>", 1)[0]
 
 
 def _assert_landing_copy(text: str) -> None:
@@ -34,19 +55,17 @@ def _assert_landing_copy(text: str) -> None:
     lead = text.split('<p class="lead">', 1)[1].split("</p>", 1)[0]
     assert " ".join(lead.split()) == (
         "Extract names, document numbers, and expiry dates from passports, "
-        "ID cards, and driver's licenses as JSON."
+        "ID cards, and driver's licenses with one API."
     )
-    assert (
-        "MRZ check digits test whether the encoded fields are consistent, "
-        "not whether the document is genuine."
-    ) in " ".join(text.split())
+    flat = " ".join(text.split())
+    _assert_landing_data_claims(flat, text)
 
 
 def _assert_landing_retention(text: str) -> None:
     assert '<section class="retention-panel" aria-labelledby="retention-title">' in (
         text
     )
-    assert "What gets stored" in text
+    assert "Default job storage" in text
     assert 'id="faq"' in text
     assert '<ol class="retention">' in text
     assert 'href="mailto:hello@blitzid.io?subject=BlitzID%20Enterprise"' in text
@@ -76,6 +95,33 @@ def test_landing_renders(client: TestClient) -> None:
     assert "{{" not in response.text
 
 
+def _assert_docs_nav(text: str) -> None:
+    assert '<header class="site-header">' not in text
+    assert 'class="skip-link"' not in text
+    assert 'href="/login">Sign in</a>' not in text
+    assert "{{" not in text
+
+
+def _assert_docs_reference(text: str) -> None:
+    assert 'id="api-reference-root"' in text
+    assert "docs-quickstart-code" not in text
+    assert 'id="docs-fallback"' in text
+    assert 'href="/openapi.json">OpenAPI schema</a>' in text
+
+
+def _assert_docs_page(text: str) -> None:
+    _assert_docs_nav(text)
+    _assert_docs_reference(text)
+
+
+def _assert_docs_script(text: str) -> None:
+    assert 'url: "/openapi.json"' in text
+    assert 'showDeveloperTools: "never"' in text
+    assert "hideTestRequestButton: true" in text
+    assert "showFallback" in text
+    assert 'fetch("/openapi.json"' in text
+
+
 def test_docs_render_the_interactive_reference(client: TestClient) -> None:
     response = client.get("/docs")
     assert response.status_code == 200
@@ -83,11 +129,8 @@ def test_docs_render_the_interactive_reference(client: TestClient) -> None:
     assert 'src="/static/docs.js"' in response.text
     docs_js = client.get("/static/docs.js")
     assert docs_js.status_code == 200
-    assert 'url: "/openapi.json"' in docs_js.text
-    assert 'showDeveloperTools: "never"' in docs_js.text
-    assert '<header class="site-header">' not in response.text
-    assert 'class="skip-link"' not in response.text
-    assert "{{" not in response.text
+    _assert_docs_script(docs_js.text)
+    _assert_docs_page(response.text)
 
 
 def _assert_share_head_fields(

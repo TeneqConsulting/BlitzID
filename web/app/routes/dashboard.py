@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import calendar
 import json
 import logging
-import math
 import uuid
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta
@@ -62,14 +60,16 @@ _LOG = logging.getLogger(__name__)
 _ERRORS = {
     "plan": "Choose an active plan before creating or using API keys.",
     "keylimit": (
-        "You've reached your plan's key limit. "
-        "Revoke an unused key or wait for rotating keys to expire."
+        "You've reached your plan's key limit. Revoke an unused key, wait "
+        "for a rotating old key to expire (its exact UTC expiry is shown "
+        "under API keys), or compare plans for a higher limit."
     ),
     "notfound": "That API key no longer exists.",
     "choose-plan": "Choose Starter or Pro to continue.",
     "already": "You already have a subscription. See Current plan for your options.",
     "checkout": "Checkout could not be started. Try again or contact support.",
     "portal": "Stripe billing could not be opened. Try again or contact support.",
+    "redirect": "Could not open Stripe securely. Try again or contact support.",
     "choose-other": "Choose a different plan to continue.",
     "change-plan": "Could not start the plan change. Try again or contact support.",
     "change-unavailable": "Plan switching is not available for this subscription.",
@@ -77,21 +77,29 @@ _ERRORS = {
     "cancel-unavailable": "Cancellation isn't available for this plan.",
     "delete-billing": (
         "Cancel your plan before deleting your account (Current plan → Cancel "
-        "plan), then try again."
+        "plan), then try again. If cancellation is still syncing, refresh "
+        "after Stripe confirms it."
+    ),
+    "delete-enterprise": (
+        "Contact support to close your Enterprise plan before deleting your account."
     ),
     "delete-members": (
         "You are the only owner of an organization with other members. "
-        "Transfer ownership or remove the other members first."
+        "Transfer ownership to another member or remove the other members "
+        "first, then try again."
     ),
     "delete-stripe": (
         "Stripe billing could not be canceled. Nothing was deleted — try "
-        "again in a moment or contact support."
+        "again in a moment, update the payment method/cancellation in Manage "
+        "billing, or contact support."
     ),
-    "inactive": "Only active keys can be rotated.",
+    "inactive": "Revoked, expired, or already rotating keys cannot be rotated.",
     "revoke": "Confirm key revocation from the API keys section.",
     "reveal": (
         "That one-time key display expired or was already viewed. "
-        "If you did not save the key, rotate it to get a new secret."
+        "If you did not save the key, rotate it to get a new secret. If rotation "
+        "is blocked, wait for the old key to expire or revoke it after switching "
+        "clients."
     ),
 }
 
@@ -102,22 +110,80 @@ _CHECKOUT_NOTICES = {
 }
 
 
+def _query_plan(query: Mapping[str, str]) -> str | None:
+    """Return a valid self-serve plan named in the query string."""
+    for key in ("plan", "target"):
+        value = query.get(key)
+        if value in SELF_SERVE_PLANS:
+            return value
+    return None
+
+
+def _awaiting_checkout(query: Mapping[str, str], context: dict[str, Any]) -> bool:
+    """True while a successful checkout return awaits Stripe's webhook."""
+    return query.get("checkout") == "success" and (
+        not context["entitled"] or context["plan_name"] == FREE_PLAN
+    )
+
+
+def _plan_sync_confirmed(query: Mapping[str, str], context: dict[str, Any]) -> bool:
+    """True when a plan-change return target matches the stored plan."""
+    if query.get("billing") != "plan-syncing":
+        return False
+    target = _query_plan(query)
+    return (
+        target is not None
+        and context["plan_name"] == target
+        and context["org"].plan == target
+        and not context["cancellation_ended"]
+    )
+
+
+def _billing_pending_flag(
+    query: Mapping[str, str], context: dict[str, Any], awaiting_checkout: bool
+) -> bool:
+    """True while a Stripe change is still syncing, hiding duplicate actions."""
+    if awaiting_checkout:
+        return True
+    if query.get("billing") == "plan-syncing":
+        return not _plan_sync_confirmed(query, context)
+    return (
+        query.get("billing") == "cancellation"
+        and bool(context["can_cancel_plan"])
+        and not context["local_billing"]
+    )
+
+
 def _dashboard_flags(
     query: Mapping[str, str], context: dict[str, Any]
-) -> dict[str, bool]:
+) -> dict[str, Any]:
     """Derive the one-shot dashboard view flags from the query string."""
+    awaiting_checkout = _awaiting_checkout(query, context)
+    billing_pending = _billing_pending_flag(query, context, awaiting_checkout)
+    can_compare = bool(context["can_switch_plan"] or context["can_checkout"])
+    comparing_plans = (
+        query.get("plans") == "1"
+        and can_compare
+        and not awaiting_checkout
+        and not billing_pending
+    )
+    selected_plan = _query_plan(query) if comparing_plans else None
+    if selected_plan == context["plan_name"]:
+        selected_plan = None
+    confirming_preview = (
+        bool(context["can_cancel_plan"])
+        and bool(context["local_billing"])
+        and query.get("cancel") == "1"
+        and not billing_pending
+    )
     return {
-        "awaiting_checkout": (
-            query.get("checkout") == "success"
-            and (not context["entitled"] or context["plan_name"] == FREE_PLAN)
-        ),
-        "confirming_preview_cancellation": (
-            context["can_cancel_plan"]
-            and context["local_billing"]
-            and query.get("cancel") == "1"
-        ),
+        "awaiting_checkout": awaiting_checkout,
+        "plan_sync_confirmed": _plan_sync_confirmed(query, context),
+        "selected_plan": selected_plan,
+        "billing_pending": billing_pending,
+        "confirming_preview_cancellation": confirming_preview,
         "confirming_account_deletion": query.get("delete") == "1",
-        "comparing_plans": (context["can_switch_plan"] and query.get("plans") == "1"),
+        "comparing_plans": comparing_plans,
     }
 
 
@@ -135,19 +201,57 @@ def _billing_result_notice(
     )
 
 
+def _plan_syncing_notice(
+    query: Mapping[str, str], context: dict[str, Any]
+) -> tuple[str, str]:
+    """Notice for a return from Stripe Checkout plan switching."""
+    target = _query_plan(query)
+    label = target.capitalize() if target else "your new plan"
+    if context.get("plan_sync_confirmed"):
+        return f"Stripe confirmed your plan is now {label}.", "ok"
+    return (
+        f"Stripe has not reported {label} as active yet. If Stripe scheduled "
+        "the change, your current plan stays active until the date shown in Stripe. "
+        "Refresh the status before starting another change.",
+        "warning",
+    )
+
+
+def _cancellation_notice(context: dict[str, Any]) -> tuple[str, str] | None:
+    """Notice for a return from Stripe cancellation or preview cancel."""
+    if context["cancellation_ended"]:
+        return (
+            "Stripe confirmed your plan ended. You're now on the Free plan.",
+            "ok",
+        )
+    if context["cancel_at"] is not None:
+        end = context["cancel_at"].strftime("%b %d, %Y at %H:%M UTC")
+        return (
+            "Stripe confirmed your cancellation. Your plan ends "
+            f"{end} and then returns to Free-plan limits.",
+            "warning",
+        )
+    if context["can_cancel_plan"] and not context["local_billing"]:
+        return (
+            "Stripe is syncing your cancellation. Refresh in a moment.",
+            "warning",
+        )
+    return None
+
+
 def _billing_query_notice(
     query: Mapping[str, str], context: dict[str, Any]
 ) -> tuple[str, str] | None:
     """Notice for a billing return query parameter, if any."""
     billing = query.get("billing")
-    if (
-        billing == "cancellation"
-        and context["can_cancel_plan"]
-        and not context["local_billing"]
-    ):
+    if billing == "plan-syncing":
+        return _plan_syncing_notice(query, context)
+    if billing == "cancellation":
+        return _cancellation_notice(context)
+    if billing == "portal":
         return (
-            "Stripe is syncing your cancellation. Refresh in a moment.",
-            "warning",
+            "Returned from Stripe. Recent billing changes may take a moment to appear.",
+            "",
         )
     if (
         billing == "preview-canceled"
@@ -201,23 +305,6 @@ def _endpoint_usage(
     ]
 
 
-def _usage_projection(used: int, quota: int | None, today: date) -> str | None:
-    """One-line month-to-date pace projection for the quota panel."""
-    if not quota or used <= 0:
-        return None
-    pace = used / today.day
-    projected = round(pace * calendar.monthrange(today.year, today.month)[1])
-    reset = (today.replace(day=28) + timedelta(days=4)).replace(day=1)
-    if used >= quota:
-        return f"At the monthly limit — resets {reset:%b %d} (UTC)"
-    hit = today + timedelta(days=math.ceil((quota - used) / pace))
-    limit = f" · limit around {hit:%b %d}" if hit < reset else ""
-    return (
-        f"On pace for {projected:,} of {quota:,} requests{limit}"
-        f" · resets {reset:%b %d} (UTC)"
-    )
-
-
 def _at_key_limit(
     db: Session,
     org_id: uuid.UUID,
@@ -263,16 +350,48 @@ def _rotation_blocked(
     return permanent >= limits.max_keys or rotating >= limits.max_keys
 
 
+def _rotation_links(
+    db: Session, org_id: uuid.UUID
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Map old/new key prefixes recorded by key.rotated audit events."""
+    old_to_new: dict[str, str] = {}
+    new_to_old: dict[str, str] = {}
+    rows = db.scalars(
+        select(AuditLog)
+        .where(AuditLog.org_id == org_id, AuditLog.action == "key.rotated")
+        .order_by(AuditLog.created_at)
+    )
+    for entry in rows:
+        meta = entry.event_metadata if isinstance(entry.event_metadata, dict) else {}
+        old_prefix = meta.get("old_prefix")
+        new_prefix = meta.get("new_prefix")
+        if isinstance(old_prefix, str) and isinstance(new_prefix, str):
+            old_to_new[old_prefix] = new_prefix
+            new_to_old[new_prefix] = old_prefix
+    return old_to_new, new_to_old
+
+
 def _key_rows(
-    keys: list[ApiKey], now: datetime, entitled: bool
+    keys: list[ApiKey],
+    now: datetime,
+    entitled: bool,
+    old_to_new: Mapping[str, str],
+    new_to_old: Mapping[str, str],
 ) -> list[dict[str, Any]]:
-    """Build per-key view rows, marking suspended and rotating states."""
+    """Build per-key view rows, marking suspended, old, and replacement keys."""
     rows: list[dict[str, Any]] = []
     for key in keys:
         status = key_status(key, now)
         if not entitled and status in {"Active", "Rotating"}:
             status = "Suspended"
         expires_at = aware_utc(key.expires_at)
+        role = None
+        replaced_by = old_to_new.get(key.prefix)
+        replaces = new_to_old.get(key.prefix)
+        if expires_at is not None:
+            role = "Old key"
+        elif replaces is not None:
+            role = "Replacement"
         rows.append(
             {
                 "key": key,
@@ -281,6 +400,10 @@ def _key_rows(
                 "rotating": expires_at is not None,
                 "expires_at": expires_at,
                 "last_used": aware_utc(key.last_used_at),
+                "created_at": aware_utc(key.created_at),
+                "role": role,
+                "replaced_by": replaced_by,
+                "replaces": replaces,
             }
         )
     return rows
@@ -293,33 +416,21 @@ def _key_counts(rows: list[dict[str, Any]]) -> tuple[int, int, int]:
     return active, active - rotating, rotating
 
 
-def _dashboard_context(
-    request: Request, db: Session, ctx: auth.SessionContext, **extra: Any
+def _usage_window(
+    org: Organization,
+    usage_series: list[int],
+    usage_days: list[date],
+    limits: Plan | None,
+    now: datetime,
+    cancel_at: datetime | None,
 ) -> dict[str, Any]:
-    now = utcnow()
-    keys = list(
-        db.scalars(
-            select(ApiKey)
-            .where(ApiKey.org_id == ctx.org.id)
-            .order_by(ApiKey.created_at.desc())
-        )
-    )
-    org = ctx.org
-    settings = request.app.state.settings
-    gateway = request.app.state.billing
-    effective = effective_plan(
-        org.plan, org.subscription_status, aware_utc(org.cancel_at), now
-    )
-    limits = limits_for(effective)
-    cancel_at = aware_utc(org.cancel_at)
-    usage_series = _usage_series(db, org.id, now.date())
-    endpoint_usage = _endpoint_usage(db, org.id, now.date())
-    activity = build_activity_summary(db, org.id, now.date())
-    usage_days = [
-        now.date().replace(day=1) + timedelta(days=offset)
-        for offset in range(len(usage_series))
-    ]
+    """Compute the current budget window, quota usage, and reset date."""
     since = budget_since(aware_utc(org.plan_changed_at), cancel_at, now)
+    month_start = now.date().replace(day=1)
+    budget_reset = (month_start + timedelta(days=32)).replace(day=1)
+    budget_start = max(since if since != date.min else month_start, month_start)
+    if budget_start > now.date():
+        budget_start = now.date()
     month_total = sum(usage_series)
     after_window = sum(
         count
@@ -336,9 +447,80 @@ def _dashboard_context(
     )
     quota = limits.request_quota if limits else 0
     percent = min(100, round(used * 100 / quota)) if quota else 0
-    entitled = is_entitled(org, now)
-    rows = _key_rows(keys, now, entitled)
+    return {
+        "used": used,
+        "quota": quota,
+        "month_total": month_total,
+        "budget_start": budget_start,
+        "budget_reset": budget_reset,
+        "percent": percent,
+    }
+
+
+def _key_context(
+    db: Session,
+    org_id: uuid.UUID,
+    keys: list[ApiKey],
+    now: datetime,
+    entitled: bool,
+) -> dict[str, Any]:
+    """Build active/inactive key rows, rotation roles, and key-slot context."""
+    old_to_new, new_to_old = _rotation_links(db, org_id)
+    rows = _key_rows(keys, now, entitled, old_to_new, new_to_old)
+    active_rows = [row for row in rows if row["active"]]
+    inactive_rows = [row for row in rows if not row["active"]]
     active_keys, permanent_keys, rotating_keys = _key_counts(rows)
+    return {
+        "keys": rows,
+        "active_key_rows": active_rows,
+        "inactive_key_rows": inactive_rows,
+        "active_keys": active_keys,
+        "permanent_keys": permanent_keys,
+        "rotating_keys": rotating_keys,
+    }
+
+
+def _subscription_window(org: Organization, now: datetime) -> dict[str, Any]:
+    """Grace-period state for a past-due subscription."""
+    grace_until = aware_utc(org.grace_until)
+    return {
+        "grace_until": grace_until,
+        "grace_active": (
+            org.subscription_status == "past_due"
+            and grace_until is not None
+            and grace_until > now
+        ),
+    }
+
+
+def _dashboard_context(
+    request: Request, db: Session, ctx: auth.SessionContext, **extra: Any
+) -> dict[str, Any]:
+    now = utcnow()
+    keys = list(
+        db.scalars(
+            select(ApiKey)
+            .where(ApiKey.org_id == ctx.org.id)
+            .order_by(ApiKey.created_at.desc())
+        )
+    )
+    org = ctx.org
+    settings = request.app.state.settings
+    gateway = request.app.state.billing
+    cancel_at = aware_utc(org.cancel_at)
+    effective = effective_plan(org.plan, org.subscription_status, cancel_at, now)
+    limits = limits_for(effective)
+    usage_series = _usage_series(db, org.id, now.date())
+    endpoint_usage = _endpoint_usage(db, org.id, now.date())
+    activity = build_activity_summary(db, org.id, now.date())
+    usage_days = [
+        now.date().replace(day=1) + timedelta(days=offset)
+        for offset in range(len(usage_series))
+    ]
+    entitled = is_entitled(org, now)
+    usage = _usage_window(org, usage_series, usage_days, limits, now, cancel_at)
+    key_ctx = _key_context(db, org.id, keys, now, entitled)
+    subscription = _subscription_window(org, now)
     return {
         "org": org,
         "user": ctx.user,
@@ -358,18 +540,11 @@ def _dashboard_context(
         "local_billing": local_billing_enabled(org, gateway, settings),
         "cancel_at": cancel_at,
         "cancellation_ended": cancel_at is not None and cancel_at <= now,
-        "used": used,
-        "quota": quota,
-        "percent": percent,
-        "usage_projection": _usage_projection(used, quota or None, now.date()),
-        "usage_series": usage_series,
-        "usage_daily": list(zip(usage_days, usage_series, strict=True)),
+        **subscription,
+        **usage,
         "endpoint_usage": endpoint_usage,
         "activity": activity,
-        "keys": rows,
-        "active_keys": active_keys,
-        "permanent_keys": permanent_keys,
-        "rotating_keys": rotating_keys,
+        **key_ctx,
         "period_end": aware_utc(org.current_period_end),
         **extra,
     }
@@ -381,8 +556,9 @@ def dashboard_page(
 ) -> HTMLResponse:
     ctx = auth.current_session(request, db)
     query = request.query_params
+    error_code = query.get("error") or ""
     context = _dashboard_context(
-        request, db, ctx, error_message=_ERRORS.get(query.get("error") or "")
+        request, db, ctx, error_message=_ERRORS.get(error_code), error_code=error_code
     )
     context.update(_dashboard_flags(query, context))
     notice, tone = _dashboard_notice(query, context)
@@ -522,24 +698,29 @@ def rotate_key(
 ) -> Response:
     ctx = auth.current_session(request, db)
     auth.check_csrf(request, csrf_token)
-    if not is_entitled(ctx.org):
+    db.refresh(ctx.org, with_for_update=True)
+    now = utcnow()
+    if not is_entitled(ctx.org, now):
         return RedirectResponse("/dashboard?error=plan&at=keys#keys", status_code=303)
-    old = db.get(ApiKey, key_id)
-    if old is None or old.org_id != ctx.org.id:
+    old = db.scalar(
+        select(ApiKey)
+        .where(ApiKey.id == key_id, ApiKey.org_id == ctx.org.id)
+        .with_for_update()
+    )
+    if old is None:
         return RedirectResponse(
             "/dashboard?error=notfound&at=keys#keys", status_code=303
         )
-    if not is_active(old, utcnow()) or old.expires_at is not None:
+    if not is_active(old, now) or old.expires_at is not None:
         return RedirectResponse(
             "/dashboard?error=inactive&at=keys#keys", status_code=303
         )
-    db.refresh(ctx.org, with_for_update=True)
-    if _rotation_blocked(db, ctx.org.id, old.id, _effective_limits(ctx.org, utcnow())):
+    if _rotation_blocked(db, ctx.org.id, old.id, _effective_limits(ctx.org, now)):
         return RedirectResponse(
             "/dashboard?error=keylimit&at=keys#keys", status_code=303
         )
     generated = generate_api_key()
-    old.expires_at = utcnow() + timedelta(hours=24)
+    old.expires_at = now + timedelta(hours=24)
     new = ApiKey(
         org_id=ctx.org.id,
         name=old.name,
@@ -750,6 +931,8 @@ def _plan_deletion(db: Session, user: User) -> tuple[set[uuid.UUID], str | None]
                 org.subscription_status in CHECKOUT_BLOCKING_STATUSES
                 and org.cancel_at is None
             ):
+                if org.plan == "enterprise":
+                    return set(), "delete-enterprise"
                 return set(), "delete-billing"
             sole_org_ids.add(org.id)
             continue

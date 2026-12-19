@@ -333,14 +333,41 @@ class PhotoComparison(BaseModel):
     )
 
 
+class BarcodeComparison(BaseModel):
+    """One field compared between the PDF417/AAMVA barcode and printed text."""
+
+    field: str = Field(description="Compared field, e.g. `date_of_birth`.")
+    verdict: Verdict = Field(description="Agreement verdict.")
+    barcode_value: str | None = Field(description="The barcode's value.")
+    printed_value: str | None = Field(
+        description="The printed visual-zone value, when extracted."
+    )
+    printed_confidence: float | None = Field(
+        description="Extraction confidence for the printed value."
+    )
+    mrz_value: str | None = Field(
+        default=None,
+        description="The code strip's value for the same field, when present.",
+    )
+
+
 class ConsistencySection(AnalysisSection):
-    """Cross-check of printed fields, code strip, and portrait (`consistency`)."""
+    """Cross-check of printed fields, code strip, barcode, and portrait."""
 
     comparisons: list[FieldComparison] = Field(
-        description="One row per compared field."
+        description=(
+            "One row per field compared between printed text and the code strip."
+        )
     )
     photo_comparisons: list[PhotoComparison] = Field(
         description="Photo-vs-document rows (age, sex)."
+    )
+    barcode_comparisons: list[BarcodeComparison] = Field(
+        default_factory=list,
+        description=(
+            "Barcode-vs-printed rows when a PDF417/AAMVA record exists. "
+            "The MRZ value is included when available, but does not affect the verdict."
+        ),
     )
     consistent: bool = Field(
         description="False when any row is a mismatch or no usable evidence exists."

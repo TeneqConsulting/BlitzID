@@ -8,11 +8,11 @@
 # Coolify setup:
 #   1. New Application -> Docker Compose (build pack), this repo,
 #      Compose file: docker-compose.coolify.yml
-#   2. Enable "Raw Compose deployment" so Coolify runs the file verbatim
-#      (otherwise it rewrites services and can drop the labels/networks).
+#   2. Use Caddy on the destination server and enable "Raw Compose deployment".
+#      The default Traefik proxy does not read these Caddy labels.
 #   3. Set the variables marked ":?" in the Environment tab. Set
-#      BLITZID_IMAGE_TAG to the release tag (e.g. v0.5.0); the web image
-#      defaults to the same tag.
+#      BLITZID_IMAGE_TAG to the release tag before deploying it; the web image
+#      defaults to the same tag. A deploy webhook does not update this setting.
 #   4. Make both GHCR packages public or run `docker login ghcr.io` on
 #      the server; package pulls otherwise fail with 401.
 #   5. Keep Auto Deploy off if the CI Coolify hook is enabled, otherwise
@@ -28,7 +28,10 @@
 name: blitzid
 
 x-web-image: &web-image
-  image: ghcr.io/malvavisc0/blitzid-web:${BLITZID_WEB_IMAGE_TAG:-${BLITZID_IMAGE_TAG:-latest}}
+  image: ghcr.io/malvavisc0/blitzid-web:${BLITZID_WEB_IMAGE_TAG:-${BLITZID_IMAGE_TAG:?Set BLITZID_IMAGE_TAG to the release tag in Coolify}}
+
+x-api-image: &api-image
+  image: ghcr.io/malvavisc0/blitzid:${BLITZID_IMAGE_TAG:?Set BLITZID_IMAGE_TAG to the release tag in Coolify}
 
 services:
   migrate:
@@ -54,7 +57,7 @@ services:
     # deploy/upgrade (existing verified weights are skipped). The API
     # mounts the same volume read-write so request-time crop downloads
     # can write into it when enabled.
-    image: ghcr.io/malvavisc0/blitzid:${BLITZID_IMAGE_TAG:-latest}
+    <<: *api-image
     command: ["sh", "-c", "python scripts/download_models.py --models-dir /models >> /var/log/blitzid/models.log 2>&1"]
     environment:
       BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
@@ -69,6 +72,8 @@ services:
 
   web:
     <<: *web-image
+    # Only the migrate service runs Alembic in this stack.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips", "*", "--no-server-header", "--log-config", "/app/deploy/logging-web.json"]
     expose:
       - "8080"
     environment:
@@ -102,7 +107,7 @@ services:
       - default
       - coolify
     labels:
-      caddy_ingress_network: coolify
+      caddy_ingress_network: ${BLITZID_PROXY_NETWORK:-coolify}
       caddy_0: ${BLITZID_WEB_DOMAIN:?Set BLITZID_WEB_DOMAIN in Coolify Environment (e.g. https://blitzid.io)}
       caddy_0.header: -Server
       caddy_0.reverse_proxy: "{{upstreams 8080}}"
@@ -124,7 +129,7 @@ services:
       retries: 3
 
   api:
-    image: ghcr.io/malvavisc0/blitzid:${BLITZID_IMAGE_TAG:-latest}
+    <<: *api-image
     expose:
       - "8000"
     environment:
@@ -139,9 +144,9 @@ services:
       BLITZID_LLM_BASE_URL: ${BLITZID_LLM_BASE_URL:-}
       BLITZID_LLM_API_KEY: ${BLITZID_LLM_API_KEY:-}
       BLITZID_LLM_MODEL: ${BLITZID_LLM_MODEL:-}
-      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
-      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
-      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-}
+      # Hosted privacy notice: OCR text must not be sent to a tracing provider.
+      LANGFUSE_PUBLIC_KEY: ""
+      LANGFUSE_SECRET_KEY: ""
       BLITZID_API_MAX_UPLOAD_MB: ${BLITZID_API_MAX_UPLOAD_MB:-20}
       BLITZID_API_JOB_TTL_SECONDS: ${BLITZID_API_JOB_TTL_SECONDS:-900}
       BLITZID_API_MAX_QUEUED_JOBS: ${BLITZID_API_MAX_QUEUED_JOBS:-50}
@@ -157,9 +162,8 @@ services:
       # mounted writable volume at request time.
       BLITZID_API_CROP_ALLOW_DOWNLOADS: ${BLITZID_API_CROP_ALLOW_DOWNLOADS:-0}
       BLITZID_SAAS_DATABASE_URL: ${BLITZID_SAAS_DATABASE_URL:-postgresql://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in Coolify Environment}@postgres:5432/${POSTGRES_DB:-blitzid}}
-      # Hosted deployment: site keys are enforced against the shared
-      # Postgres. Set 0 only for an intentionally open API.
-      BLITZID_API_AUTH_REQUIRED: ${BLITZID_API_AUTH_REQUIRED:-1}
+      # The public hosted API always enforces site keys.
+      BLITZID_API_AUTH_REQUIRED: "1"
     mem_limit: 8g
     logging:
       driver: none
@@ -180,7 +184,7 @@ services:
       - default
       - coolify
     labels:
-      caddy_ingress_network: coolify
+      caddy_ingress_network: ${BLITZID_PROXY_NETWORK:-coolify}
       caddy_0: ${BLITZID_API_DOMAIN:?Set BLITZID_API_DOMAIN in Coolify Environment (e.g. https://api.blitzid.io)}
       caddy_0.header: -Server
       caddy_0.reverse_proxy: "{{upstreams 8000}}"
@@ -233,7 +237,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "pg_isready -U ${POSTGRES_USER:-blitzid} -d ${POSTGRES_DB:-blitzid}",
+          "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\"",
         ]
       interval: 10s
       timeout: 3s
@@ -265,7 +269,7 @@ services:
 
 networks:
   coolify:
-    name: coolify
+    name: ${BLITZID_PROXY_NETWORK:-coolify}
     external: true
 
 volumes:

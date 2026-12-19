@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import secrets
 from datetime import timedelta
 from typing import Annotated
+from urllib.parse import urlsplit
 
 import stripe
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
 from app import auth
@@ -26,10 +28,73 @@ from app.db import get_db
 from app.entitlement import subscription_over
 from app.models import aware_utc, utcnow
 from app.plans import SELF_SERVE_PLANS
+from app.templating import render_page
 
 _LOG = logging.getLogger(__name__)
 
 router = APIRouter()
+
+#: Stripe destinations the handoff page may navigate to. Keep this an
+#: exact host allowlist: form-action 'self' blocks a form POST from
+#: following a redirect to another origin, so we hand off from our own
+#: page via meta refresh/link instead of weakening the CSP.
+_BILLING_REDIRECT_HOSTS = frozenset({"checkout.stripe.com", "billing.stripe.com"})
+_SESSION_HANDOFF = "billing_handoff"
+
+
+def _validated_billing_url(url: str) -> str | None:
+    """Return *url* only when it is an HTTPS URL on a Stripe billing host."""
+    if not isinstance(url, str) or not url or len(url) > 2048:
+        return None
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    if parsed.scheme != "https" or parsed.hostname not in _BILLING_REDIRECT_HOSTS:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if not parsed.path.startswith("/"):
+        return None
+    return url
+
+
+def _redirect_to_billing(request: Request, url: str) -> RedirectResponse:
+    """Hand a validated Stripe URL to the same-origin handoff page."""
+    destination = _validated_billing_url(url)
+    if destination is None:
+        _LOG.warning("Refusing billing redirect to an unapproved destination")
+        return RedirectResponse("/dashboard?error=redirect", status_code=303)
+    token = secrets.token_urlsafe(24)
+    request.session[_SESSION_HANDOFF] = {"token": token, "url": destination}
+    return RedirectResponse(f"/billing/handoff?token={token}", status_code=303)
+
+
+@router.get("/billing/handoff", response_class=Response)
+def billing_handoff(request: Request, token: str = "") -> Response:
+    """Same-origin interstitial that continues to a validated Stripe URL."""
+    handoff = request.session.get(_SESSION_HANDOFF)
+    if not isinstance(handoff, dict):
+        return RedirectResponse("/dashboard?error=redirect", status_code=303)
+    expected = handoff.get("token")
+    if (
+        not isinstance(expected, str)
+        or not expected
+        or not token
+        or not secrets.compare_digest(expected, token)
+    ):
+        return RedirectResponse("/dashboard?error=redirect", status_code=303)
+    request.session.pop(_SESSION_HANDOFF, None)
+    destination = _validated_billing_url(str(handoff.get("url", "")))
+    if destination is None:
+        return RedirectResponse("/dashboard?error=redirect", status_code=303)
+    return render_page(
+        request,
+        "billing_handoff.html",
+        "dashboard",
+        signed_in=auth.is_signed_in(request),
+        destination=destination,
+    )
 
 
 @router.get("/billing")
@@ -80,7 +145,7 @@ def start_checkout(
             open_url = gateway.find_open_checkout(customer_id, str(ctx.org.id), plan)
             if open_url:
                 db.commit()
-                return RedirectResponse(open_url, status_code=303)
+                return _redirect_to_billing(request, open_url)
             if gateway.has_live_subscription(customer_id):
                 db.commit()
                 return RedirectResponse("/dashboard?error=already", status_code=303)
@@ -105,7 +170,7 @@ def start_checkout(
             db.rollback()
         _LOG.exception("Checkout failed")
         return RedirectResponse("/dashboard?error=checkout", status_code=303)
-    return RedirectResponse(url, status_code=303)
+    return _redirect_to_billing(request, url)
 
 
 @router.post("/billing/change-plan")
@@ -136,12 +201,15 @@ def change_plan(
 
     try:
         url = gateway.create_plan_change(
-            customer_id, ctx.org.plan, plan, f"{settings.app_base_url}/dashboard"
+            customer_id,
+            ctx.org.plan,
+            plan,
+            f"{settings.app_base_url}/dashboard",
         )
     except (BillingUnavailable, BillingError, stripe.StripeError):
         _LOG.exception("Plan change session failed")
         return RedirectResponse("/dashboard?plans=1&error=change-plan", status_code=303)
-    return RedirectResponse(url, status_code=303)
+    return _redirect_to_billing(request, url)
 
 
 @router.post("/billing/cancel")
@@ -175,7 +243,7 @@ def cancel_plan(
     except (BillingUnavailable, BillingError, stripe.StripeError):
         _LOG.exception("Cancellation session failed")
         return RedirectResponse("/dashboard?error=cancel-plan", status_code=303)
-    return RedirectResponse(url, status_code=303)
+    return _redirect_to_billing(request, url)
 
 
 @router.post("/billing/portal")
@@ -191,9 +259,9 @@ def open_portal(
     try:
         url = request.app.state.billing.create_portal(
             ctx.org.stripe_customer_id,
-            f"{request.app.state.settings.app_base_url}/dashboard",
+            f"{request.app.state.settings.app_base_url}/dashboard?billing=portal",
         )
     except (BillingUnavailable, BillingError, stripe.StripeError):
         _LOG.exception("Portal failed")
         return RedirectResponse("/dashboard?error=portal", status_code=303)
-    return RedirectResponse(url, status_code=303)
+    return _redirect_to_billing(request, url)

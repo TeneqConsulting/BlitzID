@@ -395,6 +395,12 @@ class StripeBilling:
                     "subscription": subscription["id"],
                     "items": [{"id": items["data"][0]["id"], "price": target_price}],
                 },
+                "after_completion": {
+                    "type": "redirect",
+                    "redirect": {
+                        "return_url": f"{return_url}?billing=plan-syncing&target={plan}"
+                    },
+                },
             },
         )
         return str(session["url"])

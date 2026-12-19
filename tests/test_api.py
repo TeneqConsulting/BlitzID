@@ -1170,6 +1170,14 @@ class TestHealth:
             assert response.json()["status"] == "ok"
 
 
+def _assert_openapi_description(description: str) -> None:
+    assert "## Quickstart" in description
+    assert "docs/integration.md#hosted-quickstart" in description
+    assert "`POST /v1/verify` is a separate endpoint" in description
+    assert "429 rate_limited" in description
+    assert "429 quota_exceeded" in description
+
+
 class TestOpenAPI:
     def test_info_tags_servers_and_auth(self) -> None:
         with _client(store=MemoryJobStore()) as client:
@@ -1178,7 +1186,7 @@ class TestOpenAPI:
         assert info["title"] == "BlitzID API"
         assert info["contact"]["email"] == "hello@blitzid.io"
         assert info["license"]["name"] == "MIT"
-        assert "## Quickstart" in info["description"]
+        _assert_openapi_description(info["description"])
         assert [server["url"] for server in schema["servers"]] == [
             "https://api.blitzid.io",
             "http://localhost:8000",
@@ -1244,6 +1252,22 @@ class TestOpenAPI:
             "pages",
         ):
             assert section in job["properties"]
+        consistency = schema["components"]["schemas"]["ConsistencySection"]
+        assert {
+            "comparisons",
+            "photo_comparisons",
+            "barcode_comparisons",
+            "consistent",
+        } <= set(consistency["properties"])
+        barcode_row = schema["components"]["schemas"]["BarcodeComparison"]
+        assert {
+            "field",
+            "verdict",
+            "barcode_value",
+            "printed_value",
+            "printed_confidence",
+            "mrz_value",
+        } == set(barcode_row["properties"])
 
     def test_uploads_are_documented_and_named(self) -> None:
         with _client(store=MemoryJobStore()) as client:

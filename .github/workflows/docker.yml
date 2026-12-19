@@ -1,9 +1,6 @@
 # ── Production image release ───────────────────────────────────
-# Builds the GHCR image and smoke-tests the compose stack. The
-# compose file binds the API to 127.0.0.1 only (the service has no
-# authentication), so every smoke-test curl targets 127.0.0.1 from
-# the same runner. The base compose file is used directly; the local
-# development overlay is never loaded here.
+# Builds the GHCR images, validates the Coolify definition, and smoke-tests
+# the base Compose stack over loopback without the local overlay.
 name: Docker
 
 on:
@@ -22,6 +19,16 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v6.0.2
+
+      - name: Validate Coolify Compose
+        env:
+          BLITZID_IMAGE_TAG: ${{ github.ref_name }}
+          POSTGRES_PASSWORD: ci-compose-validation-only
+          SESSION_SECRET: ci-compose-validation-only-0123456789
+          APP_BASE_URL: https://blitzid.example
+          BLITZID_WEB_DOMAIN: https://blitzid.example
+          BLITZID_API_DOMAIN: https://api.blitzid.example
+        run: docker compose -f docker-compose.coolify.yml config --quiet
 
       - name: Build image (amd64)
         run: |
@@ -95,7 +102,7 @@ jobs:
           curl -fsS http://127.0.0.1:8001/healthz \
             | jq -e --arg version "${GITHUB_REF_NAME#v}" \
               '.status == "ok" and .service == "web" and .version == $version'
-          curl -fsS http://127.0.0.1:8001/ | grep -q "You keep the rules"
+          curl -fsS http://127.0.0.1:8001/ | grep -q "ID documents <span>to JSON."
           curl -fsS http://127.0.0.1:8001/docs | grep -q "/static/scalar.js"
           curl -fsS http://127.0.0.1:8001/openapi.json \
             | jq -e --arg version "${GITHUB_REF_NAME#v}" \
@@ -118,7 +125,8 @@ jobs:
   deploy:
     # Opt in with repository variable COOLIFY_DEPLOY_ENABLED=true and the
     # secrets COOLIFY_WEBHOOK (full deploy hook URL) and COOLIFY_TOKEN.
-    # Set PUBLIC_WEB_URL if the site is not https://blitzid.io.
+    # Set PUBLIC_WEB_URL and PUBLIC_API_URL for non-default domains.
+    # A deploy hook does not change the release tag set in Coolify.
     needs: release
     if: ${{ vars.COOLIFY_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
@@ -146,16 +154,20 @@ jobs:
           done
           echo "Coolify deploy hook failed" >&2
           exit 1
-      - name: Wait for the public site
+      - name: Wait for the released web and API versions
         env:
           PUBLIC_WEB_URL: ${{ vars.PUBLIC_WEB_URL || 'https://blitzid.io' }}
+          PUBLIC_API_URL: ${{ vars.PUBLIC_API_URL || 'https://api.blitzid.io' }}
         run: |
-          BASE="${PUBLIC_WEB_URL%/}"
+          EXPECTED="${GITHUB_REF_NAME#v}"
           for _ in $(seq 1 30); do
-            if curl -fsS "$BASE/healthz" | jq -e '.status == "ok"' >/dev/null; then
+            if curl -fsS --max-time 10 "${PUBLIC_WEB_URL%/}/healthz" \
+                | jq -e --arg v "$EXPECTED" '.status == "ok" and .version == $v and .environment == "production"' >/dev/null \
+              && curl -fsS --max-time 10 "${PUBLIC_API_URL%/}/v1/health" \
+                | jq -e --arg v "$EXPECTED" '.status == "ok" and .version == $v' >/dev/null; then
               exit 0
             fi
             sleep 10
           done
-          echo "site did not become healthy" >&2
+          echo "Web and API did not both report healthy release $EXPECTED; check Coolify image tags and deployment logs" >&2
           exit 1

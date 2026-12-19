@@ -1,7 +1,7 @@
 """Dashboard API-activity aggregates for the last-7-days panel.
 
 Reads the bounded daily aggregate tables and derives the panel's
-totals, shares, week-over-week deltas, submissions funnel, per-day
+totals, shares, week-over-week deltas, per-day
 series, and callouts. Read-only: collection rules and retention live
 with the schema.
 """
@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import AnalysisOutcomeDaily, ApiRequestDaily
+from app.models import AnalysisOutcomeDaily, ApiRequestDaily, UsageDaily
 
 ACTIVITY_WINDOW_DAYS = 7
 
@@ -197,13 +197,8 @@ def _analysis_daily(
     return series
 
 
-def _funnel(
-    db: Session,
-    org_id: uuid.UUID,
-    counts: Mapping[str, int],
-    job_counts: Mapping[str, int],
-) -> dict[str, int]:
-    """Submissions versus terminal outcomes; in-flight is retained backlog."""
+def _backlog(db: Session, org_id: uuid.UUID) -> int:
+    """Retained all-time accepted minus finished jobs (separate from the window)."""
     accepted_all = db.scalar(
         select(func.sum(ApiRequestDaily.accepted_202)).where(
             ApiRequestDaily.org_id == org_id
@@ -218,11 +213,9 @@ def _funnel(
             )
         ).where(AnalysisOutcomeDaily.org_id == org_id)
     )
-    return {
-        "accepted": counts["accepted_202"],
-        "terminal": sum(job_counts.values()),
-        "in_flight": max(0, int(accepted_all or 0) - int(finished_all or 0)),
-    }
+    accepted = int(accepted_all or 0)
+    finished = int(finished_all or 0)
+    return max(0, accepted - finished)
 
 
 def _callouts(
@@ -267,8 +260,8 @@ def build_activity_summary(
 
     Returns:
         Panel context with totals, shares, request and analysis rows,
-        daily series, week-over-week deltas, the submissions funnel,
-        and callouts. ``collection_start`` is None when the
+        daily series, week-over-week deltas, and callouts.
+        ``collection_start`` is None when the
         organization has no retained rows.
     """
     window_start = today - timedelta(days=ACTIVITY_WINDOW_DAYS - 1)
@@ -287,34 +280,53 @@ def build_activity_summary(
     request_rows = [
         {"label": label, "count": counts[name]}
         for name, label in (
-            ("accepted_202", "Accepted submissions (202)"),
+            ("success_2xx", "Successful responses (2xx)"),
             ("invalid_input", "Invalid input"),
             ("rate_limited", "Rate-limit hits"),
             ("quota_limited", "Quota-limit hits"),
+            ("service_error_5xx", "Service errors (5xx)"),
             ("other", "Other responses"),
         )
-        if name != "other" or counts[name]
+        if counts[name]
     ]
     daily = _daily_series(requests, window_start, collection_start)
     analysis_daily = _analysis_daily(analyses, window_start, collection_start)
+    metered = dict(
+        db.execute(
+            select(UsageDaily.day, func.sum(UsageDaily.requests))
+            .where(
+                UsageDaily.org_id == org_id, UsageDaily.day.between(window_start, today)
+            )
+            .group_by(UsageDaily.day)
+        ).all()
+    )
+    for day, outcomes in zip(daily, analysis_daily, strict=True):
+        day["metered"] = metered.get(day["date"], 0)
+        day["outcomes"] = outcomes
     return {
         "collection_start": collection_start,
         "requests_total": requests_total,
         "success_count": counts["success_2xx"],
         "success_share": _share(counts["success_2xx"], requests_total),
-        "error_count": counts["service_error_5xx"],
         "error_share": _share(counts["service_error_5xx"], requests_total),
         "request_rows": request_rows,
         "analyses_total": analyses_total,
+        "metered_total": sum(metered.values()),
         "analysis_rows": [
             {"label": name.capitalize(), "count": count, "outcome": name}
             for name, count in job_counts.items()
         ],
         "analysis_daily": analysis_daily,
-        "analysis_peak": max((day["total"] for day in analysis_daily), default=0),
         "deltas": _delta_chips(counts, requests_total, analyses_total, previous),
-        "funnel": _funnel(db, org_id, counts, job_counts),
+        "backlog": _backlog(db, org_id),
+        "accepted_submissions": counts["accepted_202"],
         "callouts": _callouts(counts, requests_total, previous),
         "daily": daily,
-        "peak": max((day["count"] or 0) for day in daily),
+        "peak": max(
+            1,
+            max(
+                max(day["count"] or 0, day["metered"], day["outcomes"]["total"])
+                for day in daily
+            ),
+        ),
     }

@@ -62,7 +62,7 @@ document.querySelectorAll("[data-copy]").forEach((button) => {
         button.removeAttribute("data-copied");
       }, 1500);
     } catch {
-      button.textContent = "Copy failed — select the key";
+      button.textContent = "Copy failed — select the text manually";
       window.clearTimeout(reset);
       reset = window.setTimeout(() => {
         button.textContent = original;
@@ -79,7 +79,12 @@ document.querySelectorAll("form[data-confirm]").forEach((form) => {
   });
 });
 
+const dashboardLinks = document.querySelectorAll(".dashboard-nav a");
 const focusHashTarget = () => {
+  for (const link of dashboardLinks) {
+    if (link.hash === window.location.hash) link.setAttribute("aria-current", "location");
+    else link.removeAttribute("aria-current");
+  }
   if (!window.location.hash) return;
   const target = document.getElementById(window.location.hash.slice(1));
   if (!target) return;
@@ -99,9 +104,10 @@ if (header) {
 const year = document.querySelector("[data-year]");
 if (year) year.textContent = String(new Date().getFullYear());
 
-// Hero scan: light each JSON line as the sweep passes its field on the card,
-// then the MRZ brackets; pause and repeat. Skipped under reduced motion, where
-// the static page already shows everything.
+// Hero scan: highlight each JSON line as the sweep passes its field, then
+// animate the specimen brackets; pause and repeat. JSON text keeps full
+// contrast throughout. Skipped under reduced motion, where the static page
+// already shows everything.
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 const demo = document.querySelector(".demo");
 const demoDoc = document.querySelector(".demo__doc");

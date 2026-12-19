@@ -4,7 +4,27 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Hosted pre-launch audit fixes: same-origin billing handoff page for
+  Stripe Checkout, portal, plan switching, and cancellation under
+  `form-action 'self'`; syncing and scheduled-change dashboard states;
+  first-use Free dashboard flow with direct section navigation; key
+  rotation/replacement expiry labels and grouped inactive keys; separate
+  current-plan quota and calendar-month usage; separate seven-day activity
+  and retained backlog; docs specimen quickstart with executable curl,
+  Python, and Node.js examples; and dashboard/docs navigation with an
+  OpenAPI fallback.
+
 ### Changed
+
+- Landing, dashboard, privacy, and docs copy now match enforced billing,
+  key-limit, free-fallback, shared-organization deletion, billing-record
+  retention, hosted-versus-self-hosted data handling, model-provider text
+  (not image) sending, benchmark, document coverage, retry, and Terms
+  version behavior. Paid plan intent survives OAuth to an explicit
+  confirmation, active-key limits appear in pricing, and Enterprise/support
+  claims are qualified.
 
 - Hosted per-minute rate limits are keyed per organization instead of
   per API key, so multiple keys and rotation overlap cannot multiply the
@@ -34,6 +54,9 @@ All notable changes to this project will be documented in this file.
   the dashboard shows payment-recovery guidance.
 - Completed checkouts for deleted organizations retry cancellation on
   failure instead of leaving an orphaned subscription billable.
+- Dashboard and docs regressions: Chromium now follows the Stripe billing
+  handoff, key actions stay reachable at mobile/tablet widths, and the docs
+  quickstart/Python/Node examples run against the documented flow.
 
 ## [0.6.2] - 2026-12-19
 

@@ -587,9 +587,15 @@
             <strong>How to exercise rights with Teneq:</strong> access and
             deletion are self-service in the dashboard (Account section).
             “Export data” downloads a JSON file with your account, sign-in
-            identities, organizations, API key names and prefixes (never the
+            identities, memberships, organizations (including shared
+            organizations you belong to), API key names and prefixes (never the
             secrets), usage counts, and audit events. “Delete account” removes
-            your account and its data immediately. For anything else —
+            your user and sign-in identities and deletes organizations where
+            you are the only member. In a shared organization your membership
+            is removed and the organization, its keys, and its data remain for
+            the other members; keys you created are reassigned. Deleting an
+            organization removes its local billing fields. Stripe retains its
+            billing records under its own terms (see section 4.4). For anything else —
             corrections, questions, or requests about someone else’s data —
             email <a href="mailto:legal@blitzid.io">legal@blitzid.io</a> with
             “Privacy request” in the subject, or write to the mailing address

@@ -34,6 +34,7 @@
     <link rel="preload" href="/static/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/static/app.css" />
     <script src="/static/app.js" defer></script>
+    {% block head %}{% endblock %}
   </head>
   <body class="{% block body_class %}{% endblock %}">
 {% block header %}

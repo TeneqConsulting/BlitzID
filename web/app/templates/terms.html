@@ -12,7 +12,7 @@
         <div class="container legal-copy">
           <h1>Terms of Service</h1>
           <p class="legal-copy__meta">
-            Last updated: 18 December 2026. Operated by Teneq Consulting LLC.
+            Last updated: {{ terms_updated }}. Version {{ terms_version }}. Operated by Teneq Consulting LLC.
           </p>
 
           <p class="lead">
@@ -243,8 +243,9 @@
             over the per-minute limit or the monthly quota are rejected and
             are not billed. Successful metered requests count toward the
             monthly quota; requests rejected by validation, rate limits, or
-            quota limits are not counted. Usage is counted per calendar month
-            and shown in the dashboard.
+            quota limits are not counted. The request quota resets at the start
+            of each calendar month (UTC) and when a new plan takes effect. The
+            dashboard shows the current quota separately from monthly usage history.
           </p>
           <p>
             <strong>Taxes.</strong> Prices exclude taxes, which Stripe
@@ -271,10 +272,10 @@
             <li>
               <strong>Failed payments.</strong> If a renewal payment fails, API
               access continues for a 3-day grace period while Stripe retries.
-              If payment is not resolved, API keys are suspended and access
-              stops until the payment method is updated. If the subscription
-              ends unpaid, your organization returns to the Free plan and its
-              keys stay valid within the Free plan limits.
+              While the subscription is past due after the grace period, API
+              access is suspended. If Stripe marks the subscription unpaid,
+              your organization runs under Free limits until paid access is
+              restored. If the subscription ends, the organization returns to Free.
             </li>
           </ul>
 
@@ -282,10 +283,8 @@
           <ul>
             <li>
               <strong>Plan changes.</strong> Upgrade or downgrade from the
-              dashboard; you are sent to Stripe to confirm. Upgrades take
-              effect immediately and are prorated; downgrades take effect at
-              the end of the current billing period. Stripe shows any price
-              adjustment before you confirm.
+              dashboard; you are sent to Stripe to confirm. Review the effective
+              date and any price adjustment Stripe presents before you confirm.
             </li>
             <li>
               <strong>Cancellation.</strong> Cancel any time through the
@@ -328,8 +327,7 @@
             rules. Outputs are a tool, not an identity determination, not
             legal advice, and not a substitute for your compliance obligations
             (including any KYC, AML, age-verification, or onboarding duties).
-            “You keep the rules” means exactly that: decisions and their
-            consequences are yours.
+             You are responsible for your decisions and their consequences.
           </p>
 
           <h2>12. Suspension and termination</h2>
@@ -521,7 +519,7 @@
           </ul>
 
           <p class="legal-copy__meta">
-            Last updated: 18 December 2026. Operated by Teneq Consulting LLC.
+            Last updated: {{ terms_updated }}. Version {{ terms_version }}. Operated by Teneq Consulting LLC.
           </p>
         </div>
       </section>

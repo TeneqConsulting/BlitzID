@@ -27,8 +27,13 @@ def pricing() -> RedirectResponse:
 @router.get("/login", response_class=HTMLResponse)
 def login(request: Request) -> Response:
     """Sign-in choices; signed-in users go straight to the dashboard."""
+    plan = request.query_params.get("plan")
+    intent = plan if plan in auth.PAID_PLAN_INTENTS else None
     if auth.is_signed_in(request):
-        return RedirectResponse("/dashboard", status_code=303)
+        target = (
+            f"/dashboard?plans=1&plan={intent}#plan-options" if intent else "/dashboard"
+        )
+        return RedirectResponse(target, status_code=303)
     return render_page(
         request,
         "login.html",
@@ -36,6 +41,9 @@ def login(request: Request) -> Response:
         signed_in=False,
         providers=request.app.state.oauth_providers,
         error=request.query_params.get("error"),
+        plan_intent=intent,
+        terms_version=auth.TERMS_VERSION,
+        terms_updated=auth.TERMS_UPDATED,
     )
 
 
@@ -48,7 +56,13 @@ def privacy(request: Request) -> HTMLResponse:
 @router.get("/terms", response_class=HTMLResponse)
 def terms(request: Request) -> HTMLResponse:
     """Published terms of service."""
-    return render_page(request, "terms.html", "terms")
+    return render_page(
+        request,
+        "terms.html",
+        "terms",
+        terms_version=auth.TERMS_VERSION,
+        terms_updated=auth.TERMS_UPDATED,
+    )
 
 
 @router.get("/account-deleted", response_class=HTMLResponse)

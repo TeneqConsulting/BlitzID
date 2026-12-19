@@ -2,18 +2,22 @@
 
 {% block title %}BlitzID API docs{% endblock %}
 {% block description %}Get started with the BlitzID API. See authentication, request examples, error responses, and the interactive OpenAPI reference.{% endblock %}
-
 {% block header %}{% endblock %}
 
 {% block body %}
     <main id="main" aria-label="API documentation" tabindex="-1">
-      <div id="api-reference-root"></div>
-      <noscript>
-        <p class="container docs-noscript">
-          The docs need JavaScript. Download
-          <a href="/openapi.json">openapi.json</a> instead.
+      <div class="container">
+        <p id="docs-fallback" class="docs-fallback" role="alert" hidden>
+          API reference unavailable. <a href="/openapi.json">OpenAPI schema</a> ·
+          <a href="https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md#hosted-quickstart">Integration guide</a>
         </p>
-      </noscript>
+        <noscript>
+          <p class="docs-fallback">The API reference requires JavaScript. <a href="/openapi.json">OpenAPI schema</a> ·
+            <a href="https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md#hosted-quickstart">Integration guide</a>
+          </p>
+        </noscript>
+      </div>
+      <div id="api-reference-root"></div>
     </main>
 
     <script src="/static/scalar.js"></script>

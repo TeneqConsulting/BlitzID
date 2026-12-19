@@ -137,50 +137,28 @@ Analyze identity documents and faces.
 
 ## Quickstart
 
-1. **Create an API key** in the dashboard. Self-hosted deployments need no key.
-2. **Check the API**
+Create an API key in the [dashboard](/dashboard), then follow the
+[hosted quickstart](https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md#hosted-quickstart).
 
-```bash
-curl https://api.blitzid.io/v1/health \\
-  -H "Authorization: Bearer $BLITZID_API_KEY"
-```
-
-3. **Submit an analysis** — one image or PDF, one or more types.
-
-```bash
-curl https://api.blitzid.io/v1/analyze \\
-  -F image=@id.jpg \\
-  -F types=face,mrz \\
-  -H "Authorization: Bearer $BLITZID_API_KEY"
-```
-
-4. **Poll the job** — a submit returns `202` with a `status_url`. The first
-   finished read returns the result; a second read returns `410`.
-
-```bash
-curl https://api.blitzid.io/v1/jobs/$JOB_ID \\
-  -H "Authorization: Bearer $BLITZID_API_KEY"
-```
+Submit an image or PDF to `POST /v1/analyze` and poll the returned `status_url`.
+Save the first `done` or `failed` response; later reads return `410`.
+`POST /v1/verify` is a separate endpoint for 1:1 face comparison.
 
 ## Authentication
 
-Hosted requests use `Authorization: Bearer <api key>`. Every job binds to the
-key's organization: another organization's key gets `404` for a job it does
-not own, before the result can be claimed or its state seen. Self-hosted
-deployments have no built-in auth; put them behind your own proxy.
+Hosted requests use `Authorization: Bearer <api key>`. Jobs are scoped to the
+key's organization. Self-hosted deployments do not require a key by default.
 
 ## Errors
 
 `400` bad upload or unavailable engine · `401` invalid key · `403` no active
 plan · `404` unknown job id · `410` result claimed or expired · `413` upload
-too large · `415` PDF on
-an image-only route · `422` invalid field or no usable face · `429` rate limit ·
-`503` queue, job, or challenge store unavailable (retry after `Retry-After`).
+too large · `415` PDF on an image-only route · `422` invalid field or no
+usable face · `429 rate_limited` or `429 auth_rate_limited` check the key if
+applicable and honor `Retry-After` · `429 quota_exceeded` wait for the budget
+reset or upgrade · `503` temporarily unavailable (retry with backoff and
+honor `Retry-After` when present).
 
-**Decisions stay yours.** Endpoints return signals and scores; choose your own
-thresholds and review policy.
-
-[Integration guide](https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md)
 """
 
 _UPLOAD_BODY_REFS: Mapping[str, str] = MappingProxyType(

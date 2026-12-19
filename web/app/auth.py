@@ -22,11 +22,17 @@ _LOG = logging.getLogger(__name__)
 _SESSION_USER = "user_id"
 _SESSION_ORG = "org_id"
 _SESSION_CSRF = "csrf_token"
+_SESSION_PLAN_INTENT = "plan_intent"
 
 CSRF_ERROR = "Invalid or missing CSRF token."
 
 #: Version recorded on accounts accepting the published Terms of Service.
-TERMS_VERSION = "2026-12-16"
+TERMS_VERSION = "2026-12-18"
+#: Human-readable date shown next to the version on sign-in and /terms.
+TERMS_UPDATED = "18 December 2026"
+
+#: Plans a landing-page intent may carry through OAuth into the dashboard.
+PAID_PLAN_INTENTS = frozenset({"starter", "pro"})
 
 
 class AuthError(RuntimeError):
@@ -199,6 +205,23 @@ def sign_out_session(request: Request) -> None:
     request.session.clear()
 
 
+def set_plan_intent(request: Request, plan: str | None) -> str | None:
+    """Remember a Starter/Pro selection across the OAuth round trip."""
+    if plan in PAID_PLAN_INTENTS:
+        request.session[_SESSION_PLAN_INTENT] = plan
+        return plan
+    request.session.pop(_SESSION_PLAN_INTENT, None)
+    return None
+
+
+def pop_plan_intent(request: Request) -> str | None:
+    """Remove and return the stored paid-plan intent, if valid."""
+    plan = request.session.pop(_SESSION_PLAN_INTENT, None)
+    if isinstance(plan, str) and plan in PAID_PLAN_INTENTS:
+        return plan
+    return None
+
+
 def current_session(request: Request, db: Session) -> SessionContext:
     """Resolve the signed-in user/org, or raise NotAuthenticated."""
     raw_user = request.session.get(_SESSION_USER)
@@ -252,7 +275,11 @@ def personal_org(db: Session, user: User) -> Organization:
 
 
 def _record_terms_acceptance(user: User) -> None:
-    """Record acceptance of the current Terms when not already recorded."""
+    """Record the Terms version actually presented on first acceptance.
+
+    Existing accounts keep the version they previously accepted; a later
+    sign-in must not silently overwrite it when the published Terms change.
+    """
     if user.terms_accepted_at is None:
         user.terms_accepted_at = utcnow()
         user.terms_version = TERMS_VERSION

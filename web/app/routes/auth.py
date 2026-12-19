@@ -17,6 +17,14 @@ _LOG = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _login_error(request: Request, error: str) -> RedirectResponse:
+    plan = auth.pop_plan_intent(request)
+    target = f"/login?error={error}"
+    if plan is not None:
+        target += f"&plan={plan}"
+    return RedirectResponse(target, status_code=303)
+
+
 @router.get("/auth/login/{provider}")
 async def start_oauth(provider: str, request: Request) -> Response:
     """Redirect to the provider's consent screen."""
@@ -24,11 +32,12 @@ async def start_oauth(provider: str, request: Request) -> Response:
     selected = configured.get(provider)
     if selected is None:
         raise HTTPException(status_code=404, detail="Unknown sign-in provider")
+    auth.set_plan_intent(request, request.query_params.get("plan"))
     try:
         return cast(Response, await selected.authorize_redirect(request))
     except Exception:
         _LOG.exception("OAuth start failed for %s", provider)
-        return RedirectResponse("/login?error=oauth", status_code=303)
+        return _login_error(request, "oauth")
 
 
 @router.get("/auth/callback/{provider}")
@@ -44,19 +53,23 @@ async def oauth_callback(
         profile = await selected.fetch_profile(request)
     except Exception:
         _LOG.exception("OAuth callback failed for %s", provider)
-        return RedirectResponse("/login?error=oauth", status_code=303)
+        return _login_error(request, "oauth")
     try:
         user, org = auth.provision_user(db, profile)
         db.commit()
     except auth.AuthError:
         db.rollback()
-        return RedirectResponse("/login?error=email", status_code=303)
+        return _login_error(request, "email")
     except Exception:
         db.rollback()
         _LOG.exception("Account provisioning failed")
-        return RedirectResponse("/login?error=oauth", status_code=303)
+        return _login_error(request, "oauth")
+    plan_intent = auth.pop_plan_intent(request)
     auth.sign_in_session(request, user, org)
-    return RedirectResponse("/dashboard", status_code=303)
+    target = "/dashboard"
+    if plan_intent is not None:
+        target = f"/dashboard?plans=1&plan={plan_intent}#plan-options"
+    return RedirectResponse(target, status_code=303)
 
 
 @router.post("/auth/logout")

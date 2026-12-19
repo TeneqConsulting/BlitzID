@@ -78,8 +78,8 @@ In Stripe's default Customer Portal configuration, enable **Switch plan** and
 add both configured monthly prices. Configure proration and effective timing
 there. **Compare plans** shows the available plans. Selecting **Switch to Pro**
 or **Switch to Starter** opens Stripe to confirm the change to the existing
-subscription. Downgrades keep existing keys and current-month usage; the lower
-limits apply once the plan change takes effect. **Manage billing** opens the
+subscription. Existing keys and calendar-month history are retained; a new
+quota window starts when the new limits take effect. **Manage billing** opens the
 portal for payment methods and invoices.
 
 Enable **Cancel subscriptions** in the default Stripe Customer Portal and
@@ -139,7 +139,7 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml \
   up -d postgres web
 # http://localhost:8001 — the migrate service applies migrations first
 
-# production shape (Coolify uses this file alone)
+# Local test of production settings (not the Coolify file)
 echo "SESSION_SECRET=$(openssl rand -hex 32)" >> .env
 echo "APP_BASE_URL=https://blitzid.io" >> .env
 docker compose -f docker-compose.yml up -d postgres web
@@ -160,26 +160,40 @@ Scalar bundle, and runs `alembic upgrade head` before Uvicorn.
 ## Deploy (Coolify)
 
 On a `v*` tag, `.github/workflows/docker.yml` builds and pushes
-`ghcr.io/malvavisc0/blitzid` and `ghcr.io/malvavisc0/blitzid-web`. To trigger
-a Coolify deployment after the push, set repository variable
+`ghcr.io/malvavisc0/blitzid` and `ghcr.io/malvavisc0/blitzid-web`. For a manual
+release, wait for both packages to publish, then set `BLITZID_IMAGE_TAG` to
+that release in Coolify and deploy. Leave `BLITZID_WEB_IMAGE_TAG` unset unless
+you intentionally pin it too. To trigger a Coolify deployment from CI, set
+the repository variable
 `COOLIFY_DEPLOY_ENABLED=true`, secrets `COOLIFY_WEBHOOK` (the full Coolify
 deploy hook URL, including its UUID) and `COOLIFY_TOKEN`, and optionally
-`PUBLIC_WEB_URL` if the site is not `https://blitzid.io`.
+`PUBLIC_WEB_URL` and `PUBLIC_API_URL` for non-default public origins. The hook
+does not set or update the Coolify image tag; arrange for the release tag to
+be set before the hook runs, or use the manual release path. CI checks both
+public endpoints for the expected release rather than accepting an old deployment.
 
 Use `docker-compose.coolify.yml` for the Coolify resource — a pull-only
-file that joins the external `coolify` network, publishes no host ports, and
+file that joins the external Caddy proxy network (`coolify` by default), publishes no host ports, and
 routes `BLITZID_WEB_DOMAIN` to `web:8080` and `BLITZID_API_DOMAIN` to
-`api:8000` through Coolify's Caddy labels. Enable **Raw Compose deployment**
+`api:8000` through Coolify's Caddy labels. On the target server, verify that
+the proxy is **Caddy**, not Coolify's default Traefik, and is attached to
+that network. Set `BLITZID_PROXY_NETWORK` only if the proxy uses a different
+existing network. Enable **Raw Compose deployment**
 so Coolify runs the file verbatim. Do not use `docker-compose.yml` (loopback
 host ports), `docker-compose.local.yml` (development mode plus no-charge
 preview billing), or `docker-compose.dev.yml`.
 
-Set `POSTGRES_PASSWORD`, `SESSION_SECRET`, `APP_BASE_URL`,
-`BLITZID_WEB_DOMAIN`, `BLITZID_API_DOMAIN`, and `BLITZID_IMAGE_TAG` to the
-release tag (the web image tag defaults to it). Keep
-`BLITZID_API_AUTH_REQUIRED=1` for the hosted API and add the OAuth, Stripe,
-and optional LLM/Langfuse variables. Make both GHCR packages public or run
-`docker login ghcr.io` on the server.
+Set `POSTGRES_PASSWORD` and `SESSION_SECRET` (generate each with
+`openssl rand -hex 32` for a fresh install), set `APP_BASE_URL` and
+`BLITZID_WEB_DOMAIN` to the same HTTPS web origin, and set
+`BLITZID_API_DOMAIN` to the API's HTTPS origin. `BLITZID_IMAGE_TAG` is required;
+use the published `v*` tag. Keep existing database credentials, session
+secret, and volume names on upgrades. The hosted file always enforces API
+keys and keeps Langfuse tracing off. Configure at least one OAuth provider
+for sign-in, all four Stripe variables for paid billing, and the optional
+`BLITZID_LLM_*` trio only for an approved hosted model endpoint. Verify
+the Stripe webhook and portal in test mode before enabling paid plans.
+Make both GHCR packages public or authenticate Coolify to GHCR.
 
 The file is capped for an 8 vCPU / 16 GB server: API 8g, Redis 2.5g,
 Postgres 2g, web 768m; add 4–8 GB swap because model loading peaks before

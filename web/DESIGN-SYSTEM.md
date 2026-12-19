@@ -6,15 +6,15 @@ pop", read this file instead. Source of truth for tokens is
 
 ## Brand
 
-- Ink navy (`--ink` #101828) carries structure. Use indigo (`--accent` #374db8)
+- Ink navy (`--ink` #101828) carries structure. Use indigo (`--accent` #3549ad)
   for links and primary actions on light surfaces, and soft blue
-  (`--accent-on-dark` #b7c9f4) for the wordmark, focus, and accents on navy.
-  Use muted blue (`--usage-accent` #50659f) for dashboard usage and indigo
+  (`--accent-on-dark` #c2d0fa) for the wordmark, focus, and accents on navy.
+  Use muted blue (`--usage-accent` #4d629b) for dashboard usage and indigo
   for plan selection. Keep teal for extracted data and active/success states,
   amber for warnings, and red for destructive actions.
 - All text is JetBrains Mono. One typeface is the identity — never introduce
   another family or a "modern" sans "for readability".
-- The voice is short and declarative ("We read the ID. You keep the rules.").
+- The voice is short and declarative ("ID documents to JSON.").
   Product-true over promotional. No aspirational marketing lines on app
   surfaces (`dashboard`, `login`, key pages): utility copy only.
 - The social card is `app/static/og.svg`. Rasterize it to `app/static/og.png`

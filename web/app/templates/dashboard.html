@@ -28,6 +28,61 @@
 </dl>
 {% endmacro %}
 
+{% macro key_table(rows, entitled, max_keys, permanent_keys, rotating_keys, csrf_token, show_actions=true) %}
+<div class="table-wrap">
+  <table class="app-table app-table--keys" aria-label="API keys">
+    <thead>
+      <tr>
+        <th scope="col">Name</th>
+        <th scope="col">Prefix</th>
+        <th scope="col">Created (UTC)</th>
+        <th scope="col">Last used (UTC)</th>
+        <th scope="col">Status</th>
+        <th scope="col"><span class="visually-hidden">Actions</span></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr{% if not row.active %} class="app-table__row--inactive"{% endif %}>
+        <td>
+          <span class="app-table__key-name">{{ row.key.name }}</span>
+          {% if row.role %}<span class="key-role{% if row.role == 'Old key' %} key-role--old{% else %} key-role--new{% endif %}">{{ row.role }}</span>{% endif %}
+          <code class="app-table__key-prefix"><span class="visually-hidden">Key prefix: </span>{{ row.key.prefix }}…</code>
+          {% if row.replaces %}<span class="app-table__key-relation">Replaces <code>blz_live_{{ row.replaces }}…</code></span>{% endif %}
+          <span class="app-table__mobile-meta">Created {{ row.created_at.strftime("%Y-%m-%d") }} (UTC)<br />Last used {{ row.last_used.strftime("%Y-%m-%d %H:%M") if row.last_used else "—" }}{% if row.last_used %} (UTC){% endif %}{% if row.expires_at %}<br />Expires <time datetime="{{ row.expires_at.isoformat() }}">{{ row.expires_at.strftime("%Y-%m-%d %H:%M:%S UTC") }}</time>{% endif %}{% if row.role == 'Old key' and row.replaced_by %}<br />Replaced by <code>{{ row.replaced_by }}…</code>{% endif %}</span>
+        </td>
+        <td><code>blz_live_{{ row.key.prefix }}…</code></td>
+        <td><code>{{ row.created_at.strftime("%Y-%m-%d") }}</code></td>
+        <td><code>{{ row.last_used.strftime("%Y-%m-%d %H:%M") if row.last_used else "—" }}</code></td>
+        <td>
+          <span class="status{% if row.status == 'Rotating' %} status--warning{% elif row.active and entitled %} status--on{% endif %}">{{ row.status }}</span>
+          {% if row.expires_at %}
+          <time class="key-expiry" datetime="{{ row.expires_at.isoformat() }}">Expires {{ row.expires_at.strftime("%Y-%m-%d %H:%M:%S UTC") }}</time>
+          {% endif %}
+          {% if row.role == "Old key" and row.replaced_by %}
+          <span class="key-replacement">Replaced by <code>blz_live_{{ row.replaced_by }}…</code></span>
+          {% endif %}
+        </td>
+        <td>
+          {% if show_actions and row.active %}
+          <div class="row-actions">
+            {% if entitled and not row.rotating and (max_keys is none or (permanent_keys <= max_keys and rotating_keys < max_keys)) %}
+            <form method="post" action="/dashboard/keys/{{ row.key.id }}/rotate" data-confirm="Rotate this API key? The old key keeps working for 24 hours, then expires.">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <button class="button button--secondary button--small" type="submit" title="Creates a replacement key; the old key keeps working for 24 hours">Rotate</button>
+            </form>
+            {% endif %}
+            <a class="button button--danger button--small" href="/dashboard?revoke={{ row.key.id }}#keys" aria-label="Revoke {{ row.key.name }}">Revoke</a>
+          </div>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endmacro %}
+
 {% block body %}
 
     <main id="main" class="app-main">
@@ -41,36 +96,72 @@
             {% endif %}
             <h1>{{ org.name }}</h1>
           </div>
-          <p class="app-heading__meta">Member since <time datetime="{{ user.created_at.strftime('%Y-%m') }}">{{ user.created_at.strftime('%B %Y') }}</time></p>
         </div>
+
+        {% set first_key_cta = entitled and not keys %}
+        <nav class="dashboard-nav" aria-label="Dashboard sections">
+          <a href="#keys">API keys</a>
+          {% if entitled %}<a href="#usage-title">Usage &amp; limits</a>{% endif %}
+          <a href="#api-activity">Activity</a>
+          <a href="#current-plan">Billing</a>
+          <a href="#account">Account</a>
+        </nav>
 
         {% if alert_at not in ("keys", "account") %}{% include "_dashboard_alerts.html" %}{% endif %}
 
-        {% if not can_checkout or entitled %}
+        {% if first_key_cta %}
+        <section class="app-panel first-key-panel" id="keys" aria-labelledby="first-key-title">
+          {% if alert_at == "keys" %}{% include "_dashboard_alerts.html" %}{% endif %}
+          <div>
+            <h2 id="first-key-title">Create your first API key</h2>
+            <p class="app-note">Save your key on the next screen. It’s shown only once.</p>
+          </div>
+          <form class="key-create" method="post" action="/dashboard/keys">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <label class="app-label" for="key-name">Key name <span class="app-meta">(optional)</span></label>
+            <div class="key-create__row">
+              <input class="app-input" id="key-name" name="name" maxlength="100" placeholder="Default" autocomplete="off" />
+              <button class="button button--primary" type="submit">Create API key</button>
+            </div>
+          </form>
+        </section>
+        {% endif %}
+
         <div class="app-overview{% if entitled %} app-overview--split{% endif %}">
           {% if entitled %}
           <section class="app-panel" aria-labelledby="usage-title">
             <div class="app-panel__head">
-              <h2 id="usage-title">Usage this month</h2>
-              {% if quota %}<span class="app-meta">Quota resets on the 1st (UTC)</span>{% endif %}
+              <h2 id="usage-title">Usage &amp; limits</h2>
             </div>
-            <p class="app-metric">
-              <strong>{{ "{:,}".format(used) }}</strong>
-              {% if quota %}of {{ "{:,}".format(quota) }} requests{% else %}requests (no limit){% endif %}
-            </p>
-            {% if quota %}
-            {% set quota_reached = used >= quota %}
-            <div class="usage-progress{% if quota_reached %} usage-progress--warning{% endif %}" role="meter" aria-valuenow="{{ [used, quota] | min }}" aria-valuemin="0" aria-valuemax="{{ quota }}" aria-label="Monthly quota used" aria-valuetext="{{ used }} of {{ quota }} requests used">
-              <span class="usage-progress__fill" style="width: {{ percent }}%"></span>
-            </div>
-            <p class="app-note{% if quota_reached %} app-note--warning{% endif %}">
-              {% if quota_reached %}Monthly quota reached.{% else %}{{ "{:,}".format(quota - used) }} requests remaining{% endif %}
-            </p>
-            {% endif %}
-            {% if usage_projection %}
-            <p class="app-meta">{{ usage_projection }}</p>
-            {% endif %}
-            <p class="app-meta">Counts successful metered requests (2xx); failed or rejected requests are not counted.</p>
+            <div class="usage-split">
+              <div>
+                 <p class="app-metric">
+                   <strong>{{ "{:,}".format(used) }}</strong>
+                   {% if quota %}/ {{ "{:,}".format(quota) }} requests{% else %}requests · no limit{% endif %}
+                </p>
+                {% if quota %}
+                {% set quota_reached = used >= quota %}
+                <div class="usage-progress{% if quota_reached %} usage-progress--warning{% endif %}" role="meter" aria-valuenow="{{ [used, quota] | min }}" aria-valuemin="0" aria-valuemax="{{ quota }}" aria-label="Current plan quota used" aria-valuetext="{{ used }} of {{ quota }} requests used">
+                  <span class="usage-progress__fill" style="width: {{ percent }}%"></span>
+                </div>
+                 <p class="usage-split__caption app-meta">
+                   <span{% if quota_reached %} class="app-note--warning"{% endif %}>{% if quota_reached %}Quota reached{% else %}{{ "{:,}".format(quota - used) }} left{% endif %}</span>
+                   <span>Resets <time datetime="{{ budget_reset.isoformat() }}">{{ budget_reset.strftime("%b %-d") }}</time></span>
+                 </p>
+                 {% endif %}
+                 {% if cancellation_ended %}
+                 <p class="app-meta">Quota may be approximate while Stripe confirms cancellation.</p>
+                 {% endif %}
+               </div>
+               {% if month_total != used %}
+               <p class="usage-split__month"><strong>{{ "{:,}".format(month_total) }}</strong> requests in {{ month_label }}</p>
+               {% endif %}
+             </div>
+             <details class="activity-details usage-details">
+               <summary>How usage is counted</summary>
+               {% if quota %}<p class="app-meta">Budget window starts <time datetime="{{ budget_start.isoformat() }}">{{ budget_start.strftime("%b %d, %Y") }}</time> (UTC). Resets <time datetime="{{ budget_reset.isoformat() }}">{{ budget_reset.strftime("%b %d, %Y") }}</time> at 00:00 UTC or when your plan changes.</p>{% endif %}
+               <p class="app-meta">Only successful metered requests count. Monthly history includes requests before a plan change.</p>
+             </details>
           </section>
           {% endif %}
 
@@ -90,27 +181,39 @@
             {% if cancel_at %}
             <p class="app-note app-note--warning">
               Plan {{ "ended" if cancellation_ended else "ends" }} <time datetime="{{ cancel_at.isoformat() }}">{{ cancel_at.strftime("%b %d, %Y at %H:%M UTC") }}</time>.
-              {% if cancellation_ended %}{{ "Existing keys keep working at Free limits." if entitled else "API access has stopped." }}
-              {% elif subscription_active %}Your plan won't renew.{% endif %}
+               {% if cancellation_ended %}Existing keys keep working at Free limits.
+               {% else %}Your keys will continue at Free limits.{% endif %}
             </p>
             {% endif %}
-            {% if org.subscription_status in ("past_due", "unpaid") and can_manage_billing and not cancellation_ended %}
-            <p class="app-note">Update your payment method{% if not entitled %} to restore API access{% endif %}.</p>
+            {% if org.subscription_status == "past_due" and not cancellation_ended %}
+              {% if grace_active and grace_until %}
+              <p class="app-note app-note--warning">
+                 Update your payment method by <time datetime="{{ grace_until.isoformat() }}">{{ grace_until.strftime("%b %d at %H:%M UTC") }}</time> to keep API access.
+              </p>
+              {% else %}
+              <p class="app-note app-note--warning">
+                 API keys are suspended. Update payment to restore access{% if can_cancel_plan %}, or cancel to return to Free{% endif %}.
+              </p>
+              {% endif %}
+            {% elif org.subscription_status == "unpaid" and not cancellation_ended %}
+            <p class="app-note app-note--warning">
+               Payment is overdue. Your keys use Free limits until you update your payment method.
+            </p>
             {% elif not entitled and not cancel_at %}
             <p class="app-note">
               <a href="mailto:hello@blitzid.io">Contact support</a> to restore API access.
             </p>
-            {% elif period_end and not cancel_at and not local_billing %}
-            <p class="app-note">Billing period ends <time datetime="{{ period_end.date().isoformat() }}">{{ period_end.strftime("%b %d, %Y") }}</time></p>
+             {% elif plan_name != "free" and period_end and not cancel_at and not local_billing %}
+             <p class="app-note">Period ends <time datetime="{{ period_end.date().isoformat() }}">{{ period_end.strftime("%b %d, %Y") }}</time></p>
             {% endif %}
             {% if limits and entitled and not confirming_preview_cancellation %}
             {{ plan_limits(limits, summary=true) }}
             {% endif %}
-            {% set show_compare_link = can_switch_plan and not comparing_plans %}
+            {% set show_compare_link = (can_switch_plan or can_checkout) and not comparing_plans and not billing_pending and not awaiting_checkout %}
             {% if confirming_preview_cancellation %}
             <div class="preview-cancellation">
               <h3 id="cancel-plan" tabindex="-1">Switch to the Free plan?</h3>
-              <p class="app-note">Your paid preview plan ends immediately and your account returns to the Free plan. Existing keys stay valid within Free limits.</p>
+               <p class="app-note">Free limits apply immediately. Your keys stay active.</p>
               <div class="row-actions">
                 <a class="button button--secondary" href="/dashboard#current-plan">Keep plan</a>
                 <form method="post" action="/billing/cancel">
@@ -119,15 +222,18 @@
                 </form>
               </div>
             </div>
-            {% elif show_compare_link or can_manage_billing or can_cancel_plan or org.plan == "enterprise" or plan_name == "free" %}
+            {% elif billing_pending %}
+            <div class="row-actions app-panel__actions">
+              <a class="button button--secondary" href="/dashboard?{{ request.url.query }}#current-plan">Refresh status</a>
+              <a class="button button--ghost" href="/dashboard#current-plan">Back to billing</a>
+            </div>
+            {% elif show_compare_link or can_manage_billing or can_cancel_plan or org.plan == "enterprise" %}
             <div class="row-actions app-panel__actions">
               {% if show_compare_link %}
               <a class="button button--soft" href="/dashboard?plans=1#plan-options">Compare plans</a>
               {% endif %}
               {% if can_manage_billing %}
               {{ billing_button(quiet=can_switch_plan) }}
-              {% elif plan_name == "free" %}
-              <a class="button button--primary" href="#plan-options">Upgrade plan</a>
               {% elif org.plan == "enterprise" %}
               <a class="button button--secondary" href="mailto:hello@blitzid.io?subject=BlitzID%20Enterprise">Contact sales</a>
               {% endif %}
@@ -145,55 +251,49 @@
             {% endif %}
           </section>
         </div>
-        {% endif %}
-
-        {% if comparing_plans or (can_checkout and not awaiting_checkout) %}
+        {% if comparing_plans %}
         <section class="plan-options" aria-labelledby="plan-options">
           <div class="app-panel__head">
             <div>
-              <h2 id="plan-options"{% if comparing_plans %} tabindex="-1"{% endif %}>{{ "Compare plans" if comparing_plans else "Choose a plan" }}</h2>
-              <p class="app-note">
-                {% if plan_name == "free" %}You're on the Free plan. Upgrade to Starter or Pro for higher limits.{% if local_billing %} No payment is taken in this preview.{% else %} Paid plans can be canceled anytime in Stripe.{% endif %}
-                {% elif org.subscription_status == "canceled" and can_manage_billing %}Your previous plan has ended. Choose a plan to restore API access.
-                {% elif comparing_plans %}
-                  {{ "Plan changes take effect immediately in this preview." if local_billing else "Stripe shows any price adjustment before you confirm." }}
-                {% elif local_billing %}Choose a monthly plan to get API access. No payment is taken in this preview.
-                {% else %}Choose a monthly plan to get API access. Cancel anytime in Stripe.{% endif %}
-              </p>
+              <h2 id="plan-options" tabindex="-1">Compare plans</h2>
+               {% if local_billing and not selected_plan %}<p class="app-note">Preview only. No payment required.</p>{% endif %}
             </div>
-            {% if comparing_plans %}
             <a class="app-meta" href="/dashboard#current-plan">Hide plans</a>
-            {% elif can_manage_billing %}
-            {{ billing_button(quiet=true) }}
-            {% endif %}
           </div>
+          {% if selected_plan %}
+          <div class="plan-confirm" role="status">
+             <p><strong>{{ selected_plan | capitalize }} selected.</strong> {% if local_billing %}Preview only. No payment required.{% elif can_switch_plan %}Stripe shows timing and price changes before you confirm.{% else %}No charge is made until you complete Stripe Checkout.{% endif %}</p>
+          </div>
+          {% endif %}
           <div class="plan-grid">
             {% for id, plan in plans.items() %}
-            {% set is_current = comparing_plans and id == org.plan %}
-            <article class="plan-card{% if is_current %} plan-card--current{% elif id == 'pro' %} plan-card--pro{% endif %}" aria-labelledby="plan-{{ id }}">
+            {% set is_current = id == plan_name %}
+            {% set is_selected = selected_plan == id %}
+            <article class="plan-card{% if is_current %} plan-card--current{% elif is_selected %} plan-card--selected{% elif id == 'pro' %} plan-card--pro{% endif %}" aria-labelledby="plan-{{ id }}">
               <h3 id="plan-{{ id }}">{{ id | capitalize }}</h3>
               <p class="app-metric"><strong>${{ plan.monthly_price_usd }}</strong> / month</p>
               {{ plan_limits(plan) }}
               {% if is_current %}
               <div class="plan-card__action"><p class="plan-card__current">Current plan</p></div>
               {% else %}
-              <form class="plan-card__action" method="post" action="{{ '/billing/change-plan' if comparing_plans else '/billing/checkout' }}">
+              <form class="plan-card__action" method="post" action="{{ '/billing/change-plan' if can_switch_plan else '/billing/checkout' }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <input type="hidden" name="plan" value="{{ id }}" />
-                <button class="button button--block {{ 'button--primary' if id == 'pro' else 'button--secondary' }}" type="submit">{{ "Switch to" if comparing_plans else ("Upgrade to" if plan_name == "free" else "Choose") }} {{ id | capitalize }}</button>
+                <button class="button button--block {{ 'button--primary' if (id == 'pro' or is_selected) else 'button--secondary' }}" type="submit">{% if is_selected %}{{ "Activate" if local_billing else ("Continue to Stripe Checkout for" if not can_switch_plan else "Switch to") }} {{ id | capitalize }}{% else %}{{ "Switch to" if can_switch_plan else ("Upgrade to" if plan_name == "free" else "Choose") }} {{ id | capitalize }}{% endif %}</button>
               </form>
               {% endif %}
             </article>
             {% endfor %}
           </div>
-          {% if comparing_plans and org.plan == "pro" %}
-          <p class="app-note">Your usage this month and existing keys carry over. Starter has lower limits.</p>
-          {% elif not comparing_plans %}
+           {% if plan_name == "pro" %}
+           <p class="app-note">Switching plans resets your quota, not your keys or history.</p>
+          {% elif comparing_plans %}
           <p class="app-note">Need Enterprise? <a href="mailto:hello@blitzid.io?subject=BlitzID%20Enterprise">Contact sales</a>.</p>
           {% endif %}
         </section>
         {% endif %}
 
+        {% if not first_key_cta %}
         {% set max_keys = limits.max_keys if limits else none %}
         {% set at_key_limit = entitled and max_keys is not none and active_keys >= max_keys %}
         <section class="app-panel" id="keys" aria-labelledby="keys-title">
@@ -213,7 +313,7 @@
           {% if key_to_revoke %}
           <div class="preview-cancellation key-confirm" role="group" aria-labelledby="revoke-key-title">
             <h3 id="revoke-key-title">Revoke “{{ key_to_revoke.name }}”?</h3>
-            <p class="app-note">Requests using this key will start failing immediately. This cannot be undone.</p>
+             <p class="app-note">This key stops working immediately. You can’t undo this.</p>
             <div class="row-actions">
               <a class="button button--secondary" href="/dashboard#keys">Keep key</a>
               <form method="post" action="/dashboard/keys/{{ key_to_revoke.id }}/revoke">
@@ -227,99 +327,46 @@
 
           {% if not entitled %}
           <p class="empty-state">
-            {% if active_keys %}Your keys are suspended. API requests return 403 until your plan is active again.
-            {% else %}An active plan is required to create API keys.{% endif %}
+             {% if active_keys %}Your keys are suspended. Check billing to restore access.
+             {% else %}Activate a plan to create keys.{% endif %}
           </p>
           {% elif at_key_limit %}
           <p class="empty-state">
-            {% if permanent_keys > max_keys %}You're over your plan's key limit. Revoke extra keys or wait for rotating keys to expire.
-            {% elif rotating_keys %}Your plan's key slots include {{ rotating_keys }} rotating {{ "key" if rotating_keys == 1 else "keys" }}. Wait for {{ "it" if rotating_keys == 1 else "them" }} to expire or revoke a key before adding another.
-            {% else %}To add another key, revoke an existing one. Use Rotate to replace a key.{% endif %}
+             {% if permanent_keys > max_keys %}You’re over your key limit. Revoke extra keys to free up a slot.
+             {% elif rotating_keys %}Revoke a key or wait for an old key to expire.
+             {% else %}Key limit reached. Rotate to replace or revoke to free a slot.{% endif %}
           </p>
-          {% else %}
+           {% else %}
           <form class="key-create" method="post" action="/dashboard/keys">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <label class="app-label" for="key-name">New key name</label>
-            <p class="app-meta key-create__hint" id="key-name-hint">Optional — leave blank to name it “Default”.</p>
+             <label class="app-label" for="key-name">New key name <span class="app-meta">(optional)</span></label>
             <div class="key-create__row">
-              <input class="app-input" id="key-name" name="name" maxlength="100" placeholder="e.g. Production" autocomplete="off" aria-describedby="key-name-hint" />
+               <input class="app-input" id="key-name" name="name" maxlength="100" placeholder="Default" autocomplete="off" />
               <button class="button button--primary" type="submit">Create key</button>
             </div>
           </form>
           {% endif %}
 
-          {% if keys %}
-          <div class="table-wrap">
-            <table class="app-table app-table--keys" aria-labelledby="keys-title">
-              <thead>
-                <tr>
-                  <th scope="col">Name</th>
-                  <th scope="col">Prefix</th>
-                  <th scope="col">Created (UTC)</th>
-                  <th scope="col">Last used (UTC)</th>
-                  <th scope="col">Status</th>
-                  <th scope="col"><span class="visually-hidden">Actions</span></th>
-                </tr>
-              </thead>
-              <tbody>
-                {% for row in keys %}
-                <tr{% if not row.active %} class="app-table__row--inactive"{% endif %}>
-                  <td>
-                    {{ row.key.name }}
-                    <code class="app-table__key-prefix"><span class="visually-hidden">Key prefix: </span>{{ row.key.prefix }}…</code>
-                    <span class="app-table__mobile-meta">Created {{ row.key.created_at.strftime("%Y-%m-%d") }} (UTC)<br />Last used {{ row.last_used.strftime("%Y-%m-%d %H:%M") if row.last_used else "—" }}{% if row.last_used %} (UTC){% endif %}</span>
-                  </td>
-                  <td><code>blz_live_{{ row.key.prefix }}…</code></td>
-                  <td><code>{{ row.key.created_at.strftime("%Y-%m-%d") }}</code></td>
-                  <td><code>{{ row.last_used.strftime("%Y-%m-%d %H:%M") if row.last_used else "—" }}</code></td>
-                  <td><span class="status{% if row.status == 'Rotating' %} status--warning{% elif row.active and entitled %} status--on{% endif %}">{{ row.status }}</span></td>
-                  <td>
-                    {% if row.active %}
-                    <div class="row-actions">
-                      {% if entitled and not row.rotating and (max_keys is none or (permanent_keys <= max_keys and rotating_keys < max_keys)) %}
-                      <form method="post" action="/dashboard/keys/{{ row.key.id }}/rotate" data-confirm="Rotate this API key? The old key keeps working for 24 hours, then expires.">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                        <button class="button button--secondary button--small" type="submit" title="Creates a replacement key; the old key keeps working for 24 hours">Rotate</button>
-                      </form>
-                      {% endif %}
-                      <a class="button button--danger button--small" href="/dashboard?revoke={{ row.key.id }}#keys" aria-label="Revoke {{ row.key.name }}">Revoke</a>
-                    </div>
-                    {% endif %}
-                  </td>
-                </tr>
-                {% endfor %}
-              </tbody>
-            </table>
-          </div>
-          <p class="app-meta">Rotate replaces a key; the old key keeps working for 24 hours before expiring.</p>
-          {% elif entitled %}
-          <p class="empty-state">No keys yet. Create one above.</p>
+          {% if active_key_rows %}
+          {{ key_table(active_key_rows, entitled, max_keys, permanent_keys, rotating_keys, csrf_token) }}
+           {% endif %}
+
+          {% if inactive_key_rows %}
+          <details class="inactive-keys">
+            <summary>Inactive keys ({{ inactive_key_rows | length }})</summary>
+            {{ key_table(inactive_key_rows, entitled, max_keys, permanent_keys, rotating_keys, csrf_token, false) }}
+          </details>
           {% endif %}
+
         </section>
+        {% endif %}
 
         <section class="app-panel" aria-labelledby="endpoints-title">
           <div class="app-panel__head">
             <h2 id="endpoints-title">Requests by endpoint</h2>
             <div class="app-meta">{{ month_label }} (UTC)</div>
           </div>
-          {% if used or endpoint_usage %}
-          {% if used %}
-          {% set peak = usage_series | max %}
-          <figure class="usage-trend">
-            <div class="usage-chart" role="img" aria-label="Daily successful metered requests this month">
-              {% for count in usage_series %}
-              <span class="usage-bar" style="--h: {{ (count / peak * 100) | round(1) }}%; --i: {{ loop.index0 }}" title="{{ usage_daily[loop.index0][0].strftime('%b %d') }}: {{ count }} requests"></span>
-              {% endfor %}
-            </div>
-            <ul class="visually-hidden">
-              {% for day, count in usage_daily %}
-              <li><time datetime="{{ day.isoformat() }}">{{ day.strftime('%b %d, %Y') }}</time>: {{ count }} requests</li>
-              {% endfor %}
-            </ul>
-            <figcaption class="app-meta">Daily requests (UTC)</figcaption>
-          </figure>
-          {% endif %}
-          {% if endpoint_usage %}
+           {% if endpoint_usage %}
           <div class="table-wrap">
             <table class="app-table" aria-labelledby="endpoints-title">
               <thead>
@@ -331,21 +378,15 @@
               <tbody>
                 {% for row in endpoint_usage %}
                 <tr>
-                  <td>
-                    <div class="endpoint-usage">
-                      <code>{{ row.endpoint }}</code>
-                      <span class="ep-bar" aria-hidden="true" style="--w: {{ (row.requests / (endpoint_usage[0].requests or 1) * 100) | round(1) }}%"></span>
-                    </div>
-                  </td>
+                   <td><code>{{ row.endpoint }}</code></td>
                   <td><code class="ep-count">{{ "{:,}".format(row.requests) }}</code></td>
                 </tr>
                 {% endfor %}
               </tbody>
             </table>
           </div>
-          {% endif %}
-          {% else %}
-          <p class="empty-state">No requests recorded this month.</p>
+           {% else %}
+           <p class="empty-state">No endpoint totals this month.</p>
           {% endif %}
         </section>
 
@@ -355,16 +396,35 @@
             <h2 id="activity-title">API activity</h2>
             <div class="app-meta">Last {{ window_days }} days (UTC)</div>
           </div>
-          {% if not activity.requests_total and not activity.analyses_total %}
+           {% if not activity.requests_total and not activity.analyses_total and not activity.metered_total %}
           <div class="activity-empty">
             <div>
               <h3>{% if activity.collection_start %}No activity in the last {{ window_days }} days{% else %}No data yet{% endif %}</h3>
-              <p class="app-meta">Request counts and analysis outcomes appear here as you use the API.</p>
             </div>
             <a class="button button--soft" href="/docs">Read the API docs</a>
-          </div>
-          {% else %}
-          {% if activity.deltas %}
+           </div>
+           {% else %}
+           <dl class="activity-metrics">
+             <div>
+               <dt>Recorded requests</dt>
+               <dd class="app-metric"><strong>{{ "{:,}".format(activity.requests_total) if activity.collection_start else '–' }}</strong></dd>
+             </div>
+             {% if activity.requests_total %}
+             <div>
+               <dt>Successful responses</dt>
+               <dd class="app-metric"><strong>{{ activity.success_share }}%</strong> {{ "{:,}".format(activity.success_count) }} of {{ "{:,}".format(activity.requests_total) }}</dd>
+             </div>
+             {% endif %}
+             <div>
+               <dt>Metered requests</dt>
+               <dd class="app-metric"><strong>{{ "{:,}".format(activity.metered_total) }}</strong></dd>
+             </div>
+             <div>
+               <dt>Jobs finished</dt>
+               <dd class="app-metric"><strong>{{ "{:,}".format(activity.analyses_total) if activity.collection_start else '–' }}</strong></dd>
+             </div>
+           </dl>
+           {% if activity.deltas %}
           <div class="delta-row">
             {% for chip in activity.deltas %}
             <span class="delta-chip{% if chip.tone == 'bad' %} delta-chip--bad{% endif %}">{{ chip.label }} <b>{{ chip.text }}</b></span>
@@ -372,62 +432,66 @@
             <span class="app-meta">vs previous {{ window_days }} days</span>
           </div>
           {% endif %}
-          <div class="activity-layout">
-            <div>
-            <div class="activity-trend">
-              <h3>Recorded requests</h3>
-              {% if activity.requests_total %}
-              <p class="app-metric"><strong>{{ "{:,}".format(activity.requests_total) }}</strong></p>
-              <ol class="activity-days" role="list" aria-label="Daily request counts (UTC)">
-                {% for day in activity.daily %}
-                <li class="activity-day{% if day.count is none %} activity-day--gap{% elif not day.count %} activity-day--zero{% endif %}{% if loop.last %} activity-day--today{% endif %}">
+           <div class="activity-trend">
+             <div class="activity-trend__head">
+               <h3>Daily activity</h3>
+               <ul class="activity-legend" role="list">
+                 <li class="activity-series--requests">Requests</li>
+                 <li class="activity-series--metered">Metered</li>
+                 <li class="activity-outcome--completed">Completed</li>
+                 <li class="activity-outcome--partial">Partial</li>
+                 <li class="activity-outcome--failed">Failed</li>
+               </ul>
+             </div>
+             <ol class="activity-days" role="list" aria-label="Daily requests, quota usage, and job outcomes (UTC)">
+                 {% for day in activity.daily %}
+                 {% set jobs = day.outcomes %}
+                 <li class="activity-day{% if day.count is none and not day.metered %} activity-day--gap{% endif %}{% if loop.last %} activity-day--today{% endif %}">
                   <time datetime="{{ day.date.isoformat() }}"{% if loop.last %} aria-current="date"{% endif %}>
                     <span aria-hidden="true">{{ 'Today' if loop.last else day.date.strftime('%a') ~ ' ' ~ day.date.day }}</span>
                     <span class="visually-hidden">{{ day.date.strftime('%B %d, %Y') }}:</span>
-                  </time>
-                  <span class="activity-day__count">
-                    {% if day.count is none %}<span aria-hidden="true">&ndash;</span><span class="visually-hidden">Before collection started</span>
-                    {% else %}{{ "{:,}".format(day.count) }}<span class="visually-hidden"> requests</span>{% endif %}
-                  </span>
-                  <span class="activity-day__plot" aria-hidden="true">
-                    <span class="activity-day__bar"{% if day.count %} style="--h: {{ day.count / activity.peak * 100 }}%"{% endif %}></span>
+                   </time>
+                   <span class="activity-day__count">
+                     {% if day.count is none and not day.metered %}<span aria-hidden="true">&ndash;</span><span class="visually-hidden">No activity data</span>
+                     {% else %}
+                     <span class="activity-series--requests">{{ "{:,}".format(day.count) if day.count is not none else '–' }}<span class="visually-hidden"> requests</span></span>
+                     <span class="activity-series--metered">{{ "{:,}".format(day.metered) }}<span class="visually-hidden"> metered requests</span></span>
+                     <span class="activity-series--jobs">{{ "{:,}".format(jobs.total) if jobs.covered else '–' }}<span class="visually-hidden"> jobs finished{% if jobs.covered %}: {{ jobs.completed }} completed, {{ jobs.partial }} partial, {{ jobs.failed }} failed{% endif %}</span></span>
+                     {% endif %}
+                   </span>
+                   <span class="activity-day__plot" aria-hidden="true">
+                     {% if day.count is not none or day.metered %}
+                     <span class="activity-day__bar activity-series--requests" style="--size: {{ (day.count or 0) / activity.peak * 100 }}%" title="{{ day.count if day.count is not none else 'No data' }} requests"></span>
+                     <span class="activity-day__bar activity-series--metered" style="--size: {{ day.metered / activity.peak * 100 }}%" title="{{ day.metered }} metered requests"></span>
+                     <span class="activity-day__bar activity-day__bar--jobs" style="--size: {{ jobs.total / activity.peak * 100 }}%">
+                       {% for row in activity.analysis_rows if jobs[row.outcome] %}
+                       <span class="activity-outcome--{{ row.outcome }}" style="flex-grow: {{ jobs[row.outcome] }}" title="{{ jobs[row.outcome] }} {{ row.label | lower }}"></span>
+                       {% endfor %}
+                     </span>
+                     {% endif %}
                   </span>
                 </li>
                 {% endfor %}
-              </ol>
-              {% if activity.daily[0].count is none %}<p class="app-meta activity-footnote">Dashes mark days before collection.</p>{% endif %}
-              {% else %}
-              <p class="app-meta">No requests recorded in this period.</p>
-              {% endif %}
-            </div>
-              {% if activity.requests_total %}
-              <div class="activity-health">
-                <h3>Successful responses (2xx)</h3>
-                <p class="app-metric"><strong>{{ activity.success_share }}%</strong> {{ "{:,}".format(activity.success_count) }} of {{ "{:,}".format(activity.requests_total) }}</p>
-                <p class="app-meta">Includes 202 job submissions counted when queued.</p>
-                <dl class="activity-rows">
-                  <div>
-                    <dt>Service errors (5xx)</dt>
-                    <dd><strong{% if activity.error_count %} class="activity-error-count"{% endif %}>{{ "{:,}".format(activity.error_count) }}</strong> <span class="app-meta">{{ activity.error_share }}%</span></dd>
-                  </div>
-                </dl>
-                {% if activity.callouts.service_errors %}
-                <p class="app-note app-note--warning">Service errors elevated{% if activity.callouts.service_error_pct is not none %} ({{ activity.callouts.service_error_pct }}% of requests){% endif %}.</p>
-                {% endif %}
-              </div>
-              {% endif %}
-            </div>
-            <div>
-              <details class="activity-details activity-outcomes-details">
-                <summary>Analysis outcomes{% if activity.analyses_total %} <span class="app-meta">{{ "{:,}".format(activity.analyses_total) }} {{ "job" if activity.analyses_total == 1 else "jobs" }} finished</span>{% endif %}</summary>
-                <div class="activity-outcomes">
-                  {% if activity.funnel.accepted or activity.funnel.terminal %}
-                  <p class="app-meta">{{ "{:,}".format(activity.funnel.accepted) }} submissions accepted &rarr; {{ "{:,}".format(activity.funnel.terminal) }} {{ "job" if activity.funnel.terminal == 1 else "jobs" }} finished{% if activity.funnel.in_flight %} &middot; {{ "{:,}".format(activity.funnel.in_flight) }} in flight{% endif %}</p>
-                  {% endif %}
+             </ol>
+           </div>
+           {% if activity.callouts.service_errors or activity.callouts.rate_limited or activity.callouts.quota_limited %}
+           <div class="activity-alerts">
+             {% if activity.callouts.service_errors %}
+             <p>Service errors elevated{% if activity.callouts.service_error_pct is not none %} ({{ activity.callouts.service_error_pct }}% of requests){% endif %}.</p>
+             {% endif %}
+             {% if activity.callouts.rate_limited %}
+             <p>Rate-limit hits: {{ activity.callouts.rate_limited }}. Space out requests.</p>
+             {% endif %}
+             {% if activity.callouts.quota_limited %}
+             <p>Quota-limit hits: {{ activity.callouts.quota_limited }}.{% if entitled %} See <a href="#usage-title">Usage &amp; limits</a>.{% endif %}</p>
+             {% endif %}
+           </div>
+           {% endif %}
+           <div class="activity-disclosures">
+               <details class="activity-details activity-outcomes-details"{% if not activity.requests_total %} open{% endif %}>
+                 <summary>Analysis outcomes</summary>
+                 <div class="activity-detail-body activity-outcomes">
                   {% if activity.analyses_total %}
-                  <div class="activity-outcomes__bar" aria-hidden="true">
-                    {% for row in activity.analysis_rows if row.count %}<span class="activity-outcome--{{ row.outcome }}" style="flex-grow: {{ row.count }}"></span>{% endfor %}
-                  </div>
                   <dl class="activity-outcomes__legend">
                     {% for row in activity.analysis_rows %}
                     <div class="activity-outcome--{{ row.outcome }}">
@@ -436,60 +500,50 @@
                     </div>
                     {% endfor %}
                   </dl>
-                  <ol class="activity-days activity-days--outcomes" role="list" aria-label="Daily job outcomes (UTC)">
-                    {% for day in activity.analysis_daily %}
-                    <li class="activity-day{% if not day.covered %} activity-day--gap{% elif not day.total %} activity-day--zero{% endif %}{% if loop.last %} activity-day--today{% endif %}">
-                      <time datetime="{{ day.date.isoformat() }}"{% if loop.last %} aria-current="date"{% endif %}>
-                        <span aria-hidden="true">{{ 'Today' if loop.last else day.date.strftime('%a') ~ ' ' ~ day.date.day }}</span>
-                        <span class="visually-hidden">{{ day.date.strftime('%B %d, %Y') }}:</span>
-                      </time>
-                      <span class="activity-day__count">
-                        {% if not day.covered %}<span aria-hidden="true">&ndash;</span><span class="visually-hidden">Before collection started</span>
-                        {% else %}{{ "{:,}".format(day.total) }}<span class="visually-hidden"> jobs</span>{% endif %}
-                      </span>
-                      <span class="activity-day__plot" aria-hidden="true">
-                        <span class="activity-day__bar activity-day__bar--stacked"{% if day.total and activity.analysis_peak %} style="--h: {{ day.total / activity.analysis_peak * 100 }}%"{% endif %}>
-                          {% for outcome in ("completed", "partial", "failed") if day[outcome] %}
-                          <span class="activity-outcome--{{ outcome }} activity-day__seg" style="flex-grow: {{ day[outcome] }}"></span>
-                          {% endfor %}
-                        </span>
-                      </span>
-                    </li>
-                    {% endfor %}
-                  </ol>
+                   <div class="table-wrap activity-outcomes__daily">
+                     <table class="app-table" aria-label="Job outcomes by day">
+                       <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Completed</th><th scope="col">Partial</th><th scope="col">Failed</th></tr></thead>
+                       <tbody>
+                         {% for day in activity.analysis_daily if day.covered and day.total %}
+                         <tr>
+                           <th scope="row"><time datetime="{{ day.date.isoformat() }}">{{ day.date.strftime('%b %-d') }}</time></th>
+                           <td>{{ "{:,}".format(day.completed) }}</td><td>{{ "{:,}".format(day.partial) }}</td><td>{{ "{:,}".format(day.failed) }}</td>
+                         </tr>
+                         {% endfor %}
+                       </tbody>
+                     </table>
+                   </div>
                   {% else %}
                   <p class="app-meta">No analyses finished in this period.</p>
                   {% endif %}
                 </div>
               </details>
-            </div>
-          </div>
-          {% if activity.requests_total %}
-          <details class="activity-details">
-            <summary>Request breakdown</summary>
-            <dl class="activity-rows">
+           {% if activity.requests_total %}
+           <details class="activity-details">
+             <summary>Request breakdown</summary>
+             <div class="activity-detail-body">
+             <dl class="activity-rows">
               {% for row in activity.request_rows %}
               <div>
                 <dt>{{ row.label }}</dt>
-                <dd><strong>{{ "{:,}".format(row.count) }}</strong></dd>
+                 <dd><strong>{{ "{:,}".format(row.count) }}</strong>{% if row.label == "Service errors (5xx)" %}<span class="app-meta">{{ activity.error_share }}%</span>{% endif %}</dd>
               </div>
               {% endfor %}
-            </dl>
-            <p class="app-meta">A 202 counts as a successful request when the job is queued, not when the analysis finishes.</p>
-            {% if activity.callouts.rate_limited %}
-            <p class="app-note">Rate-limit hits were rejected by the per-minute limit &mdash; spread load or ask about higher limits.</p>
-            {% endif %}
-            {% if activity.callouts.quota_limited %}
-            <p class="app-note app-note--warning">Monthly quota hits rejected requests until reset.</p>
-            {% endif %}
-          </details>
+             </dl>
+             <div class="activity-detail-notes">
+              {% if activity.accepted_submissions %}<p class="app-meta">Successful responses include {{ "{:,}".format(activity.accepted_submissions) }} accepted submissions (202).</p>{% endif %}
+             {% if activity.collection_start %}
+             <p class="app-meta">Earliest data: <time datetime="{{ activity.collection_start.isoformat() }}">{{ activity.collection_start.strftime('%b %d, %Y') }}</time> (UTC). Activity counts failed and limited requests too, but not job polls or health checks.</p>
+             {% endif %}
+              {% if activity.daily[0].count is none %}<p class="app-meta">Dashes mark days before collection.</p>{% endif %}
+             </div>
+             </div>
+           </details>
+           {% endif %}
+           </div>
           {% endif %}
-          {% endif %}
-          {% if activity.collection_start %}
-          <p class="app-meta activity-footnote">
-            Earliest data: <time datetime="{{ activity.collection_start.isoformat() }}">{{ activity.collection_start.strftime('%b %d, %Y') }}</time> (UTC).
-            Counts every authenticated outcome, including invalid and limited requests, so it can be higher than quota usage. Excludes job polls and health checks.
-          </p>
+           {% if activity.backlog %}
+           <p class="app-meta activity-footnote">{{ "{:,}".format(activity.backlog) }} in flight (retained history)</p>
           {% endif %}
         </section>
 
@@ -498,29 +552,24 @@
             <h2 id="account-title" tabindex="-1">Account</h2>
           </div>
           {% if alert_at == "account" %}{% include "_dashboard_alerts.html" %}{% endif %}
-          <p class="app-note">
-            Signed in as {{ user.email }}. Export everything stored about you as
-            JSON, or delete your account and its data.
-          </p>
+           <p class="app-note">Signed in as <strong>{{ user.email }}</strong></p>
           <div class="row-actions app-panel__actions">
-            <a class="button button--secondary" href="/dashboard/export">Export data</a>
+             <a class="button button--secondary" href="/dashboard/export">Download account data</a>
             <a class="button button--danger button--danger-quiet" href="/dashboard?delete=1#delete-account">Delete account</a>
           </div>
           {% if confirming_account_deletion %}
           <div class="account-delete">
             <h3 id="delete-account" tabindex="-1">Delete your account?</h3>
-            <p class="app-note">
-              This removes your user, sign-in identities, organizations where
-              you are the only member, every API key (they stop working
-              immediately), and usage and activity history. Billing records
-              are kept where the law requires (Privacy Notice, section 4.4).
-              This cannot be undone.
-            </p>
+             <ul class="account-delete__impact">
+               <li>Your account and any organization where you’re the only member will be deleted. Those keys stop working immediately.</li>
+               <li>Shared organizations keep their keys and data. Stripe keeps its <a href="/privacy">billing records</a>.</li>
+             </ul>
+             <p class="app-note">This cannot be undone.</p>
             <div class="row-actions">
               <a class="button button--secondary" href="/dashboard#account">Keep my account</a>
               <form method="post" action="/dashboard/delete">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                <button class="button button--danger-solid" type="submit" data-confirm="Delete your account and all its data? This cannot be undone.">Delete my account</button>
+                <button class="button button--danger-solid" type="submit">Delete my account</button>
               </form>
             </div>
           </div>

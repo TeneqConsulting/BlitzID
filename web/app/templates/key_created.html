@@ -17,23 +17,51 @@
         <section class="app-panel" aria-labelledby="new-key-title">
           <h2 id="new-key-title">{{ created_name }} — shown once</h2>
           <p class="app-note">
-            Store this key now. It will not be shown again, and it cannot be
-            recovered from the dashboard.
+            <strong>Save this key before leaving this page.</strong> It is
+            shown only once and cannot be recovered from the dashboard; if you
+            lose it, you must rotate the key to get a new secret.
           </p>
           <div class="key-display">
-            <pre class="key-value" id="new-key">{{ plaintext }}</pre>
+            <pre class="key-value" id="new-key" tabindex="0" aria-label="New API key, shown once">{{ plaintext }}</pre>
             <button class="button button--secondary" type="button" data-copy="new-key" aria-live="polite" hidden>Copy key</button>
           </div>
+          <p class="app-note key-copy-help" id="key-copy-help">
+            Copy button not working? Select the key text above and copy it
+            manually with Ctrl+C or Cmd+C.
+          </p>
           {% if rotated %}
-          <p class="app-note">The previous key keeps working for 24 hours, then expires.</p>
+          <p class="app-note">The previous key keeps working for 24 hours, then expires; its exact UTC expiry is shown under API keys.</p>
           {% endif %}
-          <noscript><p class="app-note">Select the key above and copy it manually.</p></noscript>
+          <noscript><p class="app-note">JavaScript is off: select the key above and copy it manually.</p></noscript>
           <p class="app-note">
             Use it as <code class="inline-code">Authorization: Bearer &lt;key&gt;</code>.
-            See the <a href="/docs">API docs</a>.
+            Read the <a href="/docs" target="_blank" rel="noreferrer">API docs (opens in a new tab)</a>.
           </p>
+
+          <section class="reveal-quickstart" aria-labelledby="reveal-quickstart-title">
+            <h3 id="reveal-quickstart-title">Try the public specimen</h3>
+            <p class="app-note">
+              Save the key first. Put it in an environment variable instead of
+              pasting it into shared commands, and use the public specimen:
+            </p>
+            <div class="code-block">
+              <button class="copy-button" type="button" data-copy="reveal-quickstart-code" aria-live="polite" hidden>Copy</button>
+              <pre id="reveal-quickstart-code" tabindex="0"><code>export BLITZID_API_BASE="${BLITZID_API_BASE:-https://api.blitzid.io}"
+export BLITZID_API_KEY="REPLACE_WITH_YOUR_KEY"
+curl -fsS -X POST "$BLITZID_API_BASE/v1/analyze" \
+  -H "Authorization: Bearer $BLITZID_API_KEY" \
+  -F "image=@td3_passport_specimen.jpg" -F "types=mrz"</code></pre>
+            </div>
+            <p class="app-note">
+              Download the public specimen from the
+              <a href="https://raw.githubusercontent.com/malvavisc0/blitzid/HEAD/images/td3_passport_specimen.jpg" target="_blank" rel="noreferrer">BlitzID repository (opens in a new tab)</a>.
+              The full submit, poll, and save flow is in the
+              <a href="https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md#hosted-quickstart" target="_blank" rel="noreferrer">integration guide (opens in a new tab)</a>.
+            </p>
+          </section>
+
           <div class="row-actions app-panel__actions">
-            <a class="button button--primary" href="/dashboard#keys">Back to API keys</a>
+            <a class="button button--primary" href="/dashboard#keys">I saved the key — back to API keys</a>
           </div>
         </section>
       </div>

@@ -253,8 +253,9 @@ page-size bounds, or an analysis whose engine is
 unavailable (`ocr`/`mrz` when the RapidOCR engine failed to start,
 `barcode` when the zxing-cpp engine failed to start, and
 `structured`/`consistency` when the OCR or LLM engine is unavailable),
-`413` above the upload cap, and `503` + `Retry-After` when the queue is
-full or Redis is down. Accepted jobs return `202`:
+`413` above the upload cap, and `503` when a required backend is
+unavailable or the queue is full. Back off and honor `Retry-After` when
+present. Accepted jobs return `202`:
 
 ```bash
 curl -F image=@id.jpg -F types=face,ocr localhost:8000/v1/analyze
@@ -350,9 +351,9 @@ confidences are illustrative):
 When the document carries a PDF417 barcode (a US/Canadian license back),
 `consistency` also gets `barcode_comparisons` rows comparing the
 barcode's fields (names, birth/expiry dates, sex, license number)
-against the printed side — and against the MRZ where both exist. A
-license back with no MRZ now reports its barcode rows instead of
-failing the section.
+against the printed side. The MRZ value is included when available but
+does not affect the barcode verdict. A license back with no MRZ still
+reports its barcode rows.
 
 On a US driver's-license back, a `barcode` section looks like this:
 
@@ -646,7 +647,7 @@ Compares one document's two data copies and its portrait photo.
 
 | Method | Description |
 |---|---|
-| `cross_check(structured, mrz=None, photo=None, barcode=None, today=None)` | Returns a `ConsistencyReport` of per-field verdicts: printed vs MRZ rows, photo-vs-document rows, and (when `barcode` is given) barcode-vs-printed/strip rows |
+| `cross_check(structured, mrz=None, photo=None, barcode=None, today=None)` | Returns a `ConsistencyReport` of per-field verdicts: printed vs MRZ rows, photo-vs-document rows, and (when `barcode` is given) barcode-vs-printed rows |
 | `document_photo(attributes)` | The document portrait's `FaceAttributes` (its highest-confidence face) for `cross_check`'s `photo`; None when no face was found |
 
 **`ConsistencyReport`** — frozen dataclass: `comparisons` (printed

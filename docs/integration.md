@@ -24,6 +24,47 @@ detection, tamper forensics on card artwork, cross-document joins, and
 eligibility policy stay yours. The data for the supported blocks comes
 back; the policy does not.
 
+## Hosted quickstart
+
+Create an API key in the [dashboard](https://blitzid.io/dashboard). With
+`curl` and `jq` installed, run this example using the public passport specimen.
+Keep your real key out of shared logs and examples.
+
+```bash
+export BLITZID_API_BASE="${BLITZID_API_BASE:-https://api.blitzid.io}"
+export BLITZID_API_KEY="REPLACE_WITH_YOUR_KEY"
+
+curl -fsS -o td3_passport_specimen.jpg \
+  https://raw.githubusercontent.com/malvavisc0/blitzid/HEAD/images/td3_passport_specimen.jpg
+
+curl -fsS -X POST "$BLITZID_API_BASE/v1/analyze" \
+  -H "Authorization: Bearer $BLITZID_API_KEY" \
+  -F "image=@td3_passport_specimen.jpg" \
+  -F "types=mrz" \
+  -o submitted.json
+
+STATUS_PATH="$(jq -er .status_url submitted.json)" || exit 1
+case "$STATUS_PATH" in
+  /v1/jobs/*) ;;
+  *) echo "Unexpected job status path" >&2; exit 1 ;;
+esac
+
+while :; do
+  curl -fsS -o result.json -H "Authorization: Bearer $BLITZID_API_KEY" \
+    "$BLITZID_API_BASE$STATUS_PATH" || exit 1
+  case "$(jq -r .status result.json)" in
+    done|failed) break ;;
+    queued|running) sleep 1 ;;
+    *) echo "Unexpected job status" >&2; exit 1 ;;
+  esac
+done
+
+jq . result.json
+```
+
+The first `done` or `failed` response claims the result. Save that response;
+later reads return `410`. Check each section for an error even if the job is `done`.
+
 ## For self-hosted admins
 
 ### Run the stack
@@ -32,7 +73,7 @@ Local installs need the `api` extra (`pip install blitzid[api]`); the
 Docker image already includes it.
 
 ```bash
-# Production shape (Coolify points here too): weight-free API image, no
+# Standard Compose stack: weight-free API image, no
 # host mounts. The one-shot models service populates the named
 # blitzid_models volume before api starts, and api mounts it read-write
 # so BLITZID_API_CROP_ALLOW_DOWNLOADS=1 can fetch missing crop weights.
@@ -65,10 +106,9 @@ before auth was enabled carry no owner and fail closed (`404`), so drain
 them before rollout: stop submissions, wait until the `jobs` counts in
 `GET /v1/health` reach zero, then wait out twice
 `BLITZID_API_JOB_TTL_SECONDS` so stale results expire. In Coolify,
-point the service at `docker-compose.yml` and set the variables below in
-its environment tab. Hosted deployments also need the website stack
-(`docker compose up -d`) so `migrate`, `postgres`, and the web key store are
-available; see [`../web/README.md`](../web/README.md) for those variables.
+use `docker-compose.coolify.yml`, which includes `migrate`, `postgres`, and
+the web key store and enforces API keys. See [`../web/README.md`](../web/README.md)
+for the Coolify settings and the required release tag.
 
 ### Configure it
 
@@ -216,14 +256,15 @@ Pick types per document:
 | Passport data page | `face,ocr,mrz,structured,consistency` |
 | ID card (back photographed) | `face,ocr,mrz,structured,consistency` |
 | ID card (front only) | `face,ocr,structured` (no code strip to read) |
-| Driver license (back photographed) | `face,ocr,barcode,structured` (no MRZ; the barcode-vs-print cross-check is not implemented yet) |
+| Driver license (back photographed) | `face,ocr,barcode,structured,consistency` (no MRZ; consistency cross-checks the barcode against the printed side) |
 | Driver license (front only) | `face,ocr,structured,attributes` (no barcode or MRZ on the front) |
 | Vehicle registration / insurance | `ocr,structured` |
 | Plate photo | `structured` |
 
-`consistency` needs an MRZ, so it does not apply to AAMVA
-barcode-only license backs yet. Analyses run as jobs so a slow LLM call
-never blocks your request thread. Poll `GET /v1/jobs/{job_id}` until
+`consistency` compares printed fields against the MRZ, the PDF417/AAMVA
+barcode, or both when present; a barcode-only license back reports
+`barcode_comparisons` rows rather than failing the section. Analyses run
+as jobs so a slow LLM call never blocks your request thread. Poll `GET /v1/jobs/{job_id}` until
 `status` is `done`, then store the body immediately: reading a result
 claims it, the next read gets `410 Gone`, and results expire after
 `BLITZID_API_JOB_TTL_SECONDS`. One job's sections share detection, OCR,
@@ -236,13 +277,42 @@ expect to map those names once.
 
 ### 5. Cross-check within each document
 
-The `consistency` section returns two blocks. `comparisons` holds one
-row per field shared by the printed text and the code strip:
-`document_number`, `date_of_birth`, `date_of_expiry`, `surname`,
-`given_names`, `sex`. `photo_comparisons` holds two rows: `age` (the
-birth date's exact age against the portrait's age band) and `sex` (the
-M/F/X marker against the predicted gender). Every row keeps both
-values and the model's confidence.
+The `consistency` section returns up to three row blocks, plus a
+`consistent` flag:
+
+- `comparisons`: one row per field shared by the printed text and the
+  code strip (`document_number`, `date_of_birth`, `date_of_expiry`,
+  `surname`, `given_names`, `sex`).
+- `photo_comparisons`: `age` (birth date's exact age against the
+  portrait's age band) and `sex` (M/F/X against the predicted gender).
+- `barcode_comparisons`: PDF417/AAMVA fields compared with the printed
+  visual zone, e.g. `date_of_birth`, `date_of_expiry`, `surname`,
+  `license_number`. The MRZ value is included when available but is not
+  used to decide the barcode row's verdict.
+  Empty when the document has no barcode.
+
+Every row keeps both values and the relevant confidence. A barcode-only
+license back without an MRZ still returns its barcode rows rather than
+failing the section. The excerpt below shows one barcode row; the other
+comparison rows are omitted.
+
+```json
+{
+  "consistency": {
+    "barcode_comparisons": [
+      {
+        "field": "license_number",
+        "verdict": "match",
+        "barcode_value": "D12345678",
+        "printed_value": "D12345678",
+        "printed_confidence": 0.93,
+        "mrz_value": null
+      }
+    ],
+    "consistent": true
+  }
+}
+```
 
 `verdict` is `match`, `partial`, `mismatch`, or `unavailable`. Names
 compare word by word and ignore order, so an extra surname word comes
@@ -251,9 +321,36 @@ is coarse and portraits age at issue time. An `X` sex marker comes
 back `partial`: a binary model cannot confirm it. No other face attribute
 is cross-checked; documents do not carry them.
 
-Treat the code strip as the trustworthy copy. It is machine-written
-and check-digit validated, while everything else has been through the
-camera and a model.
+Treat the MRZ or PDF417 record as the trustworthy copy. It is
+machine-written (and check-digit/AAMVA validated), while everything
+else has been through the camera and a model. The `barcode` section
+returns the parsed AAMVA record, for example:
+
+```json
+{
+  "barcode": {
+    "record": {
+      "jurisdiction": "636014",
+      "aamva_version": "08",
+      "family_name": "PUBLIC",
+      "given_name": "JOHN",
+      "birth_date": "1989-01-24",
+      "issue_date": "2013-06-04",
+      "expiry_date": "2035-01-31",
+      "sex": "M",
+      "license_number": "D12345678",
+      "height": "069 in",
+      "symbology": "PDF417"
+    }
+  }
+}
+```
+
+Face detection and antispoof are separate sections, not fields inside
+`face`: `face.faces[]` carries `bbox`, `confidence`, `landmarks`, and
+`crop_base64`; `antispoof.faces[]` carries `bbox`, `confidence`,
+`live_score`, and `spoof_score`. `POST /v1/verify` is a separate
+endpoint for 1:1 matching, not an `analyze` type.
 
 ### 6. Match the selfie to the document portrait
 
@@ -304,7 +401,10 @@ values come back normalized enough to compare directly.
 | `413` | Over `BLITZID_API_MAX_UPLOAD_MB` | Downscale before upload | "That photo is too large" |
 | `415` | PDF upload | Ask for a photo | "Take a photo instead of a file" |
 | `410` / `404` | Result claimed, expired, or unknown id | Store results at first read | (internal) |
-| `503` + `Retry-After` | Queue full or Redis down | Retry with backoff | "One moment, please try again" |
+| `429 rate_limited` + `Retry-After` | Per-minute rate limit | Retry after `Retry-After` | "One moment, please try again" |
+| `429 auth_rate_limited` | Too many invalid credentials | Check the key and honor `Retry-After` | "One moment, please try again" |
+| `429 quota_exceeded` | Monthly plan quota used | Wait for the budget reset or raise the plan limit; do not hot-loop | "Your monthly limit is reached" |
+| `503` | Queue or enforcement backend unavailable | Retry with backoff and honor `Retry-After` when present | "One moment, please try again" |
 | `503` on `/v1/crop` | DocAligner fallback weights are missing from the models volume and request-time downloads are disabled | Populate the volume via the Compose `models` service (or prefetch into the models dir) or set `BLITZID_API_CROP_ALLOW_DOWNLOADS=1` to fetch them into the writable volume | "A quick retry — our service is not ready" |
 | Document row `mismatch` | A misread character or an altered card | Retake, or human review with both values | "Let's double-check this document together" |
 | Photo row `mismatch` | The photo does not look like the document's person, or the model is wrong about a tricky portrait (artwork, heavy filters) | Human review. Never auto-reject on this alone | "Please take a fresh selfie in good light" |
@@ -328,11 +428,9 @@ the two crops, not a boolean.
 
 Read this before you promise a flow:
 
-- **Barcode-vs-print cross-check.** The `barcode` analysis decodes the
-  PDF417/AAMVA record on US and Canadian license backs, but the
-  `consistency` section does not compare it against the printed front
-  yet — the strongest tamper signal those cards have. It compares the
-  code strip (when the card has one) today.
+- **Barcode vs MRZ or portrait.** The `consistency` section compares the
+  PDF417/AAMVA record against printed fields. It does not score barcode
+  agreement with the MRZ or the portrait.
 - **Replay, edited frames, and generated faces.** The liveness block checks
   geometric motion only: digitally resizing a still portrait can satisfy
   `move_closer`, and independently selected faces are not identity-matched
