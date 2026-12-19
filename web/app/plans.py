@@ -47,7 +47,9 @@ PLANS: dict[str, Plan] = {
 
 #: Plans sold through Stripe Checkout and the Customer Portal.
 SELF_SERVE_PLANS = {
-    name: plan for name, plan in PLANS.items() if plan.monthly_price_usd
+    name: plan
+    for name, plan in PLANS.items()
+    if name != FREE_PLAN and plan.monthly_price_usd is not None
 }
 
 #: Plans shown on the public pricing section, free tier included.

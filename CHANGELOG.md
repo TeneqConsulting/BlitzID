@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Subscription events that end or leave a paid subscription unusable no
+  longer clear an Enterprise organization's plan; self-serve
+  organizations still return to the Free plan.
+- The local compose overlay no longer publishes the API on `0.0.0.0:17800`,
+  which duplicated the loopback `BLITZID_API_HOST_PORT` mapping and
+  clashed with the dev stack's port. The host port comes from
+  `BLITZID_API_HOST_PORT` as documented.
+- The dev compose stack binds its host ports to loopback only, matching
+  the deploy stack's no-TLS posture.
+- The Free-plan dashboard note no longer says "Cancel anytime in Stripe":
+  the Free plan is not billed and has nothing to cancel.
+
 ## [0.6.1] - 2026-12-18
 
 ### Added

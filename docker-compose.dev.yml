@@ -45,8 +45,9 @@ services:
     ports:
       # Uncommon host port: 8000 is taken by unrelated local stacks
       # (e.g. the `morphik` container). The container keeps 8000 so the
-      # image healthcheck and the deploy compose stay unchanged.
-      - "17800:8000"
+      # image healthcheck and the deploy compose stay unchanged. Bound to
+      # loopback like the deploy stack: nothing here terminates TLS.
+      - "127.0.0.1:17800:8000"
     env_file:
       - path: .env
         required: false
@@ -125,8 +126,8 @@ services:
     ports:
       # Uncommon host port to avoid clashes with the usual 8080 users;
       # the container keeps the image default so its image healthcheck
-      # (curl on 8080) stays valid.
-      - "17847:8080"
+      # (curl on 8080) stays valid. Loopback only.
+      - "127.0.0.1:17847:8080"
     environment:
       # Qwythos-9B-v2, MTP Q5_K_M. Qwen3.5-based reasoning model run in
       # non-thinking mode (REASONING=off) so it answers directly; greedy

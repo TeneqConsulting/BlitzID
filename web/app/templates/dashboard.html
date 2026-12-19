@@ -153,7 +153,7 @@
             <div>
               <h2 id="plan-options"{% if comparing_plans %} tabindex="-1"{% endif %}>{{ "Compare plans" if comparing_plans else "Choose a plan" }}</h2>
               <p class="app-note">
-                {% if org.plan == "free" %}You're on the Free plan. Upgrade to Starter or Pro for higher limits.{% if local_billing %} No payment is taken in this preview.{% else %} Cancel anytime in Stripe.{% endif %}
+                {% if org.plan == "free" %}You're on the Free plan. Upgrade to Starter or Pro for higher limits.{% if local_billing %} No payment is taken in this preview.{% else %} Paid plans can be canceled anytime in Stripe.{% endif %}
                 {% elif org.subscription_status == "canceled" and can_manage_billing %}Your previous plan has ended. Choose a plan to restore API access.
                 {% elif comparing_plans %}
                   {{ "Plan changes take effect immediately in this preview." if local_billing else "Stripe shows any price adjustment before you confirm." }}

@@ -26,7 +26,10 @@ CHECKOUT_BLOCKING_STATUSES = ACTIVE_STATUSES | {"past_due"}
 _CLOSED_SUBSCRIPTION_STATUSES = frozenset(
     {"canceled", "incomplete", "incomplete_expired"}
 )
-_ENDED_SUBSCRIPTION_STATUSES = _CLOSED_SUBSCRIPTION_STATUSES | {"unpaid"}
+#: Statuses where the subscription grants no paid access: ended, unpaid,
+#: or still waiting for a first payment to settle. They return
+#: self-serve organizations to the free plan instead of locking them out.
+_UNUSABLE_SUBSCRIPTION_STATUSES = _CLOSED_SUBSCRIPTION_STATUSES | {"unpaid"}
 
 
 class BillingUnavailable(RuntimeError):
@@ -381,7 +384,7 @@ class StripeBilling:
         )
 
 
-def _downgrade_to_free(org: Organization) -> None:
+def downgrade_to_free(org: Organization) -> None:
     """Return an organization to the free plan after a subscription ends."""
     org.plan = FREE_PLAN
     org.subscription_status = "free"
@@ -394,8 +397,8 @@ def apply_subscription(
     org: Organization, snapshot: SubscriptionSnapshot, settings: Settings
 ) -> None:
     """Copy a Stripe subscription snapshot onto the local organization."""
-    if snapshot.status in _ENDED_SUBSCRIPTION_STATUSES:
-        _downgrade_to_free(org)
+    if snapshot.status in _UNUSABLE_SUBSCRIPTION_STATUSES and org.plan != "enterprise":
+        downgrade_to_free(org)
         return
     plan = plan_for_price(snapshot.price_id, settings)
     org.subscription_status = snapshot.status

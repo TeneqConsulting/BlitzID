@@ -18,11 +18,12 @@ from app.billing import (
     BillingUnavailable,
     can_cancel_plan,
     can_switch_plan,
+    downgrade_to_free,
     local_billing_enabled,
 )
 from app.db import get_db
 from app.models import utcnow
-from app.plans import FREE_PLAN, SELF_SERVE_PLANS
+from app.plans import SELF_SERVE_PLANS
 
 _LOG = logging.getLogger(__name__)
 
@@ -154,10 +155,7 @@ def cancel_plan(
         # Only a local, non-production preview can take this branch.
         if not confirm_preview:
             return RedirectResponse("/dashboard?cancel=1#cancel-plan", status_code=303)
-        ctx.org.plan = FREE_PLAN
-        ctx.org.subscription_status = "free"
-        ctx.org.current_period_end = None
-        ctx.org.grace_until = None
+        downgrade_to_free(ctx.org)
         db.commit()
         request.app.state.key_cache.invalidate_org(str(ctx.org.id))
         return RedirectResponse("/dashboard?billing=preview-canceled", status_code=303)

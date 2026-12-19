@@ -115,7 +115,7 @@ def _billing_result_notice(
     """Notice and tone for a checkout or billing return."""
     checkout = query.get("checkout")
     if checkout == "success":
-        if context["entitled"] and not context["awaiting_checkout"]:
+        if not context["awaiting_checkout"]:
             return "Your plan is active.", "ok"
         return "Stripe is confirming your subscription. Refresh in a moment.", "warning"
     return _billing_query_notice(query, context) or _CHECKOUT_NOTICES.get(
