@@ -29,7 +29,7 @@ __all__ = ["CornerPoints", "DocAlignerCornerDetector"]
 
 DOCALIGNER_MODEL_FILENAME = "docaligner_fastvit_t8.onnx"
 DOCALIGNER_MODEL_URL = (
-    "https://docsaid.org/downloads/docaligner/950070fd4a46e25d/"
+    "https://github.com/DocsaidLab/DocAligner/releases/download/1.1.1/"
     "fastvit_t8_h_e_bifpn_256_fp32.onnx"
 )
 DOCALIGNER_MODEL_SHA256 = (

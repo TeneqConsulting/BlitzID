@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- DocAligner weights download from the official GitHub release asset
+  instead of the rate-limited docsaid.org endpoint.
 - When a paid subscription's period ends before the subscription events
   land, existing keys keep working at the Free plan's limits instead of
   returning 403 until the webhook arrives; the dashboard says so.
