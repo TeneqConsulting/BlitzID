@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.entitlement import ACTIVE_STATUSES, entitled
+from app.entitlement import ACTIVE_STATUSES, entitled, subscription_over
 from app.models import Organization, aware_utc
 from app.plans import FREE_PLAN, PLANS, SELF_SERVE_PLANS
 
@@ -57,19 +57,35 @@ class BillingEvent:
 
 
 def is_entitled(org: Organization, now: datetime | None = None) -> bool:
-    """Whether the organization may create/use API keys right now."""
-    if org.plan == FREE_PLAN:
-        return True
+    """Whether the organization may create/use API keys right now.
+
+    Mirrors the API's cached-key check (``src/blitzid/api/_auth.py``);
+    ``tests/test_api_auth.py`` keeps the two implementations in sync.
+    """
     now = now or datetime.now(UTC)
-    if org.plan not in PLANS:
-        return False
     return entitled(
+        org.plan,
         org.subscription_status,
         aware_utc(org.cancel_at),
         aware_utc(org.grace_until),
         aware_utc(org.current_period_end),
         now,
     )
+
+
+def assign_plan(org: Organization, plan: str) -> None:
+    """Set the organization's plan, stamping when the new plan takes effect."""
+    if org.plan != plan:
+        org.plan = plan
+        org.plan_changed_at = datetime.now(UTC)
+
+
+def can_checkout(org: Organization, now: datetime | None = None) -> bool:
+    """Whether a new Stripe checkout may start for this organization."""
+    if org.subscription_status not in CHECKOUT_BLOCKING_STATUSES:
+        return True
+    now = now or datetime.now(UTC)
+    return subscription_over(org.subscription_status, aware_utc(org.cancel_at), now)
 
 
 def plan_for_price(price_id: str | None, settings: Settings) -> str | None:
@@ -386,7 +402,7 @@ class StripeBilling:
 
 def downgrade_to_free(org: Organization) -> None:
     """Return an organization to the free plan after a subscription ends."""
-    org.plan = FREE_PLAN
+    assign_plan(org, FREE_PLAN)
     org.subscription_status = "free"
     org.current_period_end = None
     org.cancel_at = None
@@ -405,14 +421,14 @@ def apply_subscription(
     org.current_period_end = snapshot.current_period_end
     org.cancel_at = snapshot.cancel_at
     if plan is not None:
-        org.plan = plan
+        assign_plan(org, plan)
     elif org.plan != "enterprise":
         _LOG.error(
             "Unknown Stripe price %s for organization %s; clearing plan",
             snapshot.price_id,
             org.id,
         )
-        org.plan = "none"
+        assign_plan(org, "none")
         org.grace_until = None
     if snapshot.status == "past_due" and org.grace_until is None:
         org.grace_until = datetime.now(UTC) + GRACE_PERIOD

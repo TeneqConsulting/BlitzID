@@ -13,10 +13,11 @@ from sqlalchemy.orm import Session
 
 from app import auth
 from app.billing import (
-    CHECKOUT_BLOCKING_STATUSES,
     BillingError,
     BillingUnavailable,
+    assign_plan,
     can_cancel_plan,
+    can_checkout,
     can_switch_plan,
     downgrade_to_free,
     local_billing_enabled,
@@ -54,12 +55,12 @@ def start_checkout(
     if plan not in SELF_SERVE_PLANS:
         return RedirectResponse("/dashboard?error=choose-plan", status_code=303)
     db.refresh(ctx.org, with_for_update=True)
-    if ctx.org.subscription_status in CHECKOUT_BLOCKING_STATUSES:
+    if not can_checkout(ctx.org):
         return RedirectResponse("/dashboard?error=already", status_code=303)
     gateway = request.app.state.billing
     settings = request.app.state.settings
     if local_billing_enabled(ctx.org, gateway, settings):
-        ctx.org.plan = plan
+        assign_plan(ctx.org, plan)
         ctx.org.subscription_status = "active"
         ctx.org.current_period_end = utcnow() + timedelta(days=30)
         ctx.org.cancel_at = None
@@ -121,7 +122,7 @@ def change_plan(
     customer_id = ctx.org.stripe_customer_id
     if not customer_id:
         # can_switch_plan allows this only for local, non-production accounts.
-        ctx.org.plan = plan
+        assign_plan(ctx.org, plan)
         db.commit()
         request.app.state.key_cache.invalidate_org(str(ctx.org.id))
         return RedirectResponse("/dashboard?checkout=local-change", status_code=303)

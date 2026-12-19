@@ -24,7 +24,7 @@ from datetime import datetime
 from itertools import combinations
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import cv2
 import numpy as np
@@ -581,24 +581,43 @@ def _ink_band_rects(img: NDArray[np.uint8]) -> list[tuple[int, int, int, int]]:
     ink = closed.sum(axis=1, dtype=np.int64)
     active = ink >= max(3, int(0.02 * width))
     minimum = max(60.0, _STRIP_MIN_WIDTH_FRACTION * width)
+    return _active_row_bands(closed, active, top, minimum)[-3:]
+
+
+def _active_row_bands(
+    closed: NDArray[Any],
+    active: NDArray[np.bool_],
+    top: int,
+    minimum: float,
+) -> list[tuple[int, int, int, int]]:
+    """Rectangles for the horizontal runs of ink-active rows."""
     bands: list[tuple[int, int, int, int]] = []
     start = None
     for index, on in enumerate(active):
         if on and start is None:
             start = index
         elif not on and start is not None:
-            if index - start >= 6:
-                cols = np.where(closed[start:index].any(axis=0))[0]
-                if cols.size and cols[-1] - cols[0] >= minimum:
-                    bands.append(
-                        (int(cols[0]), top + start, int(cols[-1]), top + index)
-                    )
+            bands.extend(
+                _wide_band(closed[start:index], top + start, top + index, minimum)
+            )
             start = None
-    if start is not None and len(active) - start >= 6:
-        cols = np.where(closed[start:].any(axis=0))[0]
-        if cols.size and cols[-1] - cols[0] >= minimum:
-            bands.append((int(cols[0]), top + start, int(cols[-1]), top + len(active)))
-    return bands[-3:]
+    if start is not None:
+        bands.extend(
+            _wide_band(closed[start:], top + start, top + len(active), minimum)
+        )
+    return bands
+
+
+def _wide_band(
+    rows: NDArray[Any], top: int, bottom: int, minimum: float
+) -> list[tuple[int, int, int, int]]:
+    """The rectangle for one ink row-run, when it is wide enough to be a strip."""
+    if bottom - top < 6:
+        return []
+    cols = np.where(rows.any(axis=0))[0]
+    if cols.size and cols[-1] - cols[0] >= minimum:
+        return [(int(cols[0]), top, int(cols[-1]), bottom)]
+    return []
 
 
 class MRZReader:

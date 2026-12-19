@@ -351,6 +351,28 @@ def _run_consistency(
             "consistency analysis requires the initialized OCR and LLM "
             "engines (BLITZID_LLM_* config) plus the MRZ or barcode engine"
         )
+    mrz, barcode = _read_code_copies(img, engines, memo)
+    photo = None
+    if engines.attribute_reader is not None:
+        photo = document_photo(_read_attributes(img, engines, memo))
+    report = cross_check(
+        _read_structured(img, engines, memo),
+        mrz=mrz,
+        photo=photo,
+        barcode=barcode,
+    )
+    return asdict(report)
+
+
+def _read_code_copies(
+    img: np.ndarray, engines: Engines, memo: dict[str, Any]
+) -> tuple[MRZRecord | None, BarcodeRecord | None]:
+    """Read the MRZ and barcode copies, failing when neither is readable.
+
+    A failed MRZ parse is tolerated when the barcode engine is
+    available and the barcode decodes; when neither copy is usable the
+    precise MRZ error surfaces, else the generic requirement.
+    """
     mrz: MRZRecord | None = None
     mrz_error: BlitzIDError | None = None
     if engines.mrz_reader is not None:
@@ -365,21 +387,10 @@ def _run_consistency(
         except BlitzIDError:
             barcode = None
     if mrz is None and barcode is None:
-        # Neither machine-readable copy is usable; surface the precise
-        # MRZ error when there was one, else the generic requirement.
         if mrz_error is not None:
             raise mrz_error
         raise ModelError("consistency analysis requires a readable MRZ or barcode")
-    photo = None
-    if engines.attribute_reader is not None:
-        photo = document_photo(_read_attributes(img, engines, memo))
-    report = cross_check(
-        _read_structured(img, engines, memo),
-        mrz=mrz,
-        photo=photo,
-        barcode=barcode,
-    )
-    return asdict(report)
+    return mrz, barcode
 
 
 _SECTION_RUNNERS: Mapping[

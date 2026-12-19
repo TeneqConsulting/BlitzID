@@ -21,12 +21,14 @@ from app.billing import (
     ACTIVE_SUBSCRIPTION_STATUSES,
     CHECKOUT_BLOCKING_STATUSES,
     can_cancel_plan,
+    can_checkout,
     can_manage_billing,
     can_switch_plan,
     is_entitled,
     local_billing_enabled,
 )
 from app.db import get_db
+from app.entitlement import budget_since, effective_plan
 from app.keys import (
     generate_api_key,
     is_active,
@@ -287,21 +289,29 @@ def _dashboard_context(
     org = ctx.org
     settings = request.app.state.settings
     gateway = request.app.state.billing
-    limits = limits_for(org.plan)
+    effective = effective_plan(
+        org.plan, org.subscription_status, aware_utc(org.cancel_at), now
+    )
+    limits = limits_for(effective)
     cancel_at = aware_utc(org.cancel_at)
     usage_series = _usage_series(db, org.id, now.date())
     endpoint_usage = _endpoint_usage(db, org.id, now.date())
     activity = build_activity_summary(db, org.id, now.date())
-    used = sum(usage_series)
+    usage_days = [
+        now.date().replace(day=1) + timedelta(days=offset)
+        for offset in range(len(usage_series))
+    ]
+    since = budget_since(aware_utc(org.plan_changed_at), cancel_at, now)
+    used = sum(
+        count
+        for day, count in zip(usage_days, usage_series, strict=True)
+        if day >= since
+    )
     quota = limits.request_quota if limits else 0
     percent = min(100, round(used * 100 / quota)) if quota else 0
     entitled = is_entitled(org, now)
     rows = _key_rows(keys, now, entitled)
     active_keys, permanent_keys, rotating_keys = _key_counts(rows)
-    usage_days = [
-        now.date().replace(day=1) + timedelta(days=offset)
-        for offset in range(len(usage_series))
-    ]
     return {
         "org": org,
         "user": ctx.user,
@@ -311,9 +321,10 @@ def _dashboard_context(
             org.subscription_status in ACTIVE_SUBSCRIPTION_STATUSES
             or org.plan == FREE_PLAN
         ),
+        "plan_name": effective,
         "limits": limits,
         "plans": SELF_SERVE_PLANS,
-        "can_checkout": org.subscription_status not in CHECKOUT_BLOCKING_STATUSES,
+        "can_checkout": can_checkout(org, now),
         "can_switch_plan": can_switch_plan(org, gateway, settings),
         "can_manage_billing": can_manage_billing(org, gateway),
         "can_cancel_plan": can_cancel_plan(org, gateway, settings),

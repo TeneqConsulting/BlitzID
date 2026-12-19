@@ -19,7 +19,7 @@ import hmac
 import importlib
 import json
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, cast
 
 import redis
@@ -110,13 +110,36 @@ def _as_utc(value: Any) -> datetime | None:
 #: Mirrors ``web/app/entitlement.py`` — kept in sync by the contract test.
 _RENEWAL_BUFFER = timedelta(hours=1)
 
+#: Statuses where the subscription grants no paid access: ended, unpaid,
+#: or still waiting for a first payment to settle.
+_UNUSABLE_STATUSES = frozenset(
+    {"canceled", "incomplete", "incomplete_expired", "unpaid"}
+)
 
-def _entitled(record: dict[str, Any], now: datetime) -> bool:
+
+def _subscription_over(status: Any, cancel_at: datetime | None, now: datetime) -> bool:
+    """Whether no usable paid subscription remains."""
+    return (cancel_at is not None and cancel_at <= now) or status in _UNUSABLE_STATUSES
+
+
+def _effective_plan(record: dict[str, Any], now: datetime) -> str:
+    """Plan to serve right now; Free once a self-serve subscription is over.
+
+    Mirrors ``web/app/entitlement.py``'s ``effective_plan``.
+    """
     plan = record.get("plan")
     if plan not in PLAN_LIMITS:
-        return False
-    if plan == "free":
-        return True
+        return "none"
+    if plan == "free" or plan == "enterprise":
+        return str(plan)
+    cancel_at = _as_utc(record.get("cancel_at"))
+    if _subscription_over(record.get("subscription_status"), cancel_at, now):
+        return "free"
+    return str(plan)
+
+
+def _paid_entitled(record: dict[str, Any], now: datetime) -> bool:
+    """Whether a live paid subscription grants access at ``now``."""
     cancel_at = _as_utc(record.get("cancel_at"))
     if cancel_at is not None and cancel_at <= now:
         return False
@@ -128,6 +151,37 @@ def _entitled(record: dict[str, Any], now: datetime) -> bool:
     if period_end is None:
         return True
     return now <= period_end + _RENEWAL_BUFFER
+
+
+def _entitled(record: dict[str, Any], now: datetime) -> bool:
+    """Whether the key's organization may use the API at ``now``.
+
+    Mirrors ``web/app/entitlement.py``'s ``entitled``.
+    """
+    plan = _effective_plan(record, now)
+    if plan == "none":
+        return False
+    if plan == "free":
+        return True
+    return _paid_entitled(record, now)
+
+
+def _budget_since(record: dict[str, Any], now: datetime) -> date:
+    """First day counted against the current plan's monthly quota.
+
+    Metered usage before the plan change (or before the paid period's
+    end, at the free floor) belonged to the previous plan. Mirrors
+    ``web/app/entitlement.py``'s ``budget_since``.
+    """
+    since = _as_utc(record.get("plan_changed_at"))
+    cancel_at = _as_utc(record.get("cancel_at"))
+    if (
+        cancel_at is not None
+        and cancel_at <= now
+        and (since is None or cancel_at > since)
+    ):
+        since = cancel_at
+    return since.date() if since is not None else date.min
 
 
 class PostgresApiAuth:
@@ -225,7 +279,7 @@ class PostgresApiAuth:
                 "An active plan is required.",
                 org_id=str(record.get("org_id") or ""),
             )
-        quota, per_minute = PLAN_LIMITS[str(record["plan"])]
+        quota, per_minute = PLAN_LIMITS[_effective_plan(record, now)]
         if not charge_quota:
             quota = None
         if not charge_rate:
@@ -271,7 +325,8 @@ class PostgresApiAuth:
                                o.subscription_status,
                                o.current_period_end,
                                o.cancel_at,
-                               o.grace_until
+                               o.grace_until,
+                               o.plan_changed_at
                         FROM api_keys k
                         JOIN organizations o ON o.id = k.org_id
                         WHERE k.prefix = %s
@@ -372,7 +427,7 @@ class PostgresApiAuth:
                         org_id=org_id,
                     )
             if quota is not None:
-                used = self._quota_used(org_id, now)
+                used = self._quota_used(org_id, now, _budget_since(record, now))
                 if used >= quota:
                     next_month = (now.replace(day=1) + timedelta(days=32)).replace(
                         day=1
@@ -394,31 +449,32 @@ class PostgresApiAuth:
             ) from exc
 
     @staticmethod
-    def _quota_key(org_id: str, now: datetime) -> str:
-        return f"quota:{org_id}:{now:%Y%m}"
+    def _quota_key(org_id: str, now: datetime, since: date) -> str:
+        # isoformat keeps small years zero-padded, unlike strftime("%Y").
+        return f"quota:{org_id}:{now:%Y%m}:{since.isoformat().replace('-', '')}"
 
-    def _quota_used(self, org_id: str, now: datetime) -> int:
-        """Current month's quota counter, seeded once from persisted usage."""
-        key = self._quota_key(org_id, now)
+    def _quota_used(self, org_id: str, now: datetime, since: date) -> int:
+        """Current plan budget's counter, seeded once from persisted usage."""
+        key = self._quota_key(org_id, now, since)
         raw = self._redis.get(key)
         if raw is not None:
             return int(raw)
-        persisted = self._month_requests(org_id, now)
+        persisted = self._month_requests(org_id, now, since)
         self._redis.set(key, persisted, ex=35 * 24 * 3600, nx=True)
         raw = self._redis.get(key)
         return int(raw if raw is not None else persisted)
 
-    def _increment_quota(self, org_id: str, now: datetime) -> None:
-        """Count one successful metered request in the monthly quota."""
-        key = self._quota_key(org_id, now)
+    def _increment_quota(self, org_id: str, now: datetime, since: date) -> None:
+        """Count one successful metered request in the plan's quota budget."""
+        key = self._quota_key(org_id, now, since)
         try:
             if self._redis.exists(key):
                 self._redis.incr(key)
         except redis.RedisError as exc:
             _LOG.warning("quota counter increment failed: %s", exc)
 
-    def _month_requests(self, org_id: str, now: datetime) -> int:
-        """Persistent month-to-date request count used to seed the quota."""
+    def _month_requests(self, org_id: str, now: datetime, since: date) -> int:
+        """Persisted request count for the plan's budget, used to seed it."""
         month_start = now.date().replace(day=1)
         try:
             with (
@@ -429,9 +485,10 @@ class PostgresApiAuth:
                     """
                         SELECT COALESCE(SUM(requests), 0) AS total
                         FROM usage_daily
-                        WHERE org_id = %s::uuid AND day >= %s AND day <= %s
+                        WHERE org_id = %s::uuid
+                          AND day >= %s AND day <= %s AND day > %s
                         """,
-                    (org_id, month_start, now.date()),
+                    (org_id, month_start, now.date(), since),
                 )
                 row = cur.fetchone()
         except Exception as exc:
@@ -472,7 +529,7 @@ class PostgresApiAuth:
                 )
         except Exception as exc:
             _LOG.warning("usage recording failed: %s", exc)
-        self._increment_quota(str(record["org_id"]), now)
+        self._increment_quota(str(record["org_id"]), now, _budget_since(record, now))
         if not endpoint:
             return
         try:

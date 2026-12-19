@@ -84,13 +84,13 @@
               {% endif %}
             </div>
             <p class="app-metric">
-              <strong>{{ org.plan | capitalize if limits else "No plan" }}</strong>
+              <strong>{{ plan_name | capitalize if limits else "No plan" }}</strong>
               {% if limits and limits.monthly_price_usd is not none %}${{ limits.monthly_price_usd }} / month{% endif %}
             </p>
             {% if cancel_at %}
             <p class="app-note app-note--warning">
               Plan {{ "ended" if cancellation_ended else "ends" }} <time datetime="{{ cancel_at.isoformat() }}">{{ cancel_at.strftime("%b %d, %Y at %H:%M UTC") }}</time>.
-              {% if cancellation_ended %}API access has stopped.
+              {% if cancellation_ended %}{{ "Existing keys keep working at Free limits." if entitled else "API access has stopped." }}
               {% elif subscription_active %}Your plan won't renew.{% endif %}
             </p>
             {% endif %}

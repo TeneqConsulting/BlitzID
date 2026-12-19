@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- When a paid subscription's period ends before the subscription events
+  land, existing keys keep working at the Free plan's limits instead of
+  returning 403 until the webhook arrives; the dashboard says so.
+- A plan change now grants the new plan's full monthly quota from the
+  change; usage metered under the previous plan no longer consumes it.
 - Subscription events that end or leave a paid subscription unusable no
   longer clear an Enterprise organization's plan; self-serve
   organizations still return to the Free plan.

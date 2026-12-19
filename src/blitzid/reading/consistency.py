@@ -409,6 +409,30 @@ def cross_check(
     """
     today = today or date.today()
     printed = _printed_values(structured)
+    rows = _field_rows(mrz, printed, today)
+    photo_rows = _photo_rows(photo, mrz, printed, today)
+    barcode_rows = _barcode_rows(barcode, printed, mrz) if barcode is not None else []
+    all_rows: tuple[FieldComparison | PhotoComparison | BarcodeComparison, ...] = (
+        *rows,
+        *photo_rows,
+        *barcode_rows,
+    )
+    evidence = any(row.verdict in {"match", "partial"} for row in all_rows)
+    clean = evidence and all(row.verdict != "mismatch" for row in all_rows)
+    return ConsistencyReport(
+        comparisons=tuple(rows),
+        photo_comparisons=tuple(photo_rows),
+        consistent=clean,
+        barcode_comparisons=tuple(barcode_rows),
+    )
+
+
+def _field_rows(
+    mrz: MRZRecord | None,
+    printed: Mapping[str, tuple[str | None, float | None]],
+    today: date,
+) -> list[FieldComparison]:
+    """Compare each printed field against the code-strip copy."""
     rows = []
     for field in _COMPARED_FIELDS:
         mrz_value = getattr(mrz, _MRZ_FIELDS.get(field, field)) or None if mrz else None
@@ -428,21 +452,7 @@ def cross_check(
                 printed_confidence=confidence,
             )
         )
-    photo_rows = _photo_rows(photo, mrz, printed, today)
-    barcode_rows = _barcode_rows(barcode, printed, mrz) if barcode is not None else []
-    all_rows: tuple[FieldComparison | PhotoComparison | BarcodeComparison, ...] = (
-        *rows,
-        *photo_rows,
-        *barcode_rows,
-    )
-    evidence = any(row.verdict in {"match", "partial"} for row in all_rows)
-    clean = evidence and all(row.verdict != "mismatch" for row in all_rows)
-    return ConsistencyReport(
-        comparisons=tuple(rows),
-        photo_comparisons=tuple(photo_rows),
-        consistent=clean,
-        barcode_comparisons=tuple(barcode_rows),
-    )
+    return rows
 
 
 def _printed_values(

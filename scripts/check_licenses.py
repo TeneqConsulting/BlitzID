@@ -153,6 +153,23 @@ def _permitted(license_label: str) -> bool:
     )
 
 
+def _license_failure(name: str, dist: Distribution) -> str | None:
+    """Failure message for one distribution, None when its license is allowed."""
+    label = _declared_license(dist)
+    if name.lower() in REVIEWED_LABEL_OVERRIDES:
+        label = REVIEWED_LABEL_OVERRIDES[name.lower()]
+    elif not label:
+        reviewed = NO_METADATA_LICENSES.get(name.lower(), "")
+        if not reviewed:
+            return f"{name}: no license metadata and no reviewed entry"
+        if not _permitted(reviewed):
+            return f"{name}: override says {reviewed!r}, not permitted"
+        return None
+    if not _permitted(label):
+        return f"{name}: {label}"
+    return None
+
+
 def main() -> int:
     """Fail (exit 1) listing every dependency whose license is not allowed."""
     failures: list[str] = []
@@ -163,19 +180,9 @@ def main() -> int:
         if not name:
             continue
         checked += 1
-        label = _declared_license(dist)
-        if name.lower() in REVIEWED_LABEL_OVERRIDES:
-            label = REVIEWED_LABEL_OVERRIDES[name.lower()]
-        elif not label:
-            label = NO_METADATA_LICENSES.get(name.lower(), "")
-            if not label:
-                failures.append(f"{name}: no license metadata and no reviewed entry")
-                continue
-            if not _permitted(label):
-                failures.append(f"{name}: override says {label!r}, not permitted")
-            continue
-        if not _permitted(label):
-            failures.append(f"{name}: {label}")
+        failure = _license_failure(name, dist)
+        if failure:
+            failures.append(failure)
     if checked < MIN_DISTRIBUTIONS:
         failures.append(
             f"only {checked} distributions found — sync all extras before gating"

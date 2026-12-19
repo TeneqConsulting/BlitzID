@@ -1578,9 +1578,12 @@ def _assert_scheduled_ending(dashboard: str, end: Any) -> None:
 
 
 def _assert_expired_plan(expired: str) -> None:
-    assert "API access has stopped" in expired
-    assert "Usage this month" not in expired
-    assert 'action="/billing/checkout"' not in expired
+    """The paid period ended; access continues at the Free floor."""
+    assert "Existing keys keep working at Free limits." in expired
+    assert "<strong>Free</strong>" in expired
+    assert "$0 / month" in expired
+    assert "Usage this month" in expired
+    assert "suspended" not in expired
 
 
 def _assert_ended_org_state(app: Any) -> None:

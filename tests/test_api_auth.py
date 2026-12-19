@@ -8,7 +8,8 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from itertools import product
 from pathlib import Path
 from types import ModuleType
 from typing import Any, ClassVar
@@ -356,7 +357,7 @@ def test_lookup_flood_is_rate_limited(
     assert exc.value.status_code == 429
 
 
-def test_cached_entitlement_ends_at_scheduled_cancellation() -> None:
+def test_scheduled_cancellation_falls_back_to_free_at_the_period_end() -> None:
     end = datetime(2027, 1, 1, tzinfo=UTC)
     record = {
         "plan": "starter",
@@ -364,7 +365,12 @@ def test_cached_entitlement_ends_at_scheduled_cancellation() -> None:
         "cancel_at": end.isoformat(),
     }
     assert _entitled(record, end - timedelta(seconds=1))
-    assert not _entitled(record, end)
+    assert _auth._effective_plan(record, end - timedelta(seconds=1)) == "starter"
+    # Past the paid period the free floor applies immediately, so keys
+    # keep working at Free limits until the subscription events land.
+    assert _entitled(record, end)
+    assert _auth._effective_plan(record, end) == "free"
+    assert _auth._budget_since(record, end) == date(2027, 1, 1)
 
 
 def test_entitlement_survives_only_the_renewal_buffer() -> None:
@@ -414,7 +420,33 @@ def test_free_plan_is_entitled_at_its_limits(
         "grace_until": None,
     }
     monkeypatch.setattr(resolver, "_resolve_record", lambda _prefix, _now: record)
-    monkeypatch.setattr(resolver, "_month_requests", lambda _org_id, _now: 100)
+    monkeypatch.setattr(resolver, "_month_requests", lambda _org_id, _now, _since: 100)
+    with pytest.raises(SaasError) as exc:
+        resolver.authenticate_and_enforce(VALID_KEY)
+    assert exc.value.code == "quota_exceeded"
+
+
+def test_ended_subscription_serves_at_free_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record = {
+        "key_id": "key-id",
+        "org_id": "org-test",
+        "secret_hash": _auth._hash_secret("s" * 43),
+        "revoked_at": None,
+        "expires_at": None,
+        "plan": "starter",
+        "subscription_status": "active",
+        "current_period_end": None,
+        "cancel_at": datetime(2020, 1, 1, tzinfo=UTC).isoformat(),
+        "grace_until": None,
+    }
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(resolver, "_resolve_record", lambda _prefix, _now: record)
+    monkeypatch.setattr(resolver, "_month_requests", lambda _org_id, _now, _since: 100)
+    # The free floor enforces Free's quota (100), not Starter's (1000):
+    # usage under the ended paid plan does not stretch the free budget.
     with pytest.raises(SaasError) as exc:
         resolver.authenticate_and_enforce(VALID_KEY)
     assert exc.value.code == "quota_exceeded"
@@ -476,41 +508,56 @@ def test_web_cache_invalidates_api_key_cache_entries() -> None:
 
 
 def test_web_entitlement_matches_api_enforcement() -> None:
-    """The dashboard and API must agree on status, grace, cancellation,
-    and billing-period expiry."""
+    """The dashboard and API must agree on plan, status, grace,
+    cancellation, and billing-period expiry."""
     web = _load_web_entitlement()
     now = datetime(2027, 1, 1, tzinfo=UTC)
-    for status in (
-        "active",
-        "trialing",
-        "past_due",
-        "canceled",
-        "unpaid",
-        "incomplete",
-    ):
-        for cancel_at in (None, now - timedelta(days=1), now + timedelta(days=1)):
-            for grace in (None, now - timedelta(days=1), now + timedelta(days=1)):
-                # Includes the exact buffer boundary, so a drifted value
-                # in either mirror diverges here.
-                for period_end in (
-                    None,
-                    now - timedelta(days=1),
-                    now - timedelta(hours=1),
-                    now + timedelta(minutes=30),
-                    now + timedelta(days=1),
-                ):
-                    record = {
-                        "plan": "starter",
-                        "subscription_status": status,
-                        "cancel_at": cancel_at.isoformat() if cancel_at else None,
-                        "grace_until": grace.isoformat() if grace else None,
-                        "current_period_end": period_end.isoformat()
-                        if period_end
-                        else None,
-                    }
-                    assert _entitled(record, now) == web.entitled(
-                        status, cancel_at, grace, period_end, now
-                    ), (status, cancel_at, grace, period_end)
+    # The period values include the exact buffer boundary, so a drifted
+    # value in either mirror diverges here.
+    cells = product(
+        ("free", "starter", "pro", "enterprise", "none"),
+        ("active", "trialing", "past_due", "canceled", "unpaid", "incomplete"),
+        (None, now - timedelta(days=1), now + timedelta(days=1)),
+        (None, now - timedelta(days=1), now + timedelta(days=1)),
+        (
+            None,
+            now - timedelta(days=1),
+            now - timedelta(hours=1),
+            now + timedelta(minutes=30),
+            now + timedelta(days=1),
+        ),
+    )
+    for plan, status, cancel_at, grace, period_end in cells:
+        record = {
+            "plan": plan,
+            "subscription_status": status,
+            "cancel_at": cancel_at.isoformat() if cancel_at else None,
+            "grace_until": grace.isoformat() if grace else None,
+            "current_period_end": period_end.isoformat() if period_end else None,
+        }
+        assert _entitled(record, now) == web.entitled(
+            plan, status, cancel_at, grace, period_end, now
+        ), (plan, status, cancel_at, grace, period_end)
+        assert _auth._effective_plan(record, now) == web.effective_plan(
+            plan, status, cancel_at, now
+        ), (plan, status, cancel_at)
+
+
+def test_web_budget_since_matches_api_enforcement() -> None:
+    """The dashboard and API must agree on the plan's budget window."""
+    web = _load_web_entitlement()
+    now = datetime(2027, 1, 10, tzinfo=UTC)
+    for changed in (None, now - timedelta(days=20), now - timedelta(hours=1)):
+        for cancel_at in (None, now - timedelta(days=3), now + timedelta(days=3)):
+            record = {
+                "plan": "starter",
+                "subscription_status": "active",
+                "plan_changed_at": changed.isoformat() if changed else None,
+                "cancel_at": cancel_at.isoformat() if cancel_at else None,
+            }
+            assert _auth._budget_since(record, now) == web.budget_since(
+                changed, cancel_at, now
+            ), (changed, cancel_at)
 
 
 def test_quota_seeds_without_incrementing_and_charges_after_success(
@@ -518,29 +565,38 @@ def test_quota_seeds_without_incrementing_and_charges_after_success(
 ) -> None:
     resolver = object.__new__(_auth.PostgresApiAuth)
     resolver._redis = fakeredis.FakeRedis(decode_responses=True)
-    monkeypatch.setattr(resolver, "_month_requests", lambda org_id, now: 42)
+    monkeypatch.setattr(resolver, "_month_requests", lambda org_id, now, since: 42)
     now = datetime(2027, 1, 5, tzinfo=UTC)
     record = {"key_id": "key-1", "org_id": "org-1"}
     resolver._enforce_limits(record, quota=50, per_minute=None, now=now)
-    assert resolver._redis.get("quota:org-1:202701") == "42"
+    assert resolver._redis.get("quota:org-1:202701:00010101") == "42"
     resolver._enforce_limits(record, quota=50, per_minute=None, now=now)
-    assert resolver._redis.get("quota:org-1:202701") == "42"
-    resolver._increment_quota("org-1", now)
-    assert resolver._redis.get("quota:org-1:202701") == "43"
+    assert resolver._redis.get("quota:org-1:202701:00010101") == "42"
+    resolver._increment_quota("org-1", now, date.min)
+    assert resolver._redis.get("quota:org-1:202701:00010101") == "43"
+
+    # A plan change rotates the budget key, so usage metered under the
+    # previous plan does not consume the new plan's quota.
+    changed = {
+        **record,
+        "plan_changed_at": datetime(2027, 1, 3, tzinfo=UTC).isoformat(),
+    }
+    resolver._enforce_limits(changed, quota=50, per_minute=None, now=now)
+    assert resolver._redis.get("quota:org-1:202701:20270103") == "42"
 
     with pytest.raises(SaasError) as exc:
         resolver._enforce_limits(record, quota=43, per_minute=None, now=now)
     assert exc.value.code == "quota_exceeded"
 
-    monkeypatch.setattr(resolver, "_month_requests", lambda org_id, now: 0)
+    monkeypatch.setattr(resolver, "_month_requests", lambda org_id, now, since: 0)
     resolver._enforce_limits(
         {"key_id": "key-2", "org_id": "org-2"},
         quota=1,
         per_minute=None,
         now=now,
     )
-    assert resolver._redis.get("quota:org-2:202701") == "0"
-    monkeypatch.setattr(resolver, "_month_requests", lambda org_id, now: 1)
+    assert resolver._redis.get("quota:org-2:202701:00010101") == "0"
+    monkeypatch.setattr(resolver, "_month_requests", lambda org_id, now, since: 1)
     with pytest.raises(SaasError) as exc:
         resolver._enforce_limits(
             {"key_id": "key-3", "org_id": "org-3"},
