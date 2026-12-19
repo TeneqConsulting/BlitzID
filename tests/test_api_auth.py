@@ -353,8 +353,230 @@ def test_lookup_flood_is_rate_limited(
     resolver._allow_lookup(now)
     with pytest.raises(SaasError) as exc:
         resolver._allow_lookup(now)
-    assert exc.value.code == "rate_limit_exceeded"
+    assert exc.value.code == "auth_rate_limited"
     assert exc.value.status_code == 429
+    assert exc.value.message == "Too many authentication attempts."
+
+
+def test_unknown_prefixes_do_not_consume_the_lookup_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S2: a random-key flood must never 429 a valid key."""
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    # Budget for exactly the two legitimate lookups below (initial auth +
+    # post-invalidation re-auth): the flood must not consume any of it.
+    resolver._lookup_limit_per_minute = 2
+    secret = "s" * 43
+    record = {
+        "key_id": "key-id",
+        "org_id": "org-test",
+        "prefix": "abcdefgh",
+        "secret_hash": _auth._hash_secret(secret),
+        "revoked_at": None,
+        "expires_at": None,
+        "plan": "free",
+        "subscription_status": "free",
+        "current_period_end": None,
+        "cancel_at": None,
+        "grace_until": None,
+    }
+
+    def lookup(prefix: str) -> dict[str, Any] | None:
+        return record if prefix == "abcdefgh" else None
+
+    monkeypatch.setattr(resolver, "_lookup", lookup)
+    monkeypatch.setattr(resolver, "_usage_counts", lambda _org_id, _now, _since: (0, 0))
+    # The known-prefix filter is synced and contains the valid key's prefix.
+    resolver._replace_known_prefixes(["abcdefgh"])
+
+    valid_key = "Bearer blz_live_abcdefgh." + secret
+    assert resolver.authenticate_and_enforce(valid_key) is not None
+    for index in range(50):
+        flooded = "Bearer blz_live_" + f"{index:08d}" + "." + "s" * 43
+        with pytest.raises(SaasError) as exc:
+            resolver.authenticate_and_enforce(flooded)
+        assert exc.value.code == "invalid_api_key"
+        assert exc.value.status_code == 401
+
+    # The valid key still authenticates after the flood, both from its
+    # cache entry and after a webhook-style invalidation forced a miss.
+    assert resolver.authenticate_and_enforce(valid_key) is not None
+    resolver._redis.delete("apikey:abcdefgh")
+    assert resolver.authenticate_and_enforce(valid_key) is not None
+
+
+def test_unknown_prefix_fails_open_while_the_prefix_set_is_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Before any sync, unknown prefixes fall back to the budgeted lookup."""
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    resolver._lookup_limit_per_minute = 1200
+    calls: list[str] = []
+
+    def missing(prefix: str) -> None:
+        calls.append(prefix)
+
+    monkeypatch.setattr(resolver, "_lookup", missing)
+    with pytest.raises(SaasError) as exc:
+        resolver.authenticate_and_enforce("Bearer blz_live_unknown1." + "s" * 43)
+    assert exc.value.code == "invalid_api_key"
+    assert calls == ["unknown1"]
+
+
+def test_unknown_prefix_is_rejected_when_an_empty_set_is_synced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    calls: list[str] = []
+
+    def missing(prefix: str) -> None:
+        calls.append(prefix)
+
+    monkeypatch.setattr(resolver, "_lookup", missing)
+    resolver._replace_known_prefixes([])
+    with pytest.raises(SaasError) as exc:
+        resolver.authenticate_and_enforce("Bearer blz_live_unknown1." + "s" * 43)
+    assert exc.value.code == "invalid_api_key"
+    assert calls == []
+
+
+def _record(prefix: str) -> dict[str, Any]:
+    return {
+        "key_id": f"key-{prefix}",
+        "org_id": f"org-{prefix}",
+        "prefix": prefix,
+        "secret_hash": _auth._hash_secret("s" * 43),
+        "revoked_at": None,
+        "expires_at": None,
+        "plan": "free",
+        "subscription_status": "free",
+        "current_period_end": None,
+        "cancel_at": None,
+        "grace_until": None,
+        "plan_changed_at": None,
+        "usage_base": 0,
+    }
+
+
+def test_known_prefix_filter_recovers_after_redis_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A flush clears the ready marker; valid keys stay usable via lookup."""
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    resolver._lookup_limit_per_minute = 1200
+    records = {prefix: _record(prefix) for prefix in ("aaaaaaaa", "bbbbbbbb")}
+    monkeypatch.setattr(resolver, "_lookup", records.get)
+    monkeypatch.setattr(resolver, "_usage_counts", lambda _org_id, _now, _since: (0, 0))
+    resolver._replace_known_prefixes(list(records))
+    resolver._redis.flushall()
+
+    for prefix in records:
+        key = f"Bearer blz_live_{prefix}." + "s" * 43
+        assert resolver.authenticate_and_enforce(key) is not None
+    assert not resolver._redis.exists("keyprefixes:ready")
+    assert resolver._redis.smembers("keyprefixes") == set(records)
+
+
+class _FakeCursor:
+    def __enter__(self) -> _FakeCursor:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def execute(self, _query: str) -> None:
+        return None
+
+    def fetchall(self) -> list[tuple[str]]:
+        return [("livepref",)]
+
+
+class _FakeConnection:
+    def __enter__(self) -> _FakeConnection:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def cursor(self) -> _FakeCursor:
+        return _FakeCursor()
+
+
+class _FakePool:
+    def __init__(self, error: Exception | None = None) -> None:
+        self._error = error
+
+    def connection(self) -> _FakeConnection:
+        if self._error is not None:
+            raise self._error
+        return _FakeConnection()
+
+
+def test_sync_known_prefixes_replaces_the_set_and_marks_ready() -> None:
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    resolver._sync_errors = (RuntimeError,)
+    resolver._redis.sadd("keyprefixes", "stale")
+    resolver._pool = _FakePool()
+
+    resolver._sync_known_prefixes()
+
+    assert resolver._redis.smembers("keyprefixes") == {"livepref"}
+    assert resolver._redis.exists("keyprefixes:ready")
+
+    resolver._redis.flushall()
+    resolver._pool = _FakePool(RuntimeError("database down"))
+    resolver._sync_known_prefixes()
+    assert resolver._redis.smembers("keyprefixes") == set()
+    assert not resolver._redis.exists("keyprefixes:ready")
+
+
+def test_per_minute_rate_limit_is_shared_per_organization() -> None:
+    """Two keys of one organization share a single per-minute budget."""
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    now = datetime(2027, 1, 1, 0, 0, 30, tzinfo=UTC)
+    minute = int(now.timestamp()) // 60
+    first = {"key_id": "key-1", "org_id": "org-a"}
+    second = {"key_id": "key-2", "org_id": "org-a"}
+    other = {"key_id": "key-3", "org_id": "org-b"}
+    resolver._enforce_limits(first, None, 2, now)
+    resolver._enforce_limits(second, None, 2, now)
+    for record in (first, second):
+        with pytest.raises(SaasError) as exc:
+            resolver._enforce_limits(record, None, 2, now)
+        assert exc.value.code == "rate_limited"
+        assert exc.value.org_id == "org-a"
+    # The counter is keyed by organization, and other orgs keep
+    # their own independent budget.
+    assert resolver._redis.get(f"rl:org-a:{minute}") == "4"
+    assert resolver._redis.get(f"rl:org-b:{minute}") is None
+    resolver._enforce_limits(other, None, 2, now)
+    assert resolver._redis.get(f"rl:org-b:{minute}") == "1"
+
+
+def test_job_polls_share_the_organization_rate_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unmetered job polling consumes the shared org per-minute budget."""
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    resolver._lookup_limit_per_minute = 1200
+    record = _record("abcdefgh")
+    monkeypatch.setattr(resolver, "_lookup", lambda _prefix: record)
+    resolver._replace_known_prefixes(["abcdefgh"])
+    key = "Bearer blz_live_abcdefgh." + "s" * 43
+    for _ in range(PLAN_LIMITS["free"][1] or 0):
+        result = resolver.authenticate_and_enforce(key, charge_quota=False)
+        assert result is not None
+    with pytest.raises(SaasError) as exc:
+        resolver.authenticate_and_enforce(key, charge_quota=False)
+    assert exc.value.code == "rate_limited"
+    assert not resolver._redis.keys("quota:*")
 
 
 def test_scheduled_cancellation_falls_back_to_free_at_the_period_end() -> None:
@@ -509,6 +731,24 @@ def test_web_cache_invalidates_api_key_cache_entries() -> None:
 
     assert not redis_client.exists("apikey:abcdefgh")
     assert not redis_client.exists(f"orgkeys:{org_id}")
+
+
+def test_web_cache_registers_known_prefixes() -> None:
+    """The web key-register hooks and the API filter share one set."""
+    redis_client = fakeredis.FakeRedis(decode_responses=True)
+    cache = _load_web_cache().KeyCache(redis_client)
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = redis_client
+    resolver._replace_known_prefixes([])
+
+    cache.register_prefix("abcdefgh")
+    assert redis_client.sismember("keyprefixes", "abcdefgh")
+    assert resolver._prefix_known("abcdefgh") is True
+    assert resolver._prefix_known("zzzzzzzz") is False
+
+    cache.unregister_prefix("abcdefgh")
+    assert not redis_client.sismember("keyprefixes", "abcdefgh")
+    assert resolver._prefix_known("abcdefgh") is False
 
 
 def test_web_entitlement_matches_api_enforcement() -> None:

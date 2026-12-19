@@ -23,7 +23,8 @@ from app.billing import (
     local_billing_enabled,
 )
 from app.db import get_db
-from app.models import utcnow
+from app.entitlement import subscription_over
+from app.models import aware_utc, utcnow
 from app.plans import SELF_SERVE_PLANS
 
 _LOG = logging.getLogger(__name__)
@@ -60,7 +61,13 @@ def start_checkout(
     gateway = request.app.state.billing
     settings = request.app.state.settings
     if local_billing_enabled(ctx.org, gateway, settings):
-        assign_plan(db, ctx.org, plan)
+        # Re-purchasing the plan the org is already stored on after its paid
+        # period ended must reopen the quota budget (can_checkout only
+        # allows this state when the subscription was already over).
+        reactivating = subscription_over(
+            ctx.org.subscription_status, aware_utc(ctx.org.cancel_at), utcnow()
+        )
+        assign_plan(db, ctx.org, plan, force=reactivating)
         ctx.org.subscription_status = "active"
         ctx.org.current_period_end = utcnow() + timedelta(days=30)
         ctx.org.cancel_at = None

@@ -109,7 +109,7 @@ schema always matches the API release in the same build context.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | `sqlite+pysqlite:///./web.db` | Postgres in production (`postgresql+psycopg://…`) |
-| `SESSION_SECRET` | random per process | Signs the session cookie; required in production |
+| `SESSION_SECRET` | random per process | Signs the session cookie; required in production (32+ chars, no placeholders) |
 | `APP_BASE_URL` | `http://localhost:18081` | OAuth redirect base and Stripe return URLs |
 | `REDIS_URL` | `redis://localhost:6379/0` | API-key cache invalidation |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | empty | Enables Google OIDC |
@@ -146,7 +146,9 @@ docker compose -f docker-compose.yml up -d postgres web
 ```
 
 Set `SESSION_SECRET` for anything you sign into. Production refuses to
-start without it; development falls back to a per-process random key.
+start without a strong random value (at least 32 characters, no
+placeholders; generate one with `openssl rand -hex 32`); development falls
+back to a per-process random key.
 The local overlay enables no-charge preview billing; the base file is
 production-only.
 

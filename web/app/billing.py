@@ -22,7 +22,10 @@ _LOG = logging.getLogger(__name__)
 
 GRACE_PERIOD = timedelta(days=3)
 ACTIVE_SUBSCRIPTION_STATUSES = ACTIVE_STATUSES
-CHECKOUT_BLOCKING_STATUSES = ACTIVE_STATUSES | {"past_due"}
+#: Statuses that must be recovered or canceled in Stripe before a new
+#: checkout may start; ``unpaid`` is included because the subscription is
+#: still open there even though the org is served at the Free floor.
+CHECKOUT_BLOCKING_STATUSES = ACTIVE_STATUSES | {"past_due", "unpaid"}
 _CLOSED_SUBSCRIPTION_STATUSES = frozenset(
     {"canceled", "incomplete", "incomplete_expired"}
 )
@@ -86,17 +89,34 @@ def month_requests(db: Session, org_id: uuid.UUID, now: datetime) -> int:
     return int(total or 0)
 
 
-def assign_plan(db: Session, org: Organization, plan: str) -> None:
-    """Set the plan and open a fresh quota budget when the plan changes."""
-    if org.plan == plan:
-        return
-    org.plan = plan
+def _reopen_budget(db: Session, org: Organization) -> None:
+    """Start a fresh quota window from the usage metered so far."""
     org.plan_changed_at = datetime.now(UTC)
     org.usage_base = month_requests(db, org.id, org.plan_changed_at)
 
 
+def assign_plan(
+    db: Session, org: Organization, plan: str, *, force: bool = False
+) -> None:
+    """Set the plan and open a fresh quota budget when the plan changes.
+
+    ``force`` reopens the budget even when the plan name is unchanged: a
+    customer who re-purchases the same plan after their paid period ended
+    must not inherit the usage metered at the Free floor.
+    """
+    if org.plan == plan and not force:
+        return
+    org.plan = plan
+    _reopen_budget(db, org)
+
+
 def can_checkout(org: Organization, now: datetime | None = None) -> bool:
     """Whether a new Stripe checkout may start for this organization."""
+    if org.subscription_status == "unpaid":
+        # The subscription is still open in Stripe; a new checkout would
+        # collide with it. Recovery happens through the customer portal
+        # (payment update or cancellation), never a second subscription.
+        return False
     if org.subscription_status not in CHECKOUT_BLOCKING_STATUSES:
         return True
     now = now or datetime.now(UTC)
@@ -152,6 +172,10 @@ class BillingGateway(Protocol):
         self, subscription_id: str
     ) -> SubscriptionSnapshot | None: ...
 
+    def cancel_subscription(self, subscription_id: str) -> None: ...
+
+    def cancel_customer_billing(self, customer_id: str) -> None: ...
+
     def find_open_checkout(
         self, customer_id: str, org_id: str, plan: str
     ) -> str | None: ...
@@ -190,6 +214,12 @@ class NullBilling:
         raise BillingUnavailable("Stripe is not configured")
 
     def fetch_subscription(self, subscription_id: str) -> SubscriptionSnapshot | None:
+        raise BillingUnavailable("Stripe is not configured")
+
+    def cancel_subscription(self, subscription_id: str) -> None:
+        raise BillingUnavailable("Stripe is not configured")
+
+    def cancel_customer_billing(self, customer_id: str) -> None:
         raise BillingUnavailable("Stripe is not configured")
 
     def find_open_checkout(
@@ -386,6 +416,29 @@ class StripeBilling:
         subscription = stripe.Subscription.retrieve(subscription_id)
         return snapshot_from_object(subscription.to_dict())
 
+    def cancel_subscription(self, subscription_id: str) -> None:
+        """Cancel one subscription immediately (orphaned checkouts)."""
+        stripe.Subscription(subscription_id).delete()
+
+    def cancel_customer_billing(self, customer_id: str) -> None:
+        """Cancel live subscriptions and open checkouts before deletion.
+
+        Account deletion removes every local row that identifies the
+        Stripe customer, so nothing may remain billable there: live
+        subscriptions (including ``past_due``/``unpaid``) are canceled
+        immediately, not at period end, and open Checkout sessions are
+        expired.
+        """
+        for subscription in stripe.Subscription.list(
+            customer=customer_id, limit=100
+        ).auto_paging_iter():
+            if cast(Any, subscription)["status"] not in _CLOSED_SUBSCRIPTION_STATUSES:
+                stripe.Subscription(str(cast(Any, subscription)["id"])).delete()
+        for session in stripe.checkout.Session.list(
+            customer=customer_id, status="open", limit=100
+        ).auto_paging_iter():
+            stripe.checkout.Session(str(cast(Any, session)["id"])).expire()
+
     def find_open_checkout(
         self, customer_id: str, org_id: str, plan: str
     ) -> str | None:
@@ -429,14 +482,36 @@ def apply_subscription(
 ) -> None:
     """Copy a Stripe subscription snapshot onto the local organization."""
     if snapshot.status in _UNUSABLE_SUBSCRIPTION_STATUSES and org.plan != "enterprise":
+        if snapshot.status == "unpaid":
+            # Payment failed past grace: keep the stored paid plan so the
+            # customer can still cancel or recover the subscription in
+            # Stripe. The entitlement layer serves the Free floor for
+            # unusable statuses either way, and `can_checkout` blocks a
+            # second subscription. Entering unpaid starts a fresh budget
+            # so usage from the paid cycle does not consume the Free
+            # floor's quota; repeated unpaid events keep that anchor.
+            reopening = org.subscription_status != snapshot.status
+            org.subscription_status = snapshot.status
+            org.current_period_end = snapshot.current_period_end
+            org.cancel_at = snapshot.cancel_at
+            org.grace_until = None
+            if reopening:
+                _reopen_budget(db, org)
+            return
         downgrade_to_free(db, org)
         return
+    # A usable snapshot that arrives while the org is being served at the
+    # Free floor reopens a budget even for the same plan name: the usage
+    # metered since the paid period ended belonged to the Free floor.
+    reactivating = subscription_over(
+        org.subscription_status, aware_utc(org.cancel_at), datetime.now(UTC)
+    )
     plan = plan_for_price(snapshot.price_id, settings)
     org.subscription_status = snapshot.status
     org.current_period_end = snapshot.current_period_end
     org.cancel_at = snapshot.cancel_at
     if plan is not None:
-        assign_plan(db, org, plan)
+        assign_plan(db, org, plan, force=reactivating)
     elif org.plan != "enterprise":
         _LOG.error(
             "Unknown Stripe price %s for organization %s; clearing plan",
@@ -493,6 +568,25 @@ def apply_event(
     return _apply_lifecycle_event(db, org, event, gateway, settings)
 
 
+def _cancel_orphaned_subscription(
+    gateway: BillingGateway, obj: dict[str, Any], org_id: uuid.UUID
+) -> None:
+    subscription_id = obj.get("subscription")
+    if not subscription_id:
+        return
+    try:
+        gateway.cancel_subscription(str(subscription_id))
+    except (BillingUnavailable, BillingError, stripe.StripeError) as exc:
+        _LOG.error(
+            "Could not cancel Stripe subscription %s for deleted organization %s",
+            subscription_id,
+            org_id,
+        )
+        raise BillingError(
+            "Could not cancel the subscription for a deleted organization"
+        ) from exc
+
+
 def _apply_checkout_completed(
     db: Session,
     obj: dict[str, Any],
@@ -509,12 +603,20 @@ def _apply_checkout_completed(
         return None
     org = db.get(Organization, org_id)
     if org is None:
+        # The organization was deleted (for example mid- or post-checkout).
+        # Cancellation failures propagate so Stripe retries instead of
+        # leaving an orphaned subscription billable.
+        _cancel_orphaned_subscription(gateway, obj, org_id)
         return None
     customer = obj.get("customer")
     if customer:
         org.stripe_customer_id = str(customer)
     subscription_id = obj.get("subscription")
     if subscription_id:
+        # A completed checkout is authoritative for which subscription
+        # drives the plan: it supersedes any previously stored id, so a
+        # re-purchase adopts the new subscription.
+        org.stripe_subscription_id = str(subscription_id)
         snapshot = gateway.fetch_subscription(str(subscription_id))
         if snapshot is not None:
             apply_subscription(db, org, snapshot, settings)
@@ -532,6 +634,23 @@ def _org_for_customer(db: Session, customer: object) -> Organization | None:
     )
 
 
+def _subscription_event_applies(
+    org: Organization, event_object: dict[str, Any]
+) -> bool:
+    """Whether a subscription event is for the org's current subscription.
+
+    Stripe delivers events at least once and unordered. Once the org has
+    adopted a subscription id (via checkout or the first event), events for
+    any other subscription — or missing one — are stale or malformed and
+    must not touch the org's plan.
+    """
+    stored = org.stripe_subscription_id
+    if not stored:
+        return True
+    event_sub = str(event_object.get("id") or "")
+    return event_sub == stored
+
+
 def _apply_subscription_event(
     db: Session,
     org: Organization,
@@ -540,10 +659,24 @@ def _apply_subscription_event(
     settings: Settings,
 ) -> None:
     """Apply a subscription create, update, or delete event."""
+    if not _subscription_event_applies(org, event.object):
+        _LOG.info(
+            "Ignoring Stripe %s for subscription %s; organization %s is on "
+            "subscription %s",
+            event.type,
+            event.object.get("id"),
+            org.id,
+            org.stripe_subscription_id,
+        )
+        return
     if event.type == "customer.subscription.deleted":
         apply_subscription(db, org, snapshot_from_object(event.object), settings)
         return
     subscription_id = event.object.get("id")
+    if subscription_id and not org.stripe_subscription_id:
+        # First event for a subscription this organization had not adopted
+        # yet (legacy rows predating the stored id).
+        org.stripe_subscription_id = str(subscription_id)
     snapshot = (
         gateway.fetch_subscription(str(subscription_id)) if subscription_id else None
     )
@@ -562,6 +695,15 @@ def _apply_payment_failed(org: Organization) -> None:
         org.subscription_status = "past_due"
 
 
+def _invoice_event_applies(org: Organization, invoice: dict[str, Any]) -> bool:
+    """Whether an invoice event belongs to the org's current subscription."""
+    stored = org.stripe_subscription_id
+    if not stored:
+        return True
+    invoice_sub = str(invoice.get("subscription") or "")
+    return invoice_sub == stored
+
+
 def _apply_lifecycle_event(
     db: Session,
     org: Organization,
@@ -577,9 +719,11 @@ def _apply_lifecycle_event(
     }:
         _apply_subscription_event(db, org, event, gateway, settings)
     elif event.type == "invoice.paid":
-        org.grace_until = None
+        if _invoice_event_applies(org, event.object):
+            org.grace_until = None
     elif event.type == "invoice.payment_failed":
-        _apply_payment_failed(org)
+        if _invoice_event_applies(org, event.object):
+            _apply_payment_failed(org)
     else:
         return None
     return org

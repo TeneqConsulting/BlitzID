@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -84,6 +85,9 @@ class FakeBilling:
             current_period_end=datetime(2027, 1, 1, tzinfo=UTC),
             customer_id="cus_test",
         )
+        #: Optional per-subscription snapshots; the shared default is
+        #: returned for ids not registered here.
+        self.subscriptions: dict[str, SubscriptionSnapshot] = {}
         self.checkout_args: dict[str, Any] | None = None
         self.plan_change_args: tuple[str, str, str, str] | None = None
         self.cancel_args: tuple[str, str] | None = None
@@ -91,6 +95,10 @@ class FakeBilling:
         self.has_live_subscription_value = False
         self.find_checkout_args: tuple[str, str, str] | None = None
         self.has_live_subscription_args: str | None = None
+        self.canceled_subscriptions: list[str] = []
+        self.canceled_customers: list[str] = []
+        self.cleanup_error: Exception | None = None
+        self.cancel_subscription_error: Exception | None = None
 
     def ensure_customer(self, org_id: str, email: str, name: str | None) -> str:
         return self.customer_id
@@ -134,7 +142,17 @@ class FakeBilling:
         )
 
     def fetch_subscription(self, subscription_id: str) -> SubscriptionSnapshot:
-        return self.subscription
+        return self.subscriptions.get(subscription_id, self.subscription)
+
+    def cancel_subscription(self, subscription_id: str) -> None:
+        if self.cancel_subscription_error is not None:
+            raise self.cancel_subscription_error
+        self.canceled_subscriptions.append(subscription_id)
+
+    def cancel_customer_billing(self, customer_id: str) -> None:
+        if self.cleanup_error is not None:
+            raise self.cleanup_error
+        self.canceled_customers.append(customer_id)
 
     def find_open_checkout(
         self, customer_id: str, org_id: str, plan: str
@@ -876,13 +894,29 @@ def test_rotating_an_inactive_key_is_rejected(app: Any, client: TestClient) -> N
         assert active == []
 
 
+def _assert_export_org_fields(org: Any) -> None:
+    assert org["plan"] == "starter"
+    # Every billing field the Privacy Notice §4.4 says we store is present.
+    assert {
+        "subscription_status",
+        "stripe_customer_id",
+        "stripe_subscription_id",
+        "current_period_end",
+        "cancel_at",
+        "grace_until",
+        "plan_changed_at",
+        "usage_base",
+        "created_at",
+    } <= org.keys()
+
+
 def _assert_export_payload(payload: Any, text: str) -> None:
     assert payload["format"] == "blitzid-account-export"
     assert payload["user"]["email"] == "dev@example.com"
     assert payload["user"]["terms_version"] == auth.TERMS_VERSION
     assert payload["user"]["terms_accepted_at"] is not None
     assert payload["identities"][0]["provider"] == "google"
-    assert payload["organizations"][0]["plan"] == "starter"
+    _assert_export_org_fields(payload["organizations"][0])
     assert any(key["name"] == "Prod" for key in payload["api_keys"])
     assert "secret_hash" not in text
     assert KEY_RE.search(text) is None
@@ -2333,3 +2367,537 @@ def test_rotating_multiple_keys_allowed_at_plan_limit(
         assert rejected.headers["location"] == (
             f"/dashboard?error={error}&at=keys#keys"
         )
+
+
+@pytest.mark.parametrize(
+    "secret",
+    ["", "change-me", "changeme", "short-secret", " " * 40, "a" * 31 + " "],
+)
+def test_production_startup_rejects_weak_session_secrets(
+    schema_file: Any, secret: str
+) -> None:
+    with pytest.raises(RuntimeError, match="SESSION_SECRET"):
+        create_app(
+            Settings(
+                openapi_path=schema_file,
+                environment="production",
+                database_url="sqlite+pysqlite:///:memory:",
+                session_secret=secret,
+            )
+        )
+
+
+def test_production_startup_accepts_a_generated_session_secret(
+    schema_file: Any,
+) -> None:
+    assert (
+        create_app(
+            Settings(
+                openapi_path=schema_file,
+                environment="production",
+                database_url="sqlite+pysqlite:///:memory:",
+                session_secret="a" * 64,
+            )
+        )
+        is not None
+    )
+
+
+def _subscription_event(
+    event_id: str,
+    event_type: str,
+    subscription_id: str,
+    status: str,
+    price_id: str = "price_starter",
+) -> bytes:
+    return _event(
+        event_id,
+        event_type,
+        {
+            "id": subscription_id,
+            "customer": "cus_test",
+            "status": status,
+            "items": {
+                "data": [{"price": {"id": price_id}, "current_period_end": 1798761600}]
+            },
+        },
+    )
+
+
+def _post_event(client: TestClient, payload: bytes) -> Any:
+    return client.post(
+        "/webhooks/stripe",
+        content=payload,
+        headers={"stripe-signature": "test-signature"},
+    )
+
+
+def _complete_checkout(
+    client: TestClient, org_id: Any, subscription_id: str, event_id: str
+) -> Any:
+    return _post_event(
+        client,
+        _event(
+            event_id,
+            "checkout.session.completed",
+            {
+                "client_reference_id": str(org_id),
+                "customer": "cus_test",
+                "subscription": subscription_id,
+            },
+        ),
+    )
+
+
+def test_late_deleted_event_for_a_replaced_subscription_is_ignored(
+    app: Any, client: TestClient
+) -> None:
+    """B1: a stale `deleted` must not downgrade a reactivated org."""
+    _login(client)
+    _activate(app, plan="starter")
+    org_id = _org_id(app)
+    app.state.billing.subscriptions["sub_new"] = SubscriptionSnapshot(
+        status="active",
+        price_id="price_pro",
+        current_period_end=datetime.now(UTC) + timedelta(days=30),
+        customer_id="cus_test",
+    )
+    assert _complete_checkout(client, org_id, "sub_new", "evt_new").status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        assert (org.plan, org.subscription_status) == ("pro", "active")
+        assert org.stripe_subscription_id == "sub_new"
+
+    stale = _post_event(
+        client,
+        _subscription_event(
+            "evt_stale_deleted", "customer.subscription.deleted", "sub_old", "canceled"
+        ),
+    )
+    assert stale.status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        assert (org.plan, org.subscription_status) == ("pro", "active")
+
+
+def test_late_updated_event_for_a_replaced_subscription_is_ignored(
+    app: Any, client: TestClient
+) -> None:
+    """B1: a stale `updated` must not overwrite the current plan."""
+    _login(client)
+    _activate(app, plan="starter")
+    org_id = _org_id(app)
+    app.state.billing.subscriptions["sub_new"] = SubscriptionSnapshot(
+        status="active",
+        price_id="price_pro",
+        current_period_end=datetime.now(UTC) + timedelta(days=30),
+        customer_id="cus_test",
+    )
+    assert _complete_checkout(client, org_id, "sub_new", "evt_new").status_code == 200
+
+    stale = _post_event(
+        client,
+        _subscription_event(
+            "evt_stale_updated",
+            "customer.subscription.updated",
+            "sub_old",
+            "active",
+            price_id="price_starter",
+        ),
+    )
+    assert stale.status_code == 200
+    malformed = _post_event(
+        client,
+        _event(
+            "evt_malformed_updated",
+            "customer.subscription.updated",
+            {"customer": "cus_test", "status": "canceled"},
+        ),
+    )
+    assert malformed.status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        assert (org.plan, org.subscription_status) == ("pro", "active")
+        assert org.stripe_subscription_id == "sub_new"
+
+
+def test_deleted_event_for_the_current_subscription_still_downgrades(
+    app: Any, client: TestClient
+) -> None:
+    """B1: the guard must not block events for the live subscription."""
+    _login(client)
+    _activate(app, plan="starter")
+    org_id = _org_id(app)
+    assert _complete_checkout(client, org_id, "sub_live", "evt_live").status_code == 200
+    deleted = _post_event(
+        client,
+        _subscription_event(
+            "evt_deleted", "customer.subscription.deleted", "sub_live", "canceled"
+        ),
+    )
+    assert deleted.status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        assert (org.plan, org.subscription_status) == ("free", "free")
+
+
+def test_invoice_events_for_a_replaced_subscription_are_ignored(
+    app: Any, client: TestClient
+) -> None:
+    """B1: grace state only follows invoices of the current subscription."""
+    _login(client)
+    _activate(app, plan="starter")
+    org_id = _org_id(app)
+    assert _complete_checkout(client, org_id, "sub_new", "evt_new").status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        org.grace_until = utcnow() + timedelta(days=2)
+        db.commit()
+
+    stale_paid = _post_event(
+        client,
+        _event(
+            "evt_stale_invoice",
+            "invoice.paid",
+            {"customer": "cus_test", "subscription": "sub_old"},
+        ),
+    )
+    assert stale_paid.status_code == 200
+    unrelated_paid = _post_event(
+        client,
+        _event("evt_unrelated_invoice", "invoice.paid", {"customer": "cus_test"}),
+    )
+    assert unrelated_paid.status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        assert org.grace_until is not None
+
+    current_paid = _post_event(
+        client,
+        _event(
+            "evt_current_invoice",
+            "invoice.paid",
+            {"customer": "cus_test", "subscription": "sub_new"},
+        ),
+    )
+    assert current_paid.status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        assert org.grace_until is None
+
+
+def test_webhook_reactivation_of_the_same_plan_resets_the_budget(
+    app: Any, client: TestClient
+) -> None:
+    """B2: re-purchasing the same plan must open a fresh quota budget."""
+    _login(client)
+    _activate(app, plan="starter")
+    org_id = _org_id(app)
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        org.cancel_at = utcnow() - timedelta(days=1)
+        db.commit()
+    token = _csrf(client)
+    client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
+    with app.state.db.session_factory() as db:
+        key = db.scalars(select(ApiKey)).one()
+        db.add(
+            UsageDaily(
+                org_id=key.org_id, api_key_id=key.id, day=utcnow().date(), requests=900
+            )
+        )
+        db.commit()
+
+    app.state.billing.subscriptions["sub_re"] = SubscriptionSnapshot(
+        status="active",
+        price_id="price_starter",
+        current_period_end=datetime.now(UTC) + timedelta(days=30),
+        customer_id="cus_test",
+    )
+    assert (
+        _complete_checkout(client, org_id, "sub_re", "evt_reactivate").status_code
+        == 200
+    )
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        assert (org.plan, org.subscription_status) == ("starter", "active")
+        assert org.cancel_at is None
+        # The usage metered at the Free floor is the new budget's base,
+        # so it does not consume the reactivated Starter cycle.
+        assert org.usage_base == 900
+
+
+def test_local_reactivation_of_the_same_plan_resets_the_budget(
+    app: Any, client: TestClient
+) -> None:
+    """B2: the local checkout path must also reopen the budget."""
+    app.state.billing = NullBilling()
+    _login(client)
+    token = _csrf(client)
+    client.post("/billing/checkout", data={"plan": "starter", "csrf_token": token})
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        old_change = org.plan_changed_at
+        org.cancel_at = utcnow() - timedelta(days=1)
+        db.commit()
+    client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
+    with app.state.db.session_factory() as db:
+        key = db.scalars(select(ApiKey)).one()
+        db.add(
+            UsageDaily(
+                org_id=key.org_id, api_key_id=key.id, day=utcnow().date(), requests=120
+            )
+        )
+        db.commit()
+
+    checkout = client.post(
+        "/billing/checkout",
+        data={"plan": "starter", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert checkout.headers["location"] == "/dashboard?checkout=local"
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        assert (org.plan, org.subscription_status) == ("starter", "active")
+        assert org.cancel_at is None
+        assert org.plan_changed_at != old_change
+        assert org.usage_base == 120
+
+
+def test_unpaid_subscription_shows_payment_recovery(
+    app: Any, client: TestClient
+) -> None:
+    """B4: unpaid keeps the paid plan, blocks checkout, offers recovery."""
+    _login(client)
+    _activate(app, plan="pro")
+    app.state.billing.subscription = SubscriptionSnapshot(
+        status="unpaid",
+        price_id="price_pro",
+        current_period_end=datetime.now(UTC) + timedelta(days=30),
+        customer_id="cus_test",
+    )
+    updated = _post_event(
+        client,
+        _subscription_event(
+            "evt_unpaid",
+            "customer.subscription.updated",
+            "sub_unpaid",
+            "unpaid",
+            price_id="price_pro",
+        ),
+    )
+    assert updated.status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        assert (org.plan, org.subscription_status) == ("pro", "unpaid")
+
+    dashboard = client.get("/dashboard").text
+    assert 'status--warning">unpaid' in dashboard
+    assert "Update your payment method" in dashboard
+    assert "Choose a plan" not in dashboard
+    assert ">Manage billing</button>" in dashboard
+    assert 'action="/billing/cancel"' in dashboard
+
+    token = _csrf(client)
+    checkout = client.post(
+        "/billing/checkout",
+        data={"plan": "pro", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert checkout.headers["location"] == "/dashboard?error=already"
+
+
+def test_delete_account_cancels_stripe_billing_first(
+    app: Any, client: TestClient
+) -> None:
+    """B3: deletion cancels live Stripe billing for the deleted org."""
+    _login(client)
+    _activate(app)
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        org.subscription_status = "free"
+        db.commit()
+    token = _csrf(client)
+    response = client.post(
+        "/dashboard/delete", data={"csrf_token": token}, follow_redirects=False
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/account-deleted"
+    assert app.state.billing.canceled_customers == ["cus_test"]
+    _assert_account_deleted(app)
+
+
+def test_delete_account_unregisters_key_prefixes(app: Any, client: TestClient) -> None:
+    _login(client)
+    _activate(app)
+    token = _csrf(client)
+    client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
+    with app.state.db.session_factory() as db:
+        key = db.scalars(select(ApiKey)).one()
+        prefix = key.prefix
+        org = db.scalars(select(Organization)).one()
+        org.subscription_status = "free"
+        db.commit()
+    redis_client = app.state.key_cache._client
+    assert redis_client is not None
+    assert redis_client.sismember("keyprefixes", prefix)
+
+    response = client.post(
+        "/dashboard/delete", data={"csrf_token": token}, follow_redirects=False
+    )
+    assert response.status_code == 303
+    assert not redis_client.sismember("keyprefixes", prefix)
+
+
+def test_delete_account_is_blocked_when_stripe_cleanup_fails(
+    app: Any, client: TestClient
+) -> None:
+    """B3: a Stripe failure must not orphan a live subscription."""
+    _login(client)
+    _activate(app)
+    app.state.billing.cleanup_error = BillingError("Stripe is unreachable")
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        org.subscription_status = "free"
+        db.commit()
+    token = _csrf(client)
+    response = client.post(
+        "/dashboard/delete", data={"csrf_token": token}, follow_redirects=False
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == (
+        "/dashboard?error=delete-stripe&at=account#account"
+    )
+    with app.state.db.session_factory() as db:
+        assert db.scalars(select(Organization)).first() is not None
+    warning = client.get("/dashboard", params={"error": "delete-stripe"})
+    assert "Stripe billing could not be canceled" in warning.text
+
+
+def test_webhook_cancels_orphaned_checkout_subscription(
+    app: Any, client: TestClient
+) -> None:
+    """B3: a completed checkout for a deleted org cancels the subscription."""
+    _login(client)
+    orphan_org = str(uuid.uuid4())
+    response = _post_event(
+        client,
+        _event(
+            "evt_orphan",
+            "checkout.session.completed",
+            {
+                "client_reference_id": orphan_org,
+                "customer": "cus_test",
+                "subscription": "sub_orphan",
+            },
+        ),
+    )
+    assert response.status_code == 200
+    assert app.state.billing.canceled_subscriptions == ["sub_orphan"]
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        assert (org.plan, org.subscription_status) == ("free", "free")
+
+
+def test_orphan_cancellation_failure_is_retried_by_stripe(
+    app: Any, client: TestClient
+) -> None:
+    """B3: a failed orphan cancel must not be marked processed."""
+    _login(client)
+    payload = _event(
+        "evt_orphan_retry",
+        "checkout.session.completed",
+        {
+            "client_reference_id": str(uuid.uuid4()),
+            "customer": "cus_test",
+            "subscription": "sub_orphan_retry",
+        },
+    )
+    app.state.billing.cancel_subscription_error = BillingError("Stripe is unreachable")
+    failed = _post_event(client, payload)
+    assert failed.status_code == 500
+    assert app.state.billing.canceled_subscriptions == []
+    with app.state.db.session_factory() as db:
+        assert db.get(StripeEvent, "evt_orphan_retry") is None
+
+    app.state.billing.cancel_subscription_error = None
+    retried = _post_event(client, payload)
+    assert retried.status_code == 200
+    assert app.state.billing.canceled_subscriptions == ["sub_orphan_retry"]
+
+
+def test_key_lifecycle_updates_the_known_prefix_set(
+    app: Any, client: TestClient
+) -> None:
+    _login(client)
+    _activate(app, plan="starter")
+    token = _csrf(client)
+    redis_client = app.state.key_cache._client
+    assert redis_client is not None
+    created = client.post(
+        "/dashboard/keys",
+        data={"name": "Prod", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    with app.state.db.session_factory() as db:
+        old = db.scalars(select(ApiKey)).one()
+        old_id, old_prefix = old.id, old.prefix
+    assert redis_client.sismember("keyprefixes", old_prefix)
+
+    rotated = client.post(
+        f"/dashboard/keys/{old_id}/rotate",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert rotated.status_code == 303
+    with app.state.db.session_factory() as db:
+        new = db.scalars(select(ApiKey).where(ApiKey.id != old_id)).one()
+        new_id, new_prefix = new.id, new.prefix
+    assert redis_client.sismember("keyprefixes", old_prefix)
+    assert redis_client.sismember("keyprefixes", new_prefix)
+
+    revoked = client.post(
+        f"/dashboard/keys/{new_id}/revoke",
+        data={"csrf_token": token, "confirm": "revoke"},
+        follow_redirects=False,
+    )
+    assert revoked.status_code == 303
+    assert not redis_client.sismember("keyprefixes", new_prefix)
+    assert redis_client.sismember("keyprefixes", old_prefix)
+
+
+def test_webhook_rejects_oversized_unauthenticated_bodies(
+    app: Any, client: TestClient
+) -> None:
+    """S1: no signature or account is needed to hit the body cap (413)."""
+    from app.body_limit import MAX_REQUEST_BODY_BYTES
+
+    response = client.post(
+        "/webhooks/stripe",
+        content=b"x" * (MAX_REQUEST_BODY_BYTES + 1),
+        headers={"stripe-signature": "anything"},
+    )
+    assert response.status_code == 413
+
+
+def test_webhook_normal_sized_events_still_reach_signature_checking(
+    app: Any, client: TestClient
+) -> None:
+    """S1: the cap must not reject normal Stripe event bodies."""
+    response = client.post(
+        "/webhooks/stripe",
+        content=b'{"id": "evt_1"}',
+        headers={"stripe-signature": "not-the-test-signature"},
+    )
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Invalid Stripe event"}

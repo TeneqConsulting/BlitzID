@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -19,9 +19,10 @@ from app.billing import (
 from app.config import Settings
 from app.db import Database
 from app.entitlement import budget_since, budget_used, effective_plan
-from app.models import ApiKey, Organization, UsageDaily, User
+from app.models import ApiKey, Organization, UsageDaily, User, aware_utc
 
-_UNUSABLE = ("canceled", "incomplete", "incomplete_expired", "unpaid")
+_CLOSED = ("canceled", "incomplete", "incomplete_expired")
+_UNUSABLE = (*_CLOSED, "unpaid")
 
 _SETTINGS = Settings(stripe_price_starter="price_starter", stripe_price_pro="price_pro")
 
@@ -67,7 +68,7 @@ def _snapshot(status: str, price_id: str | None) -> SubscriptionSnapshot:
     )
 
 
-@pytest.mark.parametrize("status", _UNUSABLE)
+@pytest.mark.parametrize("status", _CLOSED)
 def test_unusable_subscription_returns_self_serve_orgs_to_free(
     db: Session, status: str
 ) -> None:
@@ -77,6 +78,42 @@ def test_unusable_subscription_returns_self_serve_orgs_to_free(
     assert org.cancel_at is None
     assert org.grace_until is None
     assert org.current_period_end is None
+
+
+def test_unpaid_subscription_keeps_the_paid_plan_at_the_free_floor(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``unpaid`` is recoverable: keep the plan, serve Free with a fresh budget."""
+    frozen = datetime(2026, 12, 19, 12, tzinfo=UTC)
+    _frozen_clock(monkeypatch, frozen)
+    org = _org(
+        db,
+        plan="pro",
+        subscription_status="active",
+        plan_changed_at=datetime(2026, 12, 1, tzinfo=UTC),
+        usage_base=0,
+    )
+    _usage(db, org, date(2026, 12, 14), 500)
+    apply_subscription(db, org, _snapshot("unpaid", "price_pro"), _SETTINGS)
+    assert org.plan == "pro"
+    assert org.subscription_status == "unpaid"
+    assert org.grace_until is None
+    assert org.plan_changed_at == frozen
+    assert org.usage_base == 500
+    since = budget_since(org.plan_changed_at, aware_utc(org.cancel_at), frozen)
+    assert budget_used(500, 0, org.usage_base, org.plan_changed_at, since, frozen) == 0
+    assert (
+        effective_plan(
+            org.plan, org.subscription_status, aware_utc(org.cancel_at), frozen
+        )
+        == "free"
+    )
+
+    # Repeated unpaid events must not keep reopening the Free budget.
+    _frozen_clock(monkeypatch, frozen + timedelta(days=1))
+    apply_subscription(db, org, _snapshot("unpaid", "price_pro"), _SETTINGS)
+    assert org.plan_changed_at == frozen
+    assert org.usage_base == 500
 
 
 @pytest.mark.parametrize("status", _UNUSABLE)
@@ -124,6 +161,72 @@ def test_assign_plan_stamps_a_fresh_budget_base(
     assign_plan(db, org, "free")
     assert org.plan_changed_at == unchanged
     assert org.usage_base == 8
+
+
+def _frozen_clock(monkeypatch: pytest.MonkeyPatch, frozen: datetime) -> None:
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return frozen if tz is None else frozen.astimezone(tz)
+
+    monkeypatch.setattr("app.billing.datetime", FixedDatetime)
+
+
+def test_assign_plan_force_reopens_the_budget_for_the_same_plan(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B2: re-purchasing the stored plan must not inherit Free-floor usage."""
+    frozen = datetime(2026, 12, 15, 12, tzinfo=UTC)
+    _frozen_clock(monkeypatch, frozen)
+    org = _org(db, plan="starter", subscription_status="active")
+    org.plan_changed_at = datetime(2026, 12, 1, tzinfo=UTC)
+    org.usage_base = 0
+    _usage(db, org, date(2026, 12, 14), 500)
+    assert month_requests(db, org.id, frozen) == 500
+
+    assign_plan(db, org, "starter", force=True)
+    assert org.plan == "starter"
+    assert org.plan_changed_at == frozen
+    assert org.usage_base == 500
+
+    # Without force the same-plan call stays a no-op (duplicate events).
+    assign_plan(db, org, "starter")
+    assert org.plan_changed_at == frozen
+    assert org.usage_base == 500
+
+
+def test_reactivated_same_plan_subscription_reopens_the_budget(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B2: a new active snapshot after the Free floor resets the budget."""
+    frozen = datetime(2026, 12, 15, 12, tzinfo=UTC)
+    _frozen_clock(monkeypatch, frozen)
+    org = _org(db, plan="starter", subscription_status="active")
+    org.cancel_at = datetime(2026, 12, 10, tzinfo=UTC)
+    org.plan_changed_at = datetime(2026, 12, 1, tzinfo=UTC)
+    org.usage_base = 0
+    _usage(db, org, date(2026, 12, 14), 500)
+
+    apply_subscription(db, org, _snapshot("active", "price_starter"), _SETTINGS)
+    assert (org.plan, org.subscription_status) == ("starter", "active")
+    assert org.cancel_at is None
+    assert org.plan_changed_at == frozen
+    assert org.usage_base == 500
+    # Usage metered at the Free floor does not consume the new budget.
+    since = budget_since(org.plan_changed_at, None, frozen)
+    assert budget_used(500, 0, org.usage_base, org.plan_changed_at, since, frozen) == 0
+
+
+def test_renewal_of_the_same_plan_keeps_the_existing_budget(
+    db: Session,
+) -> None:
+    """Ordinary renewal events must not restamp the budget."""
+    org = _org(db, plan="starter", subscription_status="active")
+    org.plan_changed_at = datetime(2026, 12, 1, tzinfo=UTC)
+    org.usage_base = 3
+    apply_subscription(db, org, _snapshot("active", "price_starter"), _SETTINGS)
+    assert org.plan_changed_at == datetime(2026, 12, 1, tzinfo=UTC)
+    assert org.usage_base == 3
 
 
 def test_is_entitled_keeps_access_at_the_free_floor() -> None:

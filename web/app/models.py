@@ -71,6 +71,11 @@ class Organization(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(200))
     stripe_customer_id: Mapped[str | None] = mapped_column(String(255), unique=True)
+    # The Stripe subscription currently driving this organization's plan;
+    # events for any other subscription are stale and must be ignored.
+    stripe_subscription_id: Mapped[str | None] = mapped_column(
+        String(255), unique=True, index=True
+    )
     plan: Mapped[str] = mapped_column(String(20), default="free")
     subscription_status: Mapped[str] = mapped_column(String(30), default="free")
     current_period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

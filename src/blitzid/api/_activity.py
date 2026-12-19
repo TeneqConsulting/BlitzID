@@ -75,7 +75,7 @@ _ANALYSIS_COUNTERS: tuple[str, ...] = ("completed", "partial", "failed")
 _ERROR_CODE_CATEGORIES: Mapping[str, RequestCategory] = MappingProxyType(
     {
         "rate_limited": "rate_limited",
-        "rate_limit_exceeded": "rate_limited",
+        "auth_rate_limited": "rate_limited",
         "quota_exceeded": "quota_limited",
         "engine_unavailable": "other",
     }

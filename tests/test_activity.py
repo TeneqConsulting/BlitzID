@@ -137,7 +137,7 @@ class TestClassification:
             (415, None, "invalid_input"),
             (422, None, "invalid_input"),
             (429, "rate_limited", "rate_limited"),
-            (429, "rate_limit_exceeded", "rate_limited"),
+            (429, "auth_rate_limited", "rate_limited"),
             (429, "quota_exceeded", "quota_limited"),
             (429, None, "other"),
             (500, None, "service_error_5xx"),

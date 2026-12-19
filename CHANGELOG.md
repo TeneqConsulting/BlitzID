@@ -2,6 +2,39 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- Hosted per-minute rate limits are keyed per organization instead of
+  per API key, so multiple keys and rotation overlap cannot multiply the
+  published limit. Exhausting the shared cache-miss lookup cap now
+  returns `auth_rate_limited`, distinct from the tenant `rate_limited`.
+- Unknown API-key prefixes are rejected from a Redis set synced at API
+  startup, so random-key floods cannot consume the shared Postgres
+  lookup budget. The set is replaced atomically and marked ready only
+  after a complete sync; a flushed Redis falls back to the budgeted
+  lookup instead of rejecting valid keys.
+- The hosted web app rejects request bodies larger than 1 MB with 413
+  before handlers buffer them, including unauthenticated Stripe
+  webhooks.
+- Production startup rejects placeholder or short `SESSION_SECRET`
+  values and `.env.example` ships empty secret placeholders.
+
+### Fixed
+
+- Deleting an account cancels live Stripe subscriptions and expires open
+  Checkout sessions before local rows are removed; completed checkouts
+  for already-deleted organizations cancel the orphaned subscription.
+- Stripe subscription events for replaced subscriptions are ignored,
+  stale or malformed invoice events do not clear grace, and re-purchasing
+  the same plan after a paid period ended reopens the quota budget.
+- An `unpaid` subscription keeps the paid plan for recovery in the
+  customer portal, serves the Free floor with a fresh quota budget, and
+  the dashboard shows payment-recovery guidance.
+- Completed checkouts for deleted organizations retry cancellation on
+  failure instead of leaving an orphaned subscription billable.
+
 ## [0.6.2] - 2026-12-19
 
 ### Fixed

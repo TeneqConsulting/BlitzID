@@ -12,6 +12,12 @@ import redis
 
 _LOG = logging.getLogger(__name__)
 
+#: Redis set of live key prefixes, shared with the API resolver
+#: (``src/blitzid/api/_auth.py``). The API rejects prefixes absent from
+#: the set without a database query, so key-registration here is what
+#: keeps newly created keys authenticable while floods are filtered.
+KNOWN_PREFIXES_KEY = "keyprefixes"
+
 
 class KeyCache:
     """Delete cached API-key entitlements when keys or plans change."""
@@ -19,6 +25,24 @@ class KeyCache:
     def __init__(self, client: redis.Redis | None) -> None:
         self._client = client
         self._local_reveals: dict[str, tuple[float, str]] = {}
+
+    def register_prefix(self, prefix: str) -> None:
+        """Record a live key prefix for the API's unknown-prefix filter."""
+        if self._client is None:
+            return
+        try:
+            self._client.sadd(KNOWN_PREFIXES_KEY, prefix)
+        except redis.RedisError as exc:
+            _LOG.warning("key prefix registration failed: %s", exc)
+
+    def unregister_prefix(self, prefix: str) -> None:
+        """Drop a prefix from the live-key filter (revoked/deleted keys)."""
+        if self._client is None:
+            return
+        try:
+            self._client.srem(KNOWN_PREFIXES_KEY, prefix)
+        except redis.RedisError as exc:
+            _LOG.warning("key prefix unregistration failed: %s", exc)
 
     def invalidate_key(self, org_id: str, prefix: str) -> None:
         if self._client is None:

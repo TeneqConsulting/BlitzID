@@ -37,6 +37,16 @@ _KEY_PREFIX = "blz_live_"
 _MISS_CACHE_SECONDS = 30
 _DEFAULT_LOOKUP_LIMIT_PER_MINUTE = 1200
 
+#: Redis set of live key prefixes, maintained by the dashboard on key
+#: create/revoke/delete and replaced atomically from the database at
+#: startup. ``_KNOWN_PREFIXES_READY_KEY`` marks a complete sync; without
+#: it the resolver fails open so a flushed Redis cannot lock out valid
+#: keys. Prefixes absent from a ready set are rejected without a
+#: database query, so random-key floods cannot consume the shared
+#: lookup budget that protects Postgres for real keys.
+_KNOWN_PREFIXES_KEY = "keyprefixes"
+_KNOWN_PREFIXES_READY_KEY = "keyprefixes:ready"
+
 #: Monthly request quota and per-minute rate limit per plan (``None`` =
 #: unlimited). Enforced here; mirrored for display by the web dashboard.
 PLAN_LIMITS: dict[str, tuple[int | None, int | None]] = {
@@ -227,6 +237,7 @@ class PostgresApiAuth:
         lookup_limit_per_minute: int = _DEFAULT_LOOKUP_LIMIT_PER_MINUTE,
     ) -> None:
         try:
+            psycopg = importlib.import_module("psycopg")
             psycopg_rows = importlib.import_module("psycopg.rows")
             psycopg_pool = importlib.import_module("psycopg_pool")
         except ImportError as e:
@@ -246,6 +257,45 @@ class PostgresApiAuth:
             socket_connect_timeout=2,
         )
         self._lookup_limit_per_minute = lookup_limit_per_minute
+        self._sync_errors: tuple[type[Exception], ...] = (
+            psycopg.Error,
+            redis.RedisError,
+        )
+        self._sync_known_prefixes()
+
+    def _sync_known_prefixes(self) -> None:
+        """Replace the known-prefix set from the key store at startup.
+
+        The Redis set and its ready marker are written in one
+        transaction so readers never see a partial or stale snapshot.
+        Best effort: when the database or Redis is unavailable at
+        startup, the ready marker stays absent, the resolver fails open
+        for unknown prefixes (see ``_prefix_known``), and the lookup
+        budget alone protects Postgres, exactly as before this set
+        existed.
+        """
+        try:
+            with self._pool.connection() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                        SELECT prefix FROM api_keys
+                        WHERE revoked_at IS NULL
+                          AND (expires_at IS NULL OR expires_at > now())
+                    """
+                )
+                prefixes = [str(row[0]) for row in cur.fetchall()]
+            self._replace_known_prefixes(prefixes)
+        except self._sync_errors as exc:
+            _LOG.warning("known-prefix sync failed: %s", type(exc).__name__)
+
+    def _replace_known_prefixes(self, prefixes: list[str]) -> None:
+        """Atomically replace the known-prefix set and mark it complete."""
+        pipe = self._redis.pipeline(transaction=True)
+        pipe.delete(_KNOWN_PREFIXES_KEY)
+        if prefixes:
+            pipe.sadd(_KNOWN_PREFIXES_KEY, *prefixes)
+        pipe.set(_KNOWN_PREFIXES_READY_KEY, "1")
+        pipe.execute()
 
     def close(self) -> None:
         self._pool.close()
@@ -324,6 +374,12 @@ class PostgresApiAuth:
             return record
         if self._cache_is_missing(prefix):
             raise _invalid()
+        if not self._prefix_known(prefix):
+            # A prefix the key store has never issued: reject it without
+            # a database query so random-key floods cannot exhaust the
+            # shared lookup budget that valid keys depend on.
+            self._cache_mark_missing(prefix)
+            raise _invalid()
         self._allow_lookup(now)
         record = self._lookup(prefix)
         if record is None:
@@ -331,6 +387,20 @@ class PostgresApiAuth:
             raise _invalid()
         self._cache_set(prefix, record)
         return record
+
+    def _prefix_known(self, prefix: str) -> bool:
+        """Whether the prefix may belong to a live key.
+
+        Fails open while no complete prefix-set sync is marked ready (for
+        example after a Redis restart) or on Redis errors: the budgeted
+        Postgres lookup then protects the database exactly as before.
+        """
+        try:
+            if not self._redis.exists(_KNOWN_PREFIXES_READY_KEY):
+                return True
+            return bool(self._redis.sismember(_KNOWN_PREFIXES_KEY, prefix))
+        except redis.RedisError:
+            return True
 
     def _lookup(self, prefix: str) -> dict[str, Any] | None:
         try:
@@ -392,6 +462,9 @@ class PostgresApiAuth:
         try:
             self._redis.delete(f"apikey_miss:{prefix}")
             self._redis.set(f"apikey:{prefix}", json.dumps(payload), ex=60)
+            # Belt and braces: a successful lookup proves the prefix is
+            # live, so record it for the unknown-prefix filter.
+            self._redis.sadd(_KNOWN_PREFIXES_KEY, prefix)
             if org_id:
                 self._redis.sadd(f"orgkeys:{org_id}", prefix)
                 self._redis.expire(f"orgkeys:{org_id}", 8 * 24 * 3600)
@@ -423,7 +496,9 @@ class PostgresApiAuth:
         if count > self._lookup_limit_per_minute:
             raise SaasError(
                 429,
-                "rate_limit_exceeded",
+                # Distinct from the tenant ``rate_limited`` contract: this
+                # is authentication-layer protection, not a plan limit.
+                "auth_rate_limited",
                 "Too many authentication attempts.",
                 retry_after=60,
             )
@@ -435,12 +510,13 @@ class PostgresApiAuth:
         per_minute: int | None,
         now: datetime,
     ) -> None:
-        key_id = str(record["key_id"])
         org_id = str(record["org_id"])
         try:
             if per_minute is not None:
+                # The published per-minute limit binds the organization, not
+                # each key: every active key of one org shares this counter.
                 minute = int(now.timestamp()) // 60
-                rate_key = f"rl:{key_id}:{minute}"
+                rate_key = f"rl:{org_id}:{minute}"
                 count = self._redis.incr(rate_key)
                 if count == 1:
                     self._redis.expire(rate_key, 120)

@@ -108,7 +108,9 @@ def test_production_serves_the_published_notices(schema_file: Path) -> None:
                 environment="production",
                 version="9.9.9",
                 database_url="sqlite+pysqlite:///:memory:",
-                session_secret="test-session-secret",
+                # Production startup rejects weak session secrets (S4);
+                # use a generated-strength value here.
+                session_secret="t" * 64,
                 app_base_url="https://blitzid.io",
                 secure_cookies=True,
             )

@@ -50,7 +50,7 @@ jobs:
           BLITZID_IMAGE_TAG: ${{ github.ref_name }}
           # Throwaway credentials for this runner's loopback-only stack.
           POSTGRES_PASSWORD: ci-smoke-only-not-a-secret
-          SESSION_SECRET: ci-smoke-only-not-a-secret
+          SESSION_SECRET: ci-smoke-only-not-a-secret-0123456789
         run: |
           trap 'docker compose -f docker-compose.yml down -v' EXIT
           docker compose -f docker-compose.yml up -d --no-build --wait

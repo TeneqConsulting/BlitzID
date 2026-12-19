@@ -13,6 +13,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app import auth
 from app.billing import BillingGateway, BillingUnavailable, NullBilling, StripeBilling
+from app.body_limit import BodySizeLimitMiddleware
 from app.cache import KeyCache
 from app.config import STATIC_DIR, Settings
 from app.db import Database
@@ -38,11 +39,39 @@ _CSP = (
 )
 
 
+#: Values a copied example file or careless deployment might leave in
+#: place; none of them may sign production session cookies.
+_PLACEHOLDER_SECRETS = frozenset(
+    {"change-me", "changeme", "secret", "password", "blitzid", "session-secret"}
+)
+
+#: Session cookies carry the user id, org id, and CSRF state, so the
+#: signing secret must have real entropy (``openssl rand -hex 32``).
+_MIN_SESSION_SECRET_LENGTH = 32
+
+
+def _validate_production_settings(resolved: Settings) -> None:
+    if resolved.environment != "production":
+        return
+    secret = resolved.session_secret
+    if not secret:
+        raise RuntimeError("SESSION_SECRET must be set in production")
+    cleaned = secret.strip()
+    if (
+        not cleaned
+        or cleaned.lower() in _PLACEHOLDER_SECRETS
+        or len(cleaned) < _MIN_SESSION_SECRET_LENGTH
+    ):
+        raise RuntimeError(
+            "SESSION_SECRET must be a strong random value in production "
+            "(generate one with: openssl rand -hex 32)"
+        )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the site with optional settings (tests inject their own)."""
     resolved = settings or Settings.from_env()
-    if resolved.environment == "production" and not resolved.session_secret:
-        raise RuntimeError("SESSION_SECRET must be set in production")
+    _validate_production_settings(resolved)
     app = FastAPI(
         title="BlitzID website",
         docs_url=None,
@@ -90,6 +119,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         same_site="lax",
         https_only=resolved.secure_cookies,
     )
+    # Reject unbounded bodies (the Stripe webhook is unauthenticated
+    # until the signature check) before anything buffers them.
+    app.add_middleware(BodySizeLimitMiddleware)
     app.include_router(pages.router)
     app.include_router(docs.router)
     app.include_router(auth_routes.router)

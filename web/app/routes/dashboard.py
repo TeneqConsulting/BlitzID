@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import calendar
 import json
+import logging
 import math
 import uuid
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta
 from typing import Annotated, Any
 
+import stripe
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import delete, func, select, update
@@ -20,6 +22,8 @@ from app.activity import build_activity_summary
 from app.billing import (
     ACTIVE_SUBSCRIPTION_STATUSES,
     CHECKOUT_BLOCKING_STATUSES,
+    BillingError,
+    BillingUnavailable,
     can_cancel_plan,
     can_checkout,
     can_manage_billing,
@@ -53,6 +57,8 @@ from app.templating import render_page
 
 router = APIRouter()
 
+_LOG = logging.getLogger(__name__)
+
 _ERRORS = {
     "plan": "Choose an active plan before creating or using API keys.",
     "keylimit": (
@@ -76,6 +82,10 @@ _ERRORS = {
     "delete-members": (
         "You are the only owner of an organization with other members. "
         "Transfer ownership or remove the other members first."
+    ),
+    "delete-stripe": (
+        "Stripe billing could not be canceled. Nothing was deleted — try "
+        "again in a moment or contact support."
     ),
     "inactive": "Only active keys can be rotated.",
     "revoke": "Confirm key revocation from the API keys section.",
@@ -427,6 +437,8 @@ def create_key(
         metadata={"name": key.name},
     )
     db.commit()
+    # The API's unknown-prefix filter must know this key is real.
+    request.app.state.key_cache.register_prefix(generated.prefix)
     token = request.app.state.key_cache.store_reveal(
         {
             "org_id": str(ctx.org.id),
@@ -495,6 +507,7 @@ def revoke_key(
         )
         db.commit()
         request.app.state.key_cache.invalidate_key(str(ctx.org.id), key.prefix)
+        request.app.state.key_cache.unregister_prefix(key.prefix)
     return RedirectResponse(
         "/dashboard?notice=key-revoked&at=keys#keys", status_code=303
     )
@@ -547,6 +560,7 @@ def rotate_key(
     )
     db.commit()
     request.app.state.key_cache.invalidate_key(str(ctx.org.id), old.prefix)
+    request.app.state.key_cache.register_prefix(generated.prefix)
     token = request.app.state.key_cache.store_reveal(
         {
             "org_id": str(ctx.org.id),
@@ -651,8 +665,12 @@ def _account_export(db: Session, ctx: auth.SessionContext) -> dict[str, Any]:
                 "plan": org.plan,
                 "subscription_status": org.subscription_status,
                 "stripe_customer_id": org.stripe_customer_id,
+                "stripe_subscription_id": org.stripe_subscription_id,
                 "current_period_end": _iso(org.current_period_end),
                 "cancel_at": _iso(org.cancel_at),
+                "grace_until": _iso(org.grace_until),
+                "plan_changed_at": _iso(org.plan_changed_at),
+                "usage_base": org.usage_base,
                 "created_at": _iso(org.created_at),
             }
             for org in orgs
@@ -752,6 +770,7 @@ def _delete_organization_data(request: Request, db: Session, org_id: uuid.UUID) 
     """Remove one organization's keys, usage, audit rows, and the org."""
     for key in db.scalars(select(ApiKey).where(ApiKey.org_id == org_id)):
         request.app.state.key_cache.invalidate_key(str(org_id), key.prefix)
+        request.app.state.key_cache.unregister_prefix(key.prefix)
     for model in (
         UsageDaily,
         UsageEndpointDaily,
@@ -807,6 +826,24 @@ def delete_account(
         return RedirectResponse(
             f"/dashboard?error={blocker}&at=account#account", status_code=303
         )
+    # Nothing may remain billable in Stripe once the rows that identify
+    # the customer are gone: cancel live subscriptions and open checkouts
+    # for every organization about to be deleted, before deleting
+    # anything. Stripe side effects cannot be rolled back, but both
+    # cancellation and deletion are idempotent, so a failure after an
+    # earlier organization was canceled is resolved by retrying.
+    for org_id in sole_org_ids:
+        org = db.get(Organization, org_id)
+        if org is None or not org.stripe_customer_id:
+            continue
+        try:
+            request.app.state.billing.cancel_customer_billing(org.stripe_customer_id)
+        except (BillingUnavailable, BillingError, stripe.StripeError):
+            _LOG.exception("Stripe billing cleanup failed for organization %s", org_id)
+            db.rollback()
+            return RedirectResponse(
+                "/dashboard?error=delete-stripe&at=account#account", status_code=303
+            )
     for org_id in sole_org_ids:
         _delete_organization_data(request, db, org_id)
     memberships = list(

@@ -80,7 +80,7 @@
               {% if cancel_at %}
               <span class="status status--warning">{{ "Ended" if cancellation_ended else "Ending" }}</span>
               {% else %}
-              <span class="status{% if subscription_active %} status--on{% elif org.subscription_status == 'past_due' %} status--warning{% endif %}">{{ org.subscription_status | replace("_", " ") }}</span>
+              <span class="status{% if subscription_active %} status--on{% elif org.subscription_status in ('past_due', 'unpaid') %} status--warning{% endif %}">{{ org.subscription_status | replace("_", " ") }}</span>
               {% endif %}
             </div>
             <p class="app-metric">
@@ -94,7 +94,7 @@
               {% elif subscription_active %}Your plan won't renew.{% endif %}
             </p>
             {% endif %}
-            {% if org.subscription_status == "past_due" and can_manage_billing and not cancellation_ended %}
+            {% if org.subscription_status in ("past_due", "unpaid") and can_manage_billing and not cancellation_ended %}
             <p class="app-note">Update your payment method{% if not entitled %} to restore API access{% endif %}.</p>
             {% elif not entitled and not cancel_at %}
             <p class="app-note">
