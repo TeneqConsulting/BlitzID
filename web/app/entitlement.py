@@ -157,3 +157,39 @@ def budget_since(
     ):
         since = cancel_at
     return since.date() if since is not None else date.min
+
+
+def budget_used(
+    month_total: int,
+    after_window: int,
+    usage_base: int,
+    plan_changed_at: datetime | None,
+    window_start: date,
+    now: datetime,
+) -> int:
+    """Return the requests counted against the current plan's quota.
+
+    A recorded plan change snapshot the month's usage in ``usage_base``,
+    so only requests after the change consume the new plan's budget —
+    exact regardless of the day granularity of usage rows. When the
+    window instead opened at a closed period end whose event has not
+    landed, no snapshot exists and the day-granular ``after_window``
+    count stands in.
+
+    Args:
+        month_total: Metered requests this calendar month, all plans.
+        after_window: Metered requests on days after ``window_start``.
+        usage_base: Month-to-date requests when the plan took effect.
+        plan_changed_at: Instant the stored plan took effect, if known.
+        window_start: First day of the budget window (see
+            :func:`budget_since`).
+        now: Current UTC instant.
+
+    Returns:
+        Requests counted against the plan's monthly quota.
+    """
+    if plan_changed_at is not None and window_start == plan_changed_at.date():
+        if (plan_changed_at.year, plan_changed_at.month) == (now.year, now.month):
+            return max(month_total - usage_base, 0)
+        return month_total
+    return after_window

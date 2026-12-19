@@ -10,12 +10,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, cast
 
 import stripe
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.entitlement import ACTIVE_STATUSES, entitled, subscription_over
-from app.models import Organization, aware_utc
+from app.models import Organization, UsageDaily, aware_utc
 from app.plans import FREE_PLAN, PLANS, SELF_SERVE_PLANS
 
 _LOG = logging.getLogger(__name__)
@@ -73,11 +73,26 @@ def is_entitled(org: Organization, now: datetime | None = None) -> bool:
     )
 
 
-def assign_plan(org: Organization, plan: str) -> None:
-    """Set the organization's plan, stamping when the new plan takes effect."""
-    if org.plan != plan:
-        org.plan = plan
-        org.plan_changed_at = datetime.now(UTC)
+def month_requests(db: Session, org_id: uuid.UUID, now: datetime) -> int:
+    """Metered requests this calendar month, across all of the org's plans."""
+    month_start = now.date().replace(day=1)
+    total = db.scalar(
+        select(func.coalesce(func.sum(UsageDaily.requests), 0)).where(
+            UsageDaily.org_id == org_id,
+            UsageDaily.day >= month_start,
+            UsageDaily.day <= now.date(),
+        )
+    )
+    return int(total or 0)
+
+
+def assign_plan(db: Session, org: Organization, plan: str) -> None:
+    """Set the plan and open a fresh quota budget when the plan changes."""
+    if org.plan == plan:
+        return
+    org.plan = plan
+    org.plan_changed_at = datetime.now(UTC)
+    org.usage_base = month_requests(db, org.id, org.plan_changed_at)
 
 
 def can_checkout(org: Organization, now: datetime | None = None) -> bool:
@@ -400,9 +415,9 @@ class StripeBilling:
         )
 
 
-def downgrade_to_free(org: Organization) -> None:
+def downgrade_to_free(db: Session, org: Organization) -> None:
     """Return an organization to the free plan after a subscription ends."""
-    assign_plan(org, FREE_PLAN)
+    assign_plan(db, org, FREE_PLAN)
     org.subscription_status = "free"
     org.current_period_end = None
     org.cancel_at = None
@@ -410,25 +425,25 @@ def downgrade_to_free(org: Organization) -> None:
 
 
 def apply_subscription(
-    org: Organization, snapshot: SubscriptionSnapshot, settings: Settings
+    db: Session, org: Organization, snapshot: SubscriptionSnapshot, settings: Settings
 ) -> None:
     """Copy a Stripe subscription snapshot onto the local organization."""
     if snapshot.status in _UNUSABLE_SUBSCRIPTION_STATUSES and org.plan != "enterprise":
-        downgrade_to_free(org)
+        downgrade_to_free(db, org)
         return
     plan = plan_for_price(snapshot.price_id, settings)
     org.subscription_status = snapshot.status
     org.current_period_end = snapshot.current_period_end
     org.cancel_at = snapshot.cancel_at
     if plan is not None:
-        assign_plan(org, plan)
+        assign_plan(db, org, plan)
     elif org.plan != "enterprise":
         _LOG.error(
             "Unknown Stripe price %s for organization %s; clearing plan",
             snapshot.price_id,
             org.id,
         )
-        assign_plan(org, "none")
+        assign_plan(db, org, "none")
         org.grace_until = None
     if snapshot.status == "past_due" and org.grace_until is None:
         org.grace_until = datetime.now(UTC) + GRACE_PERIOD
@@ -475,7 +490,7 @@ def apply_event(
     org = _org_for_customer(db, event.object.get("customer"))
     if org is None:
         return None
-    return _apply_lifecycle_event(org, event, gateway, settings)
+    return _apply_lifecycle_event(db, org, event, gateway, settings)
 
 
 def _apply_checkout_completed(
@@ -502,7 +517,7 @@ def _apply_checkout_completed(
     if subscription_id:
         snapshot = gateway.fetch_subscription(str(subscription_id))
         if snapshot is not None:
-            apply_subscription(org, snapshot, settings)
+            apply_subscription(db, org, snapshot, settings)
             if snapshot.customer_id:
                 org.stripe_customer_id = snapshot.customer_id
     return org
@@ -518,6 +533,7 @@ def _org_for_customer(db: Session, customer: object) -> Organization | None:
 
 
 def _apply_subscription_event(
+    db: Session,
     org: Organization,
     event: BillingEvent,
     gateway: BillingGateway,
@@ -525,7 +541,7 @@ def _apply_subscription_event(
 ) -> None:
     """Apply a subscription create, update, or delete event."""
     if event.type == "customer.subscription.deleted":
-        apply_subscription(org, snapshot_from_object(event.object), settings)
+        apply_subscription(db, org, snapshot_from_object(event.object), settings)
         return
     subscription_id = event.object.get("id")
     snapshot = (
@@ -533,7 +549,7 @@ def _apply_subscription_event(
     )
     if snapshot is None:
         snapshot = snapshot_from_object(event.object)
-    apply_subscription(org, snapshot, settings)
+    apply_subscription(db, org, snapshot, settings)
 
 
 def _apply_payment_failed(org: Organization) -> None:
@@ -547,6 +563,7 @@ def _apply_payment_failed(org: Organization) -> None:
 
 
 def _apply_lifecycle_event(
+    db: Session,
     org: Organization,
     event: BillingEvent,
     gateway: BillingGateway,
@@ -558,7 +575,7 @@ def _apply_lifecycle_event(
         "customer.subscription.updated",
         "customer.subscription.deleted",
     }:
-        _apply_subscription_event(org, event, gateway, settings)
+        _apply_subscription_event(db, org, event, gateway, settings)
     elif event.type == "invoice.paid":
         org.grace_until = None
     elif event.type == "invoice.payment_failed":

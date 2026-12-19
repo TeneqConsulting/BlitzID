@@ -60,7 +60,7 @@ def start_checkout(
     gateway = request.app.state.billing
     settings = request.app.state.settings
     if local_billing_enabled(ctx.org, gateway, settings):
-        assign_plan(ctx.org, plan)
+        assign_plan(db, ctx.org, plan)
         ctx.org.subscription_status = "active"
         ctx.org.current_period_end = utcnow() + timedelta(days=30)
         ctx.org.cancel_at = None
@@ -122,7 +122,7 @@ def change_plan(
     customer_id = ctx.org.stripe_customer_id
     if not customer_id:
         # can_switch_plan allows this only for local, non-production accounts.
-        assign_plan(ctx.org, plan)
+        assign_plan(db, ctx.org, plan)
         db.commit()
         request.app.state.key_cache.invalidate_org(str(ctx.org.id))
         return RedirectResponse("/dashboard?checkout=local-change", status_code=303)
@@ -156,7 +156,7 @@ def cancel_plan(
         # Only a local, non-production preview can take this branch.
         if not confirm_preview:
             return RedirectResponse("/dashboard?cancel=1#cancel-plan", status_code=303)
-        downgrade_to_free(ctx.org)
+        downgrade_to_free(db, ctx.org)
         db.commit()
         request.app.state.key_cache.invalidate_org(str(ctx.org.id))
         return RedirectResponse("/dashboard?billing=preview-canceled", status_code=303)

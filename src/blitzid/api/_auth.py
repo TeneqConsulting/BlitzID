@@ -184,6 +184,25 @@ def _budget_since(record: dict[str, Any], now: datetime) -> date:
     return since.date() if since is not None else date.min
 
 
+def _budget_used(
+    month_total: int,
+    after_window: int,
+    usage_base: int,
+    plan_changed_at: datetime | None,
+    window_start: date,
+    now: datetime,
+) -> int:
+    """Requests counted against the current plan's quota.
+
+    Mirrors ``web/app/entitlement.py``'s ``budget_used``.
+    """
+    if plan_changed_at is not None and window_start == plan_changed_at.date():
+        if (plan_changed_at.year, plan_changed_at.month) == (now.year, now.month):
+            return max(month_total - usage_base, 0)
+        return month_total
+    return after_window
+
+
 class PostgresApiAuth:
     """Postgres lookup + Redis cache + rate/quota enforcement.
 
@@ -326,7 +345,8 @@ class PostgresApiAuth:
                                o.current_period_end,
                                o.cancel_at,
                                o.grace_until,
-                               o.plan_changed_at
+                               o.plan_changed_at,
+                               o.usage_base
                         FROM api_keys k
                         JOIN organizations o ON o.id = k.org_id
                         WHERE k.prefix = %s
@@ -427,7 +447,7 @@ class PostgresApiAuth:
                         org_id=org_id,
                     )
             if quota is not None:
-                used = self._quota_used(org_id, now, _budget_since(record, now))
+                used = self._quota_used(org_id, now, record)
                 if used >= quota:
                     next_month = (now.replace(day=1) + timedelta(days=32)).replace(
                         day=1
@@ -453,13 +473,22 @@ class PostgresApiAuth:
         # isoformat keeps small years zero-padded, unlike strftime("%Y").
         return f"quota:{org_id}:{now:%Y%m}:{since.isoformat().replace('-', '')}"
 
-    def _quota_used(self, org_id: str, now: datetime, since: date) -> int:
+    def _quota_used(self, org_id: str, now: datetime, record: dict[str, Any]) -> int:
         """Current plan budget's counter, seeded once from persisted usage."""
+        since = _budget_since(record, now)
         key = self._quota_key(org_id, now, since)
         raw = self._redis.get(key)
         if raw is not None:
             return int(raw)
-        persisted = self._month_requests(org_id, now, since)
+        month_total, after_window = self._usage_counts(org_id, now, since)
+        persisted = _budget_used(
+            month_total,
+            after_window,
+            int(record.get("usage_base") or 0),
+            _as_utc(record.get("plan_changed_at")),
+            since,
+            now,
+        )
         self._redis.set(key, persisted, ex=35 * 24 * 3600, nx=True)
         raw = self._redis.get(key)
         return int(raw if raw is not None else persisted)
@@ -473,8 +502,8 @@ class PostgresApiAuth:
         except redis.RedisError as exc:
             _LOG.warning("quota counter increment failed: %s", exc)
 
-    def _month_requests(self, org_id: str, now: datetime, since: date) -> int:
-        """Persisted request count for the plan's budget, used to seed it."""
+    def _usage_counts(self, org_id: str, now: datetime, since: date) -> tuple[int, int]:
+        """Month and post-window request counts used to seed the budget."""
         month_start = now.date().replace(day=1)
         try:
             with (
@@ -483,12 +512,13 @@ class PostgresApiAuth:
             ):
                 cur.execute(
                     """
-                        SELECT COALESCE(SUM(requests), 0) AS total
+                        SELECT COALESCE(SUM(requests), 0) AS total,
+                               COALESCE(SUM(requests) FILTER (WHERE day > %s), 0)
+                                   AS after_window
                         FROM usage_daily
-                        WHERE org_id = %s::uuid
-                          AND day >= %s AND day <= %s AND day > %s
+                        WHERE org_id = %s::uuid AND day >= %s AND day <= %s
                         """,
-                    (org_id, month_start, now.date(), since),
+                    (since, org_id, month_start, now.date()),
                 )
                 row = cur.fetchone()
         except Exception as exc:
@@ -498,7 +528,8 @@ class PostgresApiAuth:
                 "auth_unavailable",
                 "Authentication is temporarily unavailable.",
             ) from exc
-        return int((row or {}).get("total") or 0)
+        counts = row or {}
+        return int(counts.get("total") or 0), int(counts.get("after_window") or 0)
 
     def record_usage(
         self, record: dict[str, Any], now: datetime, endpoint: str = ""

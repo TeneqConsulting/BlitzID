@@ -28,7 +28,7 @@ from app.billing import (
     local_billing_enabled,
 )
 from app.db import get_db
-from app.entitlement import budget_since, effective_plan
+from app.entitlement import budget_since, budget_used, effective_plan
 from app.keys import (
     generate_api_key,
     is_active,
@@ -302,10 +302,19 @@ def _dashboard_context(
         for offset in range(len(usage_series))
     ]
     since = budget_since(aware_utc(org.plan_changed_at), cancel_at, now)
-    used = sum(
+    month_total = sum(usage_series)
+    after_window = sum(
         count
         for day, count in zip(usage_days, usage_series, strict=True)
-        if day >= since
+        if day > since
+    )
+    used = budget_used(
+        month_total,
+        after_window,
+        org.usage_base,
+        aware_utc(org.plan_changed_at),
+        since,
+        now,
     )
     quota = limits.request_quota if limits else 0
     percent = min(100, round(used * 100 / quota)) if quota else 0

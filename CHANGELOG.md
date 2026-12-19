@@ -11,6 +11,8 @@ All notable changes to this project will be documented in this file.
   returning 403 until the webhook arrives; the dashboard says so.
 - A plan change now grants the new plan's full monthly quota from the
   change; usage metered under the previous plan no longer consumes it.
+  The budget is snapshotted at the change, so the dashboard meter and
+  the quota seed stay exact even across Redis restarts.
 - Subscription events that end or leave a paid subscription unusable no
   longer clear an Enterprise organization's plan; self-serve
   organizations still return to the Free plan.

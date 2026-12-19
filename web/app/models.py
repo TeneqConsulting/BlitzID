@@ -13,6 +13,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -78,6 +79,7 @@ class Organization(Base):
     plan_changed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
     )
+    usage_base: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
     )

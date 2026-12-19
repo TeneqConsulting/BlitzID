@@ -420,7 +420,9 @@ def test_free_plan_is_entitled_at_its_limits(
         "grace_until": None,
     }
     monkeypatch.setattr(resolver, "_resolve_record", lambda _prefix, _now: record)
-    monkeypatch.setattr(resolver, "_month_requests", lambda _org_id, _now, _since: 100)
+    monkeypatch.setattr(
+        resolver, "_usage_counts", lambda _org_id, _now, _since: (100, 100)
+    )
     with pytest.raises(SaasError) as exc:
         resolver.authenticate_and_enforce(VALID_KEY)
     assert exc.value.code == "quota_exceeded"
@@ -444,7 +446,9 @@ def test_ended_subscription_serves_at_free_limits(
     resolver = object.__new__(_auth.PostgresApiAuth)
     resolver._redis = fakeredis.FakeRedis(decode_responses=True)
     monkeypatch.setattr(resolver, "_resolve_record", lambda _prefix, _now: record)
-    monkeypatch.setattr(resolver, "_month_requests", lambda _org_id, _now, _since: 100)
+    monkeypatch.setattr(
+        resolver, "_usage_counts", lambda _org_id, _now, _since: (100, 100)
+    )
     # The free floor enforces Free's quota (100), not Starter's (1000):
     # usage under the ended paid plan does not stretch the free budget.
     with pytest.raises(SaasError) as exc:
@@ -560,12 +564,37 @@ def test_web_budget_since_matches_api_enforcement() -> None:
             ), (changed, cancel_at)
 
 
+def test_web_budget_used_matches_api_enforcement() -> None:
+    """The dashboard and API must agree on the plan's quota budget."""
+    web = _load_web_entitlement()
+    now = datetime(2027, 1, 10, tzinfo=UTC)
+    changed = datetime(2027, 1, 3, tzinfo=UTC)
+    old = datetime(2026, 6, 1, tzinfo=UTC)
+    cells = product(
+        (80, 0),
+        (25, 0),
+        (55, 0),
+        (None, changed, old),
+        (changed.date(), old.date(), date(2027, 1, 9), date.min),
+    )
+    for month_total, after_window, usage_base, plan_changed_at, window_start in cells:
+        args = (
+            month_total,
+            after_window,
+            usage_base,
+            plan_changed_at,
+            window_start,
+            now,
+        )
+        assert _auth._budget_used(*args) == web.budget_used(*args), args
+
+
 def test_quota_seeds_without_incrementing_and_charges_after_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     resolver = object.__new__(_auth.PostgresApiAuth)
     resolver._redis = fakeredis.FakeRedis(decode_responses=True)
-    monkeypatch.setattr(resolver, "_month_requests", lambda org_id, now, since: 42)
+    monkeypatch.setattr(resolver, "_usage_counts", lambda org_id, now, since: (42, 42))
     now = datetime(2027, 1, 5, tzinfo=UTC)
     record = {"key_id": "key-1", "org_id": "org-1"}
     resolver._enforce_limits(record, quota=50, per_minute=None, now=now)
@@ -575,20 +604,22 @@ def test_quota_seeds_without_incrementing_and_charges_after_success(
     resolver._increment_quota("org-1", now, date.min)
     assert resolver._redis.get("quota:org-1:202701:00010101") == "43"
 
-    # A plan change rotates the budget key, so usage metered under the
-    # previous plan does not consume the new plan's quota.
+    # A plan change opens a fresh budget window seeded after the
+    # baseline: usage metered under the previous plan does not consume
+    # the new plan's quota.
     changed = {
         **record,
         "plan_changed_at": datetime(2027, 1, 3, tzinfo=UTC).isoformat(),
+        "usage_base": 20,
     }
     resolver._enforce_limits(changed, quota=50, per_minute=None, now=now)
-    assert resolver._redis.get("quota:org-1:202701:20270103") == "42"
+    assert resolver._redis.get("quota:org-1:202701:20270103") == "22"
 
     with pytest.raises(SaasError) as exc:
         resolver._enforce_limits(record, quota=43, per_minute=None, now=now)
     assert exc.value.code == "quota_exceeded"
 
-    monkeypatch.setattr(resolver, "_month_requests", lambda org_id, now, since: 0)
+    monkeypatch.setattr(resolver, "_usage_counts", lambda org_id, now, since: (0, 0))
     resolver._enforce_limits(
         {"key_id": "key-2", "org_id": "org-2"},
         quota=1,
@@ -596,7 +627,7 @@ def test_quota_seeds_without_incrementing_and_charges_after_success(
         now=now,
     )
     assert resolver._redis.get("quota:org-2:202701:00010101") == "0"
-    monkeypatch.setattr(resolver, "_month_requests", lambda org_id, now, since: 1)
+    monkeypatch.setattr(resolver, "_usage_counts", lambda org_id, now, since: (1, 1))
     with pytest.raises(SaasError) as exc:
         resolver._enforce_limits(
             {"key_id": "key-3", "org_id": "org-3"},
