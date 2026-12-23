@@ -24,7 +24,7 @@ def _assert_operator_identity(text: str) -> None:
     assert "sales@blitzid.io" not in text
 
 
-def _assert_published(text: str, updated: str = "16 December 2026") -> None:
+def _assert_published(text: str, updated: str = "23 December 2026") -> None:
     """No draft scaffolding survives publication."""
     assert "Draft note" not in text
     assert "Draft for operator" not in text
@@ -56,6 +56,7 @@ def _assert_privacy_processing(text: str) -> None:
     assert "up to 15 minutes" in text
     assert "Retention and destruction schedule" in text
     assert "deleted after 7 days" in text
+    assert "Tamper signals" in text
 
 
 def _assert_terms_pricing(text: str) -> None:
@@ -75,6 +76,7 @@ def _assert_terms_claims(text: str) -> None:
     assert "genuine" in text
     assert "EU-based model providers" in text
     assert "no service level agreement applies" in text.lower()
+    assert "advisory tamper signals" in text
 
 
 def test_privacy_notice_renders_at_privacy(client: TestClient) -> None:
@@ -91,7 +93,7 @@ def test_terms_of_service_renders_at_terms(client: TestClient) -> None:
     assert response.status_code == 200
     text = _flat(response.text)
     _assert_operator_identity(text)
-    _assert_published(text, "18 December 2026")
+    _assert_published(text, "23 December 2026")
     _assert_terms_claims(text)
 
 
@@ -117,8 +119,8 @@ def test_production_serves_the_published_notices(schema_file: Path) -> None:
         )
     )
     for path, title, updated in (
-        ("/privacy", "Privacy Notice", "16 December 2026"),
-        ("/terms", "Terms of Service", "18 December 2026"),
+        ("/privacy", "Privacy Notice", "23 December 2026"),
+        ("/terms", "Terms of Service", "23 December 2026"),
     ):
         response = client.get(path)
         assert response.status_code == 200

@@ -16,11 +16,14 @@ The service quality-checks document photos, reads the printed text and
 the machine-readable code strip, validates the strip's check digits,
 decodes the PDF417 barcode on US and Canadian driver's-license backs,
 compares a selfie to a document portrait, estimates age group and
-gender per face, and cross-checks the copies inside one document.
+gender per face, cross-checks the copies inside one document, and
+computes advisory classical tamper signals (copy-move, ELA, JPEG grid,
+file metadata).
 
 It checks challenge-response liveness (one random action across three
 frames) and passive anti-spoofing. Certified presentation-attack
-detection, tamper forensics on card artwork, cross-document joins, and
+detection, certified forgery verdicts and tamper forensics on card
+artwork beyond the advisory signals, cross-document joins, and
 eligibility policy stay yours. The data for the supported blocks comes
 back; the policy does not.
 
@@ -145,8 +148,8 @@ would trust with that.
 `GET /v1/health` returns `200` with eight model flags: `face`,
 `verify`, `attributes`, `antispoof`, `ocr`, `mrz`, `barcode`,
 `structured`. A `false` flag means that analysis returns `400` with the
-missing piece named. `503` means the job store is down and the
-container cannot accept work.
+missing piece named. `forensics` has no model flag and needs no engine.
+`503` means the job store is down and the container cannot accept work.
 
 On the hosted API the flags, job counts, and build revision are
 visible only with a valid API key (quota- and rate-free); anonymous
@@ -163,6 +166,7 @@ full body.
 | Age signal | `POST /v1/analyze -F types=attributes` | age band and gender per face |
 | Spoof signal | `POST /v1/analyze -F types=antispoof` | per-face scores: live, printed photo, screen photo |
 | Document self-check | `POST /v1/analyze -F types=consistency` | printed text vs code strip vs portrait, per-field verdicts |
+| Tamper signals | `POST /v1/analyze -F types=forensics` | advisory copy-move, ELA, JPEG-grid scores and suspect regions, plus editing-software metadata hints |
 | Live selfie | `POST /v1/liveness/challenge` + `POST /v1/liveness/session` | one random action (`turn_head`, `smile`, `move_closer`) verified across three frames |
 | Face match | `POST /v1/verify` | similarity, verdict, and both compared crops as evidence |
 | Health | `GET /v1/health` | which engines are loaded |
@@ -273,7 +277,9 @@ and the LLM, so asking for every section costs about one of each.
 The `structured` section returns typed fields. Its prompts cover
 identity documents, code strips, and plates; other layouts (vehicle
 papers, insurance certificates) come out as generic field lists, so
-expect to map those names once.
+expect to map those names once. `forensics` is optional and advisory;
+add it when you want cheap tamper hints and suspect regions alongside
+the other sections.
 
 ### 5. Cross-check within each document
 
@@ -439,6 +445,12 @@ Read this before you promise a flow:
   advisory second signal. Video replay and real-time deepfakes need
   certified presentation-attack detection (ISO 30107-3 SDKs such as
   iProov or FaceTec).
+- **Forgery and tamper verdicts.** The `forensics` section is advisory
+  only: copy-move, ELA, JPEG-grid, and editing-software metadata hints
+  are classical signals, not proof of forgery. They degrade after
+  resizing/recompression, repeated document artwork can trigger copy-move
+  false positives, and physical counterfeits are outside what a single
+  photo can prove. Do not use `flagged` as an automatic rejection gate.
 - **Cross-document matching.** Step 7 is yours today.
 - **Eligibility policy.** Age minimums, validity windows, expiry
   cutoffs: compute them from the dates returned. The service reports;

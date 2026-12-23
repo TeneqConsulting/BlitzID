@@ -47,7 +47,8 @@ CPU. Typed Python library (`blitzid`, src layout) with two layers:
   MRZ parsing (TD1/TD2/TD3), AAMVA PDF417 driver's-license parsing (core,
   `zxing-cpp`), LLM-backed structured extraction (core), document
   localization/perspective crop/QC with a classical fast pass and an
-  Apache-2.0 DocAligner fallback, and printed-vs-MRZ-vs-photo consistency.
+  Apache-2.0 DocAligner fallback, printed-vs-MRZ-vs-photo consistency, and
+  advisory classical tamper signals.
 
 Inputs are file paths, NumPy arrays (BGR), or PIL Images. Face outputs are
 `(x, y, w, h, confidence)` tuples + crops.
@@ -260,8 +261,8 @@ Checklist:
     `verifier.py` (`FaceVerifier`), `_attributes.py` (FastFace),
     `_antispoof.py` (MiniFASNet), `_motion.py` (challenge-response liveness).
   - Reading (`src/blitzid/reading/`): `ocr.py`, `mrz.py`, `barcode.py`,
-    `structurize.py`, `consistency.py`, `document.py`, `_docaligner.py`,
-    `_observability.py`.
+    `structurize.py`, `consistency.py`, `document.py`, `forensics.py`,
+    `_docaligner.py`, `_observability.py`.
   - Shared top level: `_image.py` (input loading/normalization), `_models.py`
     (`ModelManager` — pinned download + CPU `onnxruntime.InferenceSession`,
     platformdirs cache), `_dates.py` (date coercion).
@@ -291,6 +292,8 @@ Checklist:
     the offending field.
   - Consistency: `cross_check` → `ConsistencyReport`;
     `document_photo` selects the portrait's attributes.
+  - Forensics: `analyze_forensics` → `ForensicsReport` (advisory
+    copy-move, ELA, JPEG-grid, metadata signals).
   - Document: `DocumentCropper.crop()` → `(crop, QualityReport)`; a
     classical pass for the fast path, with DocAligner FastViT-T8 as the
     default fallback when no plausible quad is found.

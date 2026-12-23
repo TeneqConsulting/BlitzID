@@ -531,6 +531,7 @@ _ENGINE_CHECKS: Mapping[str, Callable[[Engines], bool]] = MappingProxyType(
             or engines.ocr_reader is None
             or (engines.mrz_reader is None and engines.barcode_reader is None)
         ),
+        "forensics": lambda engines: False,
     }
 )
 
@@ -622,7 +623,7 @@ def _register_routes(app: FastAPI) -> None:
             "organization and is readable only with a key from that "
             "organization.\n\n"
             "Analysis types: `face`, `attributes`, `antispoof`, `ocr`, `mrz`, "
-            "`barcode`, `structured`, `consistency`."
+            "`barcode`, `structured`, `consistency`, `forensics`."
         ),
         responses={
             400: {

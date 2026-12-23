@@ -28,6 +28,7 @@ from blitzid.face.detector import FaceDetectorDNN
 from blitzid.face.verifier import FaceVerifier
 from blitzid.reading.barcode import BarcodeReader, BarcodeRecord
 from blitzid.reading.consistency import cross_check, document_photo
+from blitzid.reading.forensics import analyze_forensics
 from blitzid.reading.mrz import MRZReader, MRZRecord, printed_lines
 from blitzid.reading.ocr import OCRText, RapidOCRReader
 from blitzid.reading.structurize import StructuredOCR, StructuredOCRReader
@@ -103,7 +104,10 @@ def run_job(
         img = decode_image_bytes(image)
         if img is None or not dims_within_bounds(img):
             return {"state": "failed", "error": "stored image bytes failed validation"}
-        return {"state": "done", **_run_sections(img, types, engines, deadline)}
+        return {
+            "state": "done",
+            **_run_sections(img, types, engines, deadline, encoded=image),
+        }
     except BlitzIDError as e:
         return {"state": "failed", "error": str(e)}
 
@@ -135,9 +139,14 @@ def _run_sections(
     types: list[str],
     engines: Engines,
     deadline: float | None = None,
+    encoded: bytes | None = None,
 ) -> dict[str, Any]:
-    """Build one image's sections, one entry per requested type."""
-    memo: dict[str, Any] = {}
+    """Build one image's sections, one entry per requested type.
+
+    *encoded* carries the upload bytes for metadata hints; PDF pages
+    have no per-page encoded source.
+    """
+    memo: dict[str, Any] = {"encoded_image": encoded}
     sections: dict[str, Any] = {}
     for analysis_type in dict.fromkeys(types):
         _check_deadline(deadline)
@@ -334,6 +343,14 @@ def _run_structured(
     return {"record": _read_structured(img, engines, memo).model_dump(mode="json")}
 
 
+def _run_forensics(
+    img: np.ndarray, engines: Engines, memo: dict[str, Any]
+) -> dict[str, Any]:
+    """Build the advisory classical tamper-signal section."""
+    report = analyze_forensics(img, encoded_bytes=memo.get("encoded_image"))
+    return asdict(report)
+
+
 def _run_consistency(
     img: np.ndarray, engines: Engines, memo: dict[str, Any]
 ) -> dict[str, Any]:
@@ -405,5 +422,6 @@ _SECTION_RUNNERS: Mapping[
         "barcode": _run_barcode,
         "structured": _run_structured,
         "consistency": _run_consistency,
+        "forensics": _run_forensics,
     }
 )

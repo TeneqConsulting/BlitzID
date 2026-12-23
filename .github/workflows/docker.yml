@@ -77,7 +77,7 @@ jobs:
             | jq -e --arg version "${GITHUB_REF_NAME#v}" '.info.version == $version'
           JOB=$(curl -fsS \
             -F image=@images/nl_td1_id_specimen.jpg \
-            -F types=face,ocr,mrz http://127.0.0.1:8000/v1/analyze)
+            -F types=face,ocr,mrz,forensics http://127.0.0.1:8000/v1/analyze)
           ID=$(echo "$JOB" | jq -r .job_id)
           for _ in $(seq 1 60); do
             RESULT=$(curl -fsS http://127.0.0.1:8000/v1/jobs/$ID)
@@ -89,9 +89,13 @@ jobs:
           test "$STATUS" = "done"
           echo "$RESULT" | jq -e '
             .face.error == null and .ocr.error == null and .mrz.error == null and
+            .forensics.error == null and
             (.face.faces | type == "array" and length > 0) and
             (.ocr.lines | type == "array" and length > 0) and
-            .mrz.record.mrz_type == "TD1" and .mrz.record.surname == "DE BRUIJN"'
+            .mrz.record.mrz_type == "TD1" and .mrz.record.surname == "DE BRUIJN" and
+            (.forensics.advisory | contains("not proof of forgery")) and
+            .forensics.metadata.format == "JPEG" and
+            (.forensics.copy_move.regions | type == "array")'
           curl -fsS \
             -F image=@images/nl_td1_id_specimen.jpg \
             -F side=front http://127.0.0.1:8000/v1/crop \

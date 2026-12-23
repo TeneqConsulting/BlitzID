@@ -191,9 +191,19 @@ face-presence check (`front` without a face warns; a `back` side never
 fails for missing face). Returns the crop plus a `QualityReport`
 verdict.
 
+**Tamper signals.** `analyze_forensics` computes cheap classical
+tamper signals on CPU without a model: SIFT copy-move with RANSAC
+regions, multi-quality JPEG error-level analysis, 8×8 JPEG block-grid
+discontinuity, and encoded-file metadata hints (known image-editing
+software in EXIF `Software`). Work is capped at 1000 px on the longest
+side and suspect regions are returned in source pixels. Signals are
+advisory only, not proof of forgery; classical forensics degrades after
+recompression/resizing and repeated patterns can trigger false
+positives.
+
 **HTTP API and Docker.** The `api` extra adds a FastAPI service: an
 async job queue (Redis, persistence disabled) for
-face/attributes/antispoof/OCR/MRZ/barcode/structured/consistency,
+face/attributes/antispoof/OCR/MRZ/barcode/structured/consistency/forensics,
 synchronous `/v1/crop` (document QC), `/v1/verify` (1:1 face
 comparison), and `/v1/liveness/...` (challenge-response liveness), and
 `/v1/health` for orchestration.
@@ -237,15 +247,16 @@ curl http://localhost:8000/v1/health
 file (any OpenCV-decodable format, or a PDF of at most 10 pages) and
 `types` (repeated and/or comma-separated: `face`, `attributes`,
 `antispoof`, `ocr`,
-`mrz`, `barcode`, `structured`, `consistency` — `attributes` predicts
+`mrz`, `barcode`, `structured`, `consistency`, `forensics` — `attributes` predicts
 age group and gender per face, `antispoof` scores live vs spoof
 (printed photos and screen replays), `barcode` decodes the PDF417/AAMVA payload
 from a driver's-license back, `structured` rebuilds the OCR text into a
-typed record via the LLM, and `consistency` cross-checks that printed
+typed record via the LLM, `consistency` cross-checks that printed
 record against the machine-readable zone (MRZ, or the barcode on a
 US-style license back) and the portrait's age band
-and gender against the birth date and sex; the photo rows need the
-`attributes` engine and the last two the
+and gender against the birth date and sex, and `forensics` returns
+advisory classical tamper signals; the photo rows need the
+`attributes` engine and `structured`/`consistency` need the
 `BLITZID_LLM_*` config).
 Validation is eager, before the job exists: `422` unknown type or
 missing fields, `400` undecodable bytes, a PDF outside the page or
@@ -265,7 +276,7 @@ curl -F image=@id.jpg -F types=face,ocr localhost:8000/v1/analyze
 **GET /v1/jobs/{job_id}** polls: `{"status": "queued"}` / `running`; done
 returns `200` with one section per requested type (`face`,
 `attributes`, `antispoof`, `ocr`,
-`mrz`, `barcode`, `structured`, `consistency`; a failing section carries
+`mrz`, `barcode`, `structured`, `consistency`, `forensics`; a failing section carries
 `{"error": ...}` while
 the others still return). PDF jobs return one entry per page in
 `"pages"` instead: `[{"page": 1, "<type>": <section>, ...}, ...]`.
@@ -354,6 +365,29 @@ barcode's fields (names, birth/expiry dates, sex, license number)
 against the printed side. The MRZ value is included when available but
 does not affect the barcode verdict. A license back with no MRZ still
 reports its barcode rows.
+
+A `forensics` section pairs each signal's raw score and `flagged`
+boolean with suspect regions in source pixels, plus a fixed advisory
+note:
+
+```json
+{
+  "forensics": {
+    "width": 980, "height": 642,
+    "analyzed_width": 980, "analyzed_height": 642,
+    "flagged": false,
+    "advisory": "Advisory tamper signals only; not proof of forgery.",
+    "copy_move": {"flagged": false, "inliers": 11, "matches": 297, "regions": []},
+    "ela": {"flagged": false, "ratio": 1.66, "regions": []},
+    "jpeg_grid": {"flagged": false, "z_score": 9.7, "regions": []},
+    "metadata": {
+      "format": "WEBP", "software": null,
+      "has_exif": false, "editing_software": false, "flagged": false
+    },
+    "processing_time_ms": 123.7
+  }
+}
+```
 
 On a US driver's-license back, a `barcode` section looks like this:
 
@@ -659,6 +693,39 @@ on any outright mismatch or when no comparison has usable evidence).
 Unavailable individual rows do not invalidate other usable evidence.
 Every row keeps both values and the model's confidence.
 
+### `analyze_forensics`
+
+Defined in [`reading/forensics.py`](src/blitzid/reading/forensics.py).
+Cheap classical tamper signals, advisory only and model-free: SIFT
+copy-move with RANSAC regions, multi-quality JPEG error-level analysis,
+8×8 JPEG block-grid discontinuity, and encoded-file metadata hints
+(known image editors in EXIF `Software`). Work is capped at
+`FORENSICS_MAX_SIDE` (1000 px) and suspect regions are mapped back to
+source pixels.
+
+| Method | Description |
+|---|---|
+| `analyze_forensics(image_input, *, encoded_bytes=None, max_side=1000)` | Returns a `ForensicsReport`; pass `encoded_bytes` (or a path input) to inspect metadata |
+
+**`ForensicsReport`** — frozen dataclass: `width`, `height`,
+`analyzed_width`, `analyzed_height`, `flagged` (any signal flagged),
+`advisory` (fixed "not proof of forgery" note), `copy_move`
+(`CopyMoveSignal`: `flagged`, `inliers`, `matches`, `regions`), `ela`
+(`ElaSignal`: `flagged`, `ratio`, `regions`), `jpeg_grid`
+(`JpegGridSignal`: `flagged`, `z_score`, `regions`), `metadata`
+(`FileMetadata`: `format`, `software`, `has_exif`, `editing_software`,
+`flagged`). Regions are `SuspectRegion(x, y, width, height)` in source
+pixels. Signals are advisory: recompression/resizing weakens them,
+repeated document patterns can trigger copy-move false positives, and
+classical forensics is not proof of forgery.
+
+```python
+from blitzid import analyze_forensics
+
+report = analyze_forensics("id_card.jpg")
+print(report.flagged, report.copy_move.inliers, report.metadata.software)
+```
+
 ### `AntiSpoofReader`
 
 Defined in [`face/_antispoof.py`](src/blitzid/face/_antispoof.py).
@@ -888,6 +955,7 @@ graph TD
     A --> I[reading/mrz.py<br/>MRZReader]
     A --> C[reading/ocr.py<br/>RapidOCRReader]
     A --> M[reading/document.py<br/>DocumentCropper · QualityReport]
+    A --> O[reading/forensics.py<br/>analyze_forensics · ForensicsReport]
     A --> D[exceptions.py<br/>BlitzIDError · ModelError · ImageError · MRZError]
 
     I --> C
@@ -903,6 +971,7 @@ graph TD
     C --> E
     C --> F
     M --> F
+    O --> F
     H --> G
 ```
 
@@ -962,13 +1031,17 @@ is the median of 5 constructions):
 | AntiSpoofReader | `read` (detect + MiniFASNetV2-SE anti-spoof) | 25.6 | 16.6 |
 | DocumentCropper | `crop` (German ID, classical fast path) | 7.9 | 6.9 |
 | DocumentCropper | `crop` (NYS license, DocAligner FastViT-T8 fallback) | 81.5 | 35.9 |
+| Forensics | `analyze_forensics` (specimen ID card, no model) | 63.4 | 55.9 |
 | RapidOCRReader | `read` (specimen ID card, OpenVINO backend) | 828.3 | 287.9 |
 | MRZReader | `read` (specimen ID card, bottom-zone fast path) | 265.6 | 193.6 |
 | End-to-end | detect + OCR/MRZ + verify, median | 631.4 | 220.7 |
 | End-to-end | detect + OCR/MRZ + verify, p95 | — | 221.6 |
 
-The MRZ row benefits from the bottom-zone fast path (the code strip
-lives in the lower third of the document; the full image is OCR'd only
+The Forensics row runs the bounded 1000 px classical pass (SIFT
+copy-move, three JPEG recompressions, JPEG-grid score, and metadata
+hints); it loads no model weights. The MRZ row benefits from the
+bottom-zone fast path (the code strip lives in the lower third of the
+document; the full image is OCR'd only
 when the zone holds no valid MRZ). The end-to-end rows run the full
 in-memory ID-read flow — face detection, OCR + MRZ read with the
 zone fast path, and a 1:1 verification — and are the numbers to hold

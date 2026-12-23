@@ -2,15 +2,18 @@
 
 Boots the FastAPI app with real weights (plus the configured LLM
 endpoint for the ``structured`` job) and walks the identity flow over
-the committed document fixtures: ``/v1/health``, ``/v1/crop``, a synthetic
-barcode job, face counts per document type (passport, driver licenses,
-ID card), ``/v1/verify`` with and without face pinning (evidence,
-alternatives, threshold), ``structured`` and ``consistency`` jobs, and
+the committed document fixtures: ``/v1/health``, ``/v1/crop``, an advisory
+``forensics`` job, a synthetic barcode job, face counts per document type
+(passport, driver licenses, ID card), ``/v1/verify`` with and without face
+pinning (evidence, alternatives, threshold), ``structured`` and
+``consistency`` jobs, and
 one full passport job covering picture, OCR, MRZ, structured fields,
 and the code-strip cross-check together. This is a smoke test: it loads
 every engine and makes network calls, so it is run on demand, not as
-part of the pytest suite. It uses an in-process Redis fake, so no Redis
-server is needed.
+part of the pytest suite. It uses an in-process Redis fake and runs
+auth-free, so no Redis, Postgres, or API key is needed: the hosted
+auth/activity environment (``BLITZID_API_AUTH_REQUIRED``,
+``BLITZID_SAAS_DATABASE_URL``) is disabled in-process.
 
 Run example::
 
@@ -38,6 +41,8 @@ from fastapi.testclient import TestClient
 
 from blitzid.api._app import create_app
 from blitzid.api._jobs import RedisJobStore
+from blitzid.api._liveness import ChallengeStore
+from blitzid.reading.forensics import FORENSICS_ADVISORY
 
 _IMAGES = Path("images")
 _PASSPORT = _IMAGES / "td3_passport_specimen.jpg"
@@ -92,6 +97,24 @@ def _section(body: dict[str, Any], name: str) -> dict[str, Any]:
     section: dict[str, Any] = body[name]
     assert "error" not in section, f"{name} section failed: {section['error']}"
     return section
+
+
+def _check_forensics_job(client: TestClient) -> None:
+    """Run advisory classical tamper signals on an ID-card specimen."""
+    print("— forensics (advisory tamper signals) —")
+    body = _submit_job(client, _ID_CARD, "forensics")
+    section = _section(body, "forensics")
+    assert section["advisory"] == FORENSICS_ADVISORY
+    assert isinstance(section["flagged"], bool)
+    assert section["width"] > 0 and section["height"] > 0
+    assert section["metadata"]["format"] == "JPEG"
+    for name in ("copy_move", "ela", "jpeg_grid"):
+        assert name in section
+    print(
+        f"  flagged={section['flagged']} "
+        f"copy_move={section['copy_move']['inliers']} "
+        f"ela={section['ela']['ratio']:.2f}"
+    )
 
 
 def _check_health(client: TestClient) -> None:
@@ -364,6 +387,8 @@ def main() -> None:
     """Run the smoke test and exit non-zero on failure."""
     if not __debug__:
         raise AssertionError("Run smoke tests without Python optimization (-O).")
+    os.environ["BLITZID_API_AUTH_REQUIRED"] = "0"
+    os.environ["BLITZID_SAAS_DATABASE_URL"] = ""
     logging.basicConfig(level=logging.WARNING)
     store = RedisJobStore(
         cast("redis.Redis", fakeredis.FakeStrictRedis()),
@@ -371,9 +396,11 @@ def main() -> None:
         max_queued=50,
         lease_seconds=120,
     )
-    with TestClient(create_app(store=store)) as client:
+    challenges = ChallengeStore(fakeredis.FakeRedis(decode_responses=True))
+    with TestClient(create_app(store=store, challenges=challenges)) as client:
         _check_health(client)
         _check_crop(client)
+        _check_forensics_job(client)
         _check_barcode_job(client)
         _check_face_counts(client)
         _check_verify_auto(client)

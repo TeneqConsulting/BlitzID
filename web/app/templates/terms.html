@@ -118,7 +118,9 @@
             BlitzID reads identity documents. Depending on the analyses you
             request, it returns OCR text, MRZ (machine readable zone) fields,
             barcode (AAMVA driver’s license) fields, structured document
-            records, and cross-checks between them. Optional face features
+            records, cross-checks between them, and advisory tamper signals
+            (copy-move, JPEG recompression and block-grid hints, and
+            editing-software metadata). Optional face features
             compare two face images, check liveness through a challenge
             (turn head, smile, move closer), score presentation attacks
             (anti-spoofing), and — only when explicitly requested — estimate
@@ -311,16 +313,18 @@
           <h2>11. Outputs can be wrong — no guarantee of accuracy</h2>
           <p>
             <strong>The Service reads documents with machine learning and its
-            outputs are estimates. Extraction, structured fields, and
-            consistency checks can be wrong, incomplete, or misleading, and do
-            not establish that a document is genuine, valid, unexpired,
+            outputs are estimates. Extraction, structured fields, consistency
+            checks, and tamper signals can be wrong, incomplete, or misleading,
+            and do not establish that a document is genuine, valid, unexpired,
             unaltered, or issued by any authority — or that the person
             presenting it is the person depicted.</strong> Face matching
             returns a similarity score, not a proof of identity. Liveness and
             anti-spoofing scores are advisory and cannot detect every attack
             (for example, sophisticated replay or synthetic media). Attribute
             estimates (age band and gender) are unreliable for individuals and
-            must not drive decisions about people.
+            must not drive decisions about people. Tamper signals are advisory:
+            they can miss edits and can flag legitimate documents with repeated
+            artwork, and they do not establish authenticity.
           </p>
           <p>
             You must implement appropriate human review and your own decision

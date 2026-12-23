@@ -374,6 +374,84 @@ class ConsistencySection(AnalysisSection):
     )
 
 
+class SuspectRegion(BaseModel):
+    """Suspect rectangle in source image pixels."""
+
+    x: int = Field(description="Left edge in source pixels.")
+    y: int = Field(description="Top edge in source pixels.")
+    width: int = Field(description="Region width in source pixels.")
+    height: int = Field(description="Region height in source pixels.")
+
+
+class CopyMoveSignal(BaseModel):
+    """Copy-move evidence from spatially separated SIFT matches."""
+
+    flagged: bool = Field(description="Whether the advisory threshold was crossed.")
+    inliers: int = Field(description="RANSAC affine inlier count.")
+    matches: int = Field(description="Ratio-test matches before RANSAC.")
+    regions: list[SuspectRegion] = Field(
+        description="Source and destination bounding boxes when flagged."
+    )
+
+
+class ElaSignal(BaseModel):
+    """Error-level-analysis recompression score."""
+
+    flagged: bool = Field(description="Whether the advisory threshold was crossed.")
+    ratio: float = Field(
+        description=(
+            "Mean top-1%-block to median recompression-error ratio "
+            "(median floored at 2.0)."
+        )
+    )
+    regions: list[SuspectRegion] = Field(
+        description="Strongest anomalous blocks when flagged."
+    )
+
+
+class JpegGridSignal(BaseModel):
+    """JPEG 8x8 block-grid discontinuity score."""
+
+    flagged: bool = Field(description="Whether the advisory threshold was crossed.")
+    z_score: float = Field(
+        description="Maximum robust z-score of block boundary-gradient excess."
+    )
+    regions: list[SuspectRegion] = Field(
+        description="Strongest anomalous blocks when flagged."
+    )
+
+
+class ForensicsMetadata(BaseModel):
+    """Encoded-file metadata hints."""
+
+    format: str | None = Field(description="Container format, e.g. `JPEG`.")
+    software: str | None = Field(
+        description="Truncated EXIF Software value when present."
+    )
+    has_exif: bool = Field(description="Whether any EXIF block was present.")
+    editing_software: bool = Field(
+        description="Whether the Software tag names a known image editor."
+    )
+    flagged: bool = Field(description="Whether the metadata signal is flagged.")
+
+
+class ForensicsSection(AnalysisSection):
+    """Advisory classical tamper signals (`forensics`)."""
+
+    width: int = Field(description="Original image width in pixels.")
+    height: int = Field(description="Original image height in pixels.")
+    analyzed_width: int = Field(description="Working-copy width in pixels.")
+    analyzed_height: int = Field(description="Working-copy height in pixels.")
+    flagged: bool = Field(description="True when any individual signal is flagged.")
+    advisory: str = Field(
+        description="Fixed advisory note; signals are not proof of forgery."
+    )
+    copy_move: CopyMoveSignal = Field(description="Copy-move signal.")
+    ela: ElaSignal = Field(description="Multi-quality recompression signal.")
+    jpeg_grid: JpegGridSignal = Field(description="JPEG block-grid signal.")
+    metadata: ForensicsMetadata = Field(description="Encoded-file metadata hints.")
+
+
 class AnalysisSections(BaseModel):
     """Sections returned by a finished job (one per requested type)."""
 
@@ -385,6 +463,7 @@ class AnalysisSections(BaseModel):
     barcode: BarcodeSection | None = None
     structured: StructuredSection | None = None
     consistency: ConsistencySection | None = None
+    forensics: ForensicsSection | None = None
 
 
 class JobPage(AnalysisSections):

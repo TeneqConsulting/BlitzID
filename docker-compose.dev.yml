@@ -23,6 +23,7 @@
 #                     router.requesty.ai, ...). Unset those in .env to
 #                     use the local model.
 #   consistency     — same config as structured
+#   forensics       — always on (classical tamper signals, no model)
 #   tracing         — needs the LANGFUSE_* trio (spans carry OCR text)
 # The `llm` service runs llama.cpp serving Qwythos-9B-v2 (MTP Q5_K_M),
 # non-thinking mode with greedy sampling, downloaded from Hugging Face

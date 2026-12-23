@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
 import os
 import time
@@ -27,6 +28,7 @@ from unittest.mock import Mock
 import cv2
 import numpy as np
 import pytest
+from PIL import Image
 
 from blitzid import (
     AntiSpoofResult,
@@ -1249,9 +1251,23 @@ class TestOpenAPI:
             "barcode",
             "structured",
             "consistency",
+            "forensics",
             "pages",
         ):
             assert section in job["properties"]
+        forensics = schema["components"]["schemas"]["ForensicsSection"]
+        assert {
+            "width",
+            "height",
+            "analyzed_width",
+            "analyzed_height",
+            "flagged",
+            "advisory",
+            "copy_move",
+            "ela",
+            "jpeg_grid",
+            "metadata",
+        } <= set(forensics["properties"])
         consistency = schema["components"]["schemas"]["ConsistencySection"]
         assert {
             "comparisons",
@@ -1859,9 +1875,10 @@ class TestConsistencyJob:
     @pytest.mark.parametrize(
         "types",
         [
-            "face,attributes,antispoof,ocr,mrz,barcode,structured,consistency",
+            "face,attributes,antispoof,ocr,mrz,barcode,structured,consistency,"
+            "forensics",
             "consistency,structured,barcode,mrz,ocr,antispoof,attributes,face,"
-            "barcode,antispoof",
+            "barcode,antispoof,forensics",
         ],
     )
     def test_sections_share_per_job_work(self, types: str) -> None:
@@ -1932,6 +1949,77 @@ class TestConsistencyJob:
         )
         with _client(store=MemoryJobStore(), engines=engines) as client:
             assert _submit(client, types="consistency").status_code == 400
+
+
+class TestForensicsJob:
+    @staticmethod
+    def _noisy_image() -> np.ndarray:
+        rng = np.random.default_rng(11)
+        return np.clip(rng.normal(190, 12, (300, 400, 3)), 0, 255).astype(np.uint8)
+
+    @staticmethod
+    def _assert_basic_section(section: dict[str, Any]) -> None:
+        assert "error" not in section
+        assert section["flagged"] is False
+        assert section["advisory"] == (
+            "Advisory tamper signals only; not proof of forgery."
+        )
+        assert (section["width"], section["height"]) == (400, 300)
+        assert section["metadata"]["format"] == "PNG"
+        assert section["processing_time_ms"] >= 0
+        for key in ("copy_move", "ela", "jpeg_grid"):
+            assert key in section
+
+    def test_forensics_runs_without_engines(self) -> None:
+        engines = Engines(detector=None, ocr_reader=None, mrz_reader=None)
+        image = self._noisy_image()
+        with _client(store=MemoryJobStore(), engines=engines) as client:
+            response = client.post(
+                f"{_API}/analyze",
+                files={"image": ("doc.png", _image_bytes(image), "image/png")},
+                data={"types": "forensics"},
+            )
+            assert response.status_code == 202
+            body = _poll_done(client, response.json()["job_id"])
+        assert body["status"] == "done"
+        section = body["forensics"]
+        self._assert_basic_section(section)
+
+    def test_forensics_metadata_uses_uploaded_bytes(self) -> None:
+        engines = Engines(detector=None, ocr_reader=None, mrz_reader=None)
+        image = self._noisy_image()
+        exif = Image.Exif()
+        exif[0x0131] = "Adobe Photoshop 25.0"
+        buffer = io.BytesIO()
+        Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB)).save(
+            buffer, format="JPEG", quality=90, exif=exif.tobytes()
+        )
+        with _client(store=MemoryJobStore(), engines=engines) as client:
+            response = client.post(
+                f"{_API}/analyze",
+                files={"image": ("doc.jpg", buffer.getvalue(), "image/jpeg")},
+                data={"types": "forensics"},
+            )
+            body = _poll_done(client, response.json()["job_id"])
+        section = body["forensics"]
+        assert section["metadata"]["editing_software"] is True
+        assert section["metadata"]["software"] == "Adobe Photoshop 25.0"
+        assert section["metadata"]["format"] == "JPEG"
+        assert section["flagged"] is True
+
+    def test_forensics_in_pdf_page_has_no_file_metadata(
+        self, pdf_factory: Callable[..., bytes]
+    ) -> None:
+        engines = Engines(detector=None, ocr_reader=None, mrz_reader=None)
+        with _client(store=MemoryJobStore(), engines=engines) as client:
+            response = _submit(client, types="forensics", data=pdf_factory(1))
+            assert response.status_code == 202
+            body = _poll_done(client, response.json()["job_id"])
+        assert body["status"] == "done"
+        section = body["pages"][0]["forensics"]
+        assert "error" not in section
+        assert section["metadata"]["format"] is None
+        assert section["metadata"]["flagged"] is False
 
 
 class TestVerify:

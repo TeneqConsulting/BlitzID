@@ -12,7 +12,7 @@
         <div class="container legal-copy">
           <h1>Privacy Notice</h1>
           <p class="legal-copy__meta">
-            Last updated: 16 December 2026. Operated by Teneq Consulting LLC.
+            Last updated: 23 December 2026. Operated by Teneq Consulting LLC.
           </p>
 
           <p class="lead">
@@ -277,7 +277,8 @@
             WebP, BMP, TIFF) and PDFs (up to 10 pages), limited to 20 MB per
             upload. Uploads can contain names, document numbers, dates of
             birth, nationalities, addresses, portrait photos, machine readable
-            zone (MRZ) data, and driver’s license barcode data.
+            zone (MRZ) data, driver’s license barcode data, and file metadata
+            such as format and EXIF fields.
           </p>
           <p>
             <strong>How it is held:</strong> uploads are processed in memory
@@ -309,7 +310,8 @@
             parsed machine readable zone fields (including name, document
             number, date of birth, sex, nationality, expiry), driver’s license
             barcode fields (including name, date of birth, issue and expiry
-            dates, license number, height), structured fields, and — for face
+            dates, license number, height), structured fields, advisory tamper
+            scores and suspect regions, file metadata hints, and — for face
             analyses — cropped face images.
           </p>
           <p>
@@ -391,8 +393,9 @@
             to a language model so a structured record can be reconstructed and
             compared against the machine readable zone and barcode. Images and
             face data are not sent — text only. All other analyses (text
-            recognition, machine readable zone, barcode, face) run inside our
-            service and send nothing to a model.
+            recognition, machine readable zone, barcode, face and liveness
+            features, and tamper signals) run inside our service and send
+            nothing to a model.
           </p>
           <p>
             <strong>Where it goes:</strong> the model used by the hosted
@@ -411,6 +414,22 @@
             same recognized text and go to a tracing provider. In the hosted
             service this tracing is disabled. If it is ever enabled, we will
             name the provider and its terms in this section first.
+          </p>
+
+          <h3>5.8 Tamper signals</h3>
+          <p>
+            <strong>What:</strong> when a customer requests the “forensics”
+            analysis, the service examines the uploaded image for classical
+            tamper signals (copy-move, multi-quality JPEG recompression, JPEG
+            block-grid discontinuity, and editing-software metadata such as the
+            EXIF Software field) and returns numeric scores, suspect regions,
+            and metadata hints in the result. The analysis runs inside our
+            service and sends nothing to a model provider.
+          </p>
+          <p>
+            <strong>Retention:</strong> tamper results follow section 5.3.
+            These signals are advisory and are not a forgery or authenticity
+            determination.
           </p>
 
           <h2>6. Logs and backups, checked separately from live storage</h2>
@@ -665,7 +684,7 @@
           </p>
 
           <p class="legal-copy__meta">
-            Last updated: 16 December 2026. Operated by Teneq Consulting LLC.
+            Last updated: 23 December 2026. Operated by Teneq Consulting LLC.
           </p>
         </div>
       </section>

@@ -1,4 +1,5 @@
-"""Benchmark script — timing for detection, cache, OCR/MRZ, crop, classifiers.
+"""Benchmark script — timing for detection, cache, OCR/MRZ, crop, classifiers,
+advisory forensics.
 
 Run examples::
 
@@ -29,6 +30,7 @@ from blitzid import (
     FaceAttributeReader,
     FaceDetectorDNN,
     FaceVerifier,
+    analyze_forensics,
 )
 
 PRESETS = ("fast", "balanced", "accurate")
@@ -269,6 +271,20 @@ def _benchmark_classifiers(
     ]
 
 
+def _benchmark_forensics(image: Path, runs: int) -> tuple[str, str, float, float]:
+    """Time advisory classical tamper signals (no models or engines)."""
+    start = time.perf_counter()
+    analyze_forensics(image)
+    init_ms = (time.perf_counter() - start) * 1000
+    timings = _timed_ms(lambda: analyze_forensics(image), runs)
+    return (
+        "Forensics",
+        f"analyze_forensics ({image.name})",
+        init_ms,
+        statistics.median(timings),
+    )
+
+
 def _benchmark_crop(image: Path, runs: int) -> tuple[str, str, float, float]:
     """Time DocumentCropper init plus the first crop (loads the fallback)."""
     start = time.perf_counter()
@@ -358,6 +374,7 @@ def main(argv: Iterable[str] | None = None) -> None:
     rows.extend(_benchmark_classifiers(args.image, args.runs))
     rows.append(_benchmark_crop(args.image, args.runs))
     rows.append(_benchmark_crop(args.crop_image, args.runs))
+    rows.append(_benchmark_forensics(args.image, args.runs))
     rows.extend(_benchmark_ocr(args.mrz_image, args.runs))
     rows.extend(_benchmark_end_to_end(args.mrz_image, args.runs))
 

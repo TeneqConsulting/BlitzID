@@ -266,6 +266,30 @@ for (;;) {
   <span class="k">"consistent"</span>: <span class="n">true</span>
 }</pre>
             </article>
+
+            <article class="ledger__row">
+              <div class="ledger__doc">
+                <h3>Tamper signals</h3>
+                <p>
+                  Optional advisory classical signals: copy-move regions,
+                  multi-quality JPEG recompression (ELA), JPEG block-grid
+                  discontinuity, and editing-software metadata. They can miss
+                  edits or flag legitimate artwork and are not proof of
+                  forgery.
+                </p>
+                <ul class="ledger__types">
+                  <li>forensics</li>
+                </ul>
+              </div>
+              <pre class="ledger__fields"><span class="k">"forensics"</span>: {
+  <span class="k">"flagged"</span>: <span class="n">false</span>,
+  <span class="k">"advisory"</span>: <span class="s">"Advisory tamper signals only; not proof of forgery."</span>,
+  <span class="k">"copy_move"</span>: { <span class="k">"flagged"</span>: <span class="n">false</span>, <span class="k">"regions"</span>: [] },
+  <span class="k">"ela"</span>: { <span class="k">"flagged"</span>: <span class="n">false</span>, <span class="k">"ratio"</span>: <span class="n">1.66</span> },
+  <span class="k">"jpeg_grid"</span>: { <span class="k">"flagged"</span>: <span class="n">false</span>, <span class="k">"z_score"</span>: <span class="n">9.7</span> },
+  <span class="k">"metadata"</span>: { <span class="k">"format"</span>: <span class="s">"WEBP"</span>, <span class="k">"editing_software"</span>: <span class="n">false</span> }
+}</pre>
+            </article>
           </div>
         </div>
       </section>
@@ -383,8 +407,8 @@ for (;;) {
                 <li>
                   <strong>Hosted API</strong>
                   <p>
-                    Built-in OCR, MRZ, barcode, face, and antispoof analyses
-                    run on BlitzID's hosted stack. Hosted structured
+                    Built-in OCR, MRZ, barcode, face, antispoof, and tamper-signal
+                    analyses run on BlitzID's hosted stack. Hosted structured
                     extraction and consistency checks send extracted OCR text
                     — not document images — to a model provider. Liveness runs
                     as its own three-frame challenge flow.
@@ -532,6 +556,18 @@ for (;;) {
                   consistent with the check digits, not whether the document
                   is genuine. Your application decides what to accept,
                   including eligibility decisions.
+                </p>
+              </details>
+              <details>
+                <summary>Does BlitzID detect forged or altered IDs?</summary>
+                <p>
+                  Not as a verdict. The optional <code class="inline-code">forensics</code>
+                  analysis returns advisory classical tamper signals: copy-move
+                  regions, JPEG recompression and block-grid hints, and
+                  editing-software metadata. They can miss edits and can flag
+                  legitimate documents with repeated artwork; they are not
+                  proof of forgery, alteration, or authenticity. See the
+                  integration guide for limitations.
                 </p>
               </details>
               <details>

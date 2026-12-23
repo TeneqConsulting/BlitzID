@@ -64,10 +64,10 @@ present), `/v1/crop`, a synthetic PDF417 barcode job, face counts per
 document type (passport, driver licenses, ID card: one portrait is safe
 to auto-select, two means pin the face with `face1_bbox`), `/v1/verify`
 with and without pinning (evidence crops, `alternatives`, threshold
-override), `structured` and `consistency` jobs, `attributes` and
-`antispoof` jobs, `/v1/liveness/*`, and one full passport job (picture,
-OCR, MRZ, structured, and consistency together). Uses an in-process
-Redis fake, so no server is needed. Run on demand: it loads every engine
+override), `structured` and `consistency` jobs, an advisory `forensics`
+job, `attributes` and `antispoof` jobs, `/v1/liveness/*`, and one full
+passport job (picture, OCR, MRZ, structured, and consistency together).
+Uses an in-process Redis fake, so no server is needed. Run on demand: it loads every engine
 and calls the LLM endpoint.
 
 ```bash
@@ -88,8 +88,9 @@ uv run python scripts/export_openapi.py docs/openapi.json
 ## `benchmark.py` — pipeline timing
 
 Times engine init and warm per-call latency for the detection presets,
-the result cache, and OCR/MRZ reading. Prints a
-table and writes it to `results/benchmark-<timestamp>.md`.
+the result cache, OCR/MRZ reading, document crop, classifiers, and
+advisory forensics. Prints a table and writes it to
+`results/benchmark-<timestamp>.md`.
 
 ```bash
 uv run python scripts/benchmark.py --markdown

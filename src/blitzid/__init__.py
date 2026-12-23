@@ -35,6 +35,11 @@ Public API
   highest-confidence face).
 - ``ConsistencyReport``, ``FieldComparison``, ``PhotoComparison`` —
   consistency records.
+- ``analyze_forensics`` — cheap classical tamper signals (copy-move,
+  ELA, JPEG grid, metadata), advisory only.
+- ``ForensicsReport``, ``CopyMoveSignal``, ``ElaSignal``,
+  ``JpegGridSignal``, ``FileMetadata``, ``SuspectRegion`` — forensics
+  records.
 - ``DocumentCropper`` — document localization, perspective crop, and QC.
 - ``QualityReport`` — document crop quality-check verdict.
 - ``crop_with_padding`` — crop an ``(x, y, w, h)`` box with relative
@@ -72,6 +77,15 @@ from blitzid.reading.consistency import (
     document_photo,
 )
 from blitzid.reading.document import DocumentCropper, QualityReport
+from blitzid.reading.forensics import (
+    CopyMoveSignal,
+    ElaSignal,
+    FileMetadata,
+    ForensicsReport,
+    JpegGridSignal,
+    SuspectRegion,
+    analyze_forensics,
+)
 from blitzid.reading.mrz import MRZReader, MRZRecord, printed_lines
 from blitzid.reading.ocr import OCRText, RapidOCRReader
 from blitzid.reading.structurize import (
@@ -95,8 +109,10 @@ __all__ = [
     "BarcodeRecord",
     "BlitzIDError",
     "ConsistencyReport",
+    "CopyMoveSignal",
     "DetectionMetrics",
     "DocumentCropper",
+    "ElaSignal",
     "ExtractedField",
     "Face",
     "FaceAttributeReader",
@@ -106,10 +122,13 @@ __all__ = [
     "FaceVerificationError",
     "FaceVerifier",
     "FieldComparison",
+    "FileMetadata",
+    "ForensicsReport",
     "ImageError",
     "ImageLoadError",
     "ImageProcessingError",
     "InvalidParameterError",
+    "JpegGridSignal",
     "LivenessAction",
     "MRZError",
     "MRZReader",
@@ -123,7 +142,9 @@ __all__ = [
     "RapidOCRReader",
     "StructuredOCR",
     "StructuredOCRReader",
+    "SuspectRegion",
     "VerificationResult",
+    "analyze_forensics",
     "crop_with_padding",
     "cross_check",
     "document_photo",

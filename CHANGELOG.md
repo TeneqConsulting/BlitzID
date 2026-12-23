@@ -6,6 +6,15 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Advisory `forensics` analysis block: `analyze_forensics()` and the
+  `/v1/analyze -F types=forensics` section return cheap classical
+  copy-move (SIFT + RANSAC), multi-quality ELA, JPEG block-grid, and
+  EXIF editing-software signals over a bounded 1000 px copy, with
+  suspect regions mapped back to source pixels and an explicit
+  "not proof of forgery" advisory. No models, weights, or engines. The
+  landing page, Privacy Notice (section 5.8), and Terms (version 2026-12-23)
+  describe the advisory signals and their limitations; the API smoke script
+  covers a `forensics` job.
 - Hosted pre-launch audit fixes: same-origin billing handoff page for
   Stripe Checkout, portal, plan switching, and cancellation under
   `form-action 'self'`; syncing and scheduled-change dashboard states;
@@ -57,6 +66,9 @@ All notable changes to this project will be documented in this file.
 - Dashboard and docs regressions: Chromium now follows the Stripe billing
   handoff, key actions stay reachable at mobile/tablet widths, and the docs
   quickstart/Python/Node examples run against the documented flow.
+- `scripts/api_smoke.py` disables hosted key auth and the activity sink
+  in-process, so its documented `uv run --env-file .env` run works even
+  when `.env` enables hosted auth and a SaaS database.
 
 ## [0.6.2] - 2026-12-19
 

@@ -50,6 +50,13 @@ def _assert_landing_data_claims(flat: str, text: str) -> None:
     assert '"quality"' not in text.split('"face"', 1)[1].split("</pre>", 1)[0]
 
 
+def _assert_landing_tamper_claims(flat: str, text: str) -> None:
+    assert "<h3>Tamper signals</h3>" in text
+    assert "not proof of forgery" in flat
+    assert "tamper-signal analyses run on BlitzID's hosted stack" in flat
+    assert "Does BlitzID detect forged or altered IDs?" in flat
+
+
 def _assert_landing_copy(text: str) -> None:
     assert 'id="developers-title">Submit, poll, save</h2>' in text
     lead = text.split('<p class="lead">', 1)[1].split("</p>", 1)[0]
@@ -59,6 +66,7 @@ def _assert_landing_copy(text: str) -> None:
     )
     flat = " ".join(text.split())
     _assert_landing_data_claims(flat, text)
+    _assert_landing_tamper_claims(flat, text)
 
 
 def _assert_landing_retention(text: str) -> None:
