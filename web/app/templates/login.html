@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% block title %}Sign in | BlitzID{% endblock %}
-{% block description %}Sign in to BlitzID to manage API keys, usage, and billing.{% endblock %}
+{% block description %}Sign in to BlitzID to create API keys, track usage, and manage billing.{% endblock %}
 
 {% block body_class %}login-page{% endblock %}
 
@@ -9,9 +9,8 @@
     <main id="main" class="login-main">
       <section class="app-panel login-panel" aria-labelledby="login-title" aria-describedby="login-intro">
         <div class="login-intro">
-          <img class="login-mark" src="/static/favicon.svg" width="40" height="40" alt="" />
-          <h1 id="login-title">Sign in to BlitzID</h1>
-          <p id="login-intro">Manage your API keys, usage, and plan.</p>
+          <h1 id="login-title">Sign in</h1>
+          <p id="login-intro">Create API keys, track usage, and manage billing.</p>
         </div>
 
         {% if error %}
@@ -53,7 +52,7 @@
           </div>
           <p class="login-hint">New here? Signing in creates your workspace.</p>
         </div>
-        <p class="login-legal">By continuing, you agree to the <a href="/terms">Terms</a> (last updated {{ terms_updated }}, version {{ terms_version }}) and <a href="/privacy">Privacy Notice</a>.</p>
+        <p class="login-legal">By continuing, you agree to the <a href="/terms">Terms</a> and <a href="/privacy">Privacy Notice</a>.</p>
         {% else %}
         <p class="empty-state">Sign-in isn't available on this deployment. <a href="/docs">Read the API docs</a> without an account.</p>
         {% endif %}

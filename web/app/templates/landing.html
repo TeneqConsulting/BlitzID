@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% block title %}ID Document Extraction API | BlitzID{% endblock %}
-{% block description %}Extract names, document numbers, and expiry dates from passports, ID cards, and driver's licenses as JSON. Use the hosted API or self-host.{% endblock %}
+{% block description %}Turn passports, licenses, and ID cards into JSON: OCR, MRZ, barcodes, face signals, and tamper checks. Hosted API or self-hosted. {{ "{:,}".format(plans.free.request_quota) }} free requests/month.{% endblock %}
 
 {% block body_class %}landing-page{% endblock %}
 
@@ -13,18 +13,13 @@
           <div class="hero__copy">
             <h1>ID documents <span>to JSON.</span></h1>
             <p class="lead">
-              Extract names, document numbers, and expiry dates from passports,
-              ID cards, and driver's licenses with one API.
+              Extract text, MRZ, barcodes, faces, antispoof scores, and tamper
+              signals from passports, driver's licenses, and ID cards.
             </p>
             <div class="actions">
-              <a class="button button--primary button--lg" href="{{ '/dashboard' if signed_in else '/login' }}">{{ "Open dashboard" if signed_in else "Start free" }}</a>
+              <a class="button button--primary button--lg" href="{{ '/dashboard' if signed_in else '/login' }}">{{ "Open dashboard" if signed_in else "Get a free API key" }}</a>
               <a class="button button--on-dark button--lg" href="/docs">Read the API docs</a>
             </div>
-            <p class="proof-line">
-              <span>{{ "{:,}".format(plans.free.request_quota) }} requests/month. No card required.</span>
-              <a href="/privacy">Privacy</a>
-              <a href="#data-handling">Data handling</a>
-            </p>
             <p class="hero__selfhost">
               Prefer to run it yourself?
               <a href="https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md#run-the-stack">Self-host the open-source API</a>.
@@ -153,10 +148,10 @@ for (;;) {
       <section class="section" id="outputs" aria-labelledby="outputs-title">
         <div class="container">
           <div class="section-head">
-            <h2 id="outputs-title">What one upload gives you</h2>
+            <h2 id="outputs-title">What one job returns</h2>
             <p>
-              Each analysis returns its own section of the job result. Take
-              what you need, ignore the rest.
+              Request only the analyses you need. Each returns its own section
+              of the job result.
             </p>
           </div>
 
@@ -165,11 +160,11 @@ for (;;) {
               <div class="ledger__doc">
                 <h3>Text, MRZ &amp; barcodes</h3>
                 <p>
-                  Printed text with confidence scores, ICAO TD1/TD2/TD3
-                  machine-readable zones parsed field by field (check digits
-                  are validated during parsing, not returned as a separate
-                  block), and PDF417/AAMVA records decoded from US and
-                  Canadian license backs.
+                  Printed text with confidence scores. ICAO TD1/TD2/TD3
+                  machine-readable zones are parsed field by field; check
+                  digits are validated during parsing, not returned as a
+                  separate block. PDF417/AAMVA records are decoded from US
+                  and Canadian license backs.
                 </p>
                 <ul class="ledger__types">
                   <li>ocr</li>
@@ -200,12 +195,11 @@ for (;;) {
               <div class="ledger__doc">
                 <h3>Face &amp; antispoof signals</h3>
                 <p>
-                  Face detection returns portraits, boxes, landmarks, and
-                  confidence; antispoof returns per-face live/spoof scores.
-                  One-to-one matching is the separate
-                  <code class="inline-code">POST /v1/verify</code> endpoint,
-                  not an analysis type. Liveness is its own three-frame
-                  challenge flow.
+                  Face detection returns portraits, bounding boxes, landmarks,
+                  and confidence scores. Antispoof returns per-face live and
+                  spoof scores. One-to-one matching uses the separate
+                  <code class="inline-code">POST /v1/verify</code> endpoint.
+                  Liveness is a separate three-frame challenge.
                 </p>
                 <ul class="ledger__types">
                   <li>face</li>
@@ -255,12 +249,12 @@ for (;;) {
 
             <article class="ledger__row">
               <div class="ledger__doc">
-                <h3>Structured extraction</h3>
+                <h3>Structured fields &amp; consistency checks</h3>
                 <p>
-                  Printed text becomes named fields, then a consistency pass
+                  Printed text becomes named fields. A consistency pass then
                   compares printed fields with the MRZ and PDF417/AAMVA
-                  barcode. Separate advisory rows check the portrait against
-                  document age and sex fields.
+                  barcode. Advisory rows also compare the portrait with the
+                  document's age and sex fields.
                 </p>
                 <ul class="ledger__types">
                   <li>structured</li>
@@ -291,10 +285,10 @@ for (;;) {
               <div class="ledger__doc">
                 <h3>Tamper signals</h3>
                 <p>
-                  Optional advisory classical signals: copy-move regions,
+                  Optional advisory image checks: copy-move regions,
                   multi-quality JPEG recompression (ELA), JPEG block-grid
                   discontinuity, and editing-software metadata. They can miss
-                  edits or flag legitimate artwork and are not proof of
+                  edits or flag legitimate artwork, and they are not proof of
                   forgery.
                 </p>
                 <ul class="ledger__types">
@@ -330,9 +324,10 @@ for (;;) {
                 <li>
                   <h3>Upload an image or PDF</h3>
                   <p>
-                    In a multipart POST <code class="inline-code">/v1/analyze</code>,
-                    send the file as <code class="inline-code">image</code> and list
-                    the analyses in <code class="inline-code">types</code>, for example
+                    Send a multipart POST to
+                    <code class="inline-code">/v1/analyze</code> with the file
+                    as <code class="inline-code">image</code> and the analyses
+                    in <code class="inline-code">types</code>, for example
                     <code class="inline-code">ocr,barcode</code>.
                   </p>
                 </li>
@@ -353,7 +348,8 @@ for (;;) {
                     <code class="inline-code">done</code> or
                     <code class="inline-code">failed</code> consumes the result. Check
                     each section for an <code class="inline-code">error</code>, even
-                    when the job says done.
+                    when <code class="inline-code">status</code> is
+                    <code class="inline-code">done</code>.
                   </p>
                 </li>
               </ol>
@@ -413,10 +409,10 @@ for (;;) {
       <section class="section" id="data-handling" aria-labelledby="security-title">
         <div class="container">
           <div class="section-head">
-            <h2 id="security-title">How we handle ID data</h2>
+            <h2 id="security-title">What happens to your documents</h2>
             <p>
-              Hosted and self-hosted deployments handle data differently. The
-              hosted service is covered by the
+              Where you run BlitzID decides how your uploads and extracted
+              text are handled. The hosted service is covered by the
               <a href="/privacy">Privacy Notice</a>.
             </p>
           </div>
@@ -431,7 +427,7 @@ for (;;) {
                     analyses run on BlitzID's hosted stack. Hosted structured
                     extraction and consistency checks send extracted OCR text
                     — not document images — to a model provider. Liveness runs
-                    as its own three-frame challenge flow.
+                    as a separate three-frame challenge.
                   </p>
                 </li>
                 <li>
@@ -440,7 +436,7 @@ for (;;) {
                     Uploads and results sit in a RAM-only job store with
                     Redis persistence off by default; the first read claims
                     the result and unread results expire. Read the
-                    <a href="/privacy">Privacy Notice</a> for full hosted
+                    <a href="/privacy">Privacy Notice</a> for hosted
                     retention, processors, and your rights.
                   </p>
                 </li>
@@ -460,7 +456,7 @@ for (;;) {
             </div>
 
             <section class="retention-panel" aria-labelledby="retention-title">
-              <h3 id="retention-title">Default job storage</h3>
+              <h3 id="retention-title">Default retention</h3>
               <ol class="retention">
                 <li>
                   <h4>Queue in memory</h4>
@@ -477,8 +473,8 @@ for (;;) {
               </ol>
               <p class="app-meta">
                 Hosted onboarding: <a href="/privacy">Privacy Notice</a>.
-                Data residency or custom retention needs owner approval;
-                contact us before sending production IDs.
+                Need data residency or custom retention? Contact us before
+                sending production IDs.
               </p>
             </section>
           </div>
@@ -490,8 +486,8 @@ for (;;) {
           <div class="section-head">
             <h2 id="pricing-title">Hosted plans</h2>
             <p>
-              In preview. Start free with {{ "{:,}".format(plans.free.request_quota) }}
-              requests/month. No card required. Paid plans are billed through
+              In preview. Free includes {{ "{:,}".format(plans.free.request_quota) }}
+              requests/month, no card required. Paid plans are billed through
               Stripe and can be canceled from the dashboard.
             </p>
           </div>
@@ -509,7 +505,7 @@ for (;;) {
                 <li>Email contact, best effort (no SLA)</li>
               </ul>
               {% if plan_id == "free" %}
-              <a class="button button--primary button--block" href="{{ '/dashboard' if signed_in else '/login' }}">{{ "Open dashboard" if signed_in else "Start free" }}</a>
+              <a class="button button--primary button--block" href="{{ '/dashboard' if signed_in else '/login' }}">{{ "Open dashboard" if signed_in else "Get a free API key" }}</a>
               {% else %}
               <a class="button button--{{ 'soft' if plan_id == 'pro' else 'secondary' }} button--block" href="{{ '/dashboard?plans=1&plan=' ~ plan_id ~ '#plan-options' if signed_in else '/login?plan=' ~ plan_id }}">Choose {{ plan_id | capitalize }}</a>
               {% endif %}
@@ -537,7 +533,7 @@ for (;;) {
             <div class="faq__head">
               <h2 id="faq-title">Questions engineers ask</h2>
               <p>
-                The short answers. The reference has the rest.
+                Short answers. The API reference has the rest.
               </p>
             </div>
 
@@ -551,8 +547,9 @@ for (;;) {
                   PDF417/AAMVA fields on US and Canadian driver's-license
                   backs. Structured extraction prompts are tuned for identity
                   documents, code strips, and plates; other layouts return
-                  generic field names. The integration guide has the
-                  per-document type table.
+                  generic field names. The
+                  <a href="https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md#4-read-everything-at-once">integration guide</a>
+                  has the per-document type table.
                 </p>
               </details>
               <details>
@@ -582,12 +579,13 @@ for (;;) {
                 <summary>Does BlitzID detect forged or altered IDs?</summary>
                 <p>
                   Not as a verdict. The optional <code class="inline-code">forensics</code>
-                  analysis returns advisory classical tamper signals: copy-move
+                  analysis returns advisory image checks: copy-move
                   regions, JPEG recompression and block-grid hints, and
                   editing-software metadata. They can miss edits and can flag
                   legitimate documents with repeated artwork; they are not
                   proof of forgery, alteration, or authenticity. See the
-                  integration guide for limitations.
+                  <a href="https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md#what-is-not-covered-yet">integration guide</a>
+                  for limitations.
                 </p>
               </details>
               <details>
@@ -654,11 +652,11 @@ for (;;) {
       <section class="final-cta" aria-labelledby="cta-title">
         <div class="container final-cta__inner">
           <div>
-            <h2 id="cta-title">Try the BlitzID API</h2>
+            <h2 id="cta-title">Send your first document</h2>
             <p>{{ "{:,}".format(plans.free.request_quota) }} requests/month. No card required. POST /v1/analyze &rarr; poll &rarr; JSON.</p>
           </div>
           <div class="actions">
-            <a class="button button--primary button--lg" href="{{ '/dashboard' if signed_in else '/login' }}">{{ "Open dashboard" if signed_in else "Start free" }}</a>
+            <a class="button button--primary button--lg" href="{{ '/dashboard' if signed_in else '/login' }}">{{ "Open dashboard" if signed_in else "Get a free API key" }}</a>
             <a class="button button--on-dark button--lg" href="/docs">Read the API docs</a>
           </div>
           <p class="final-cta__selfhost">

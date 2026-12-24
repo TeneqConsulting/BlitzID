@@ -545,15 +545,6 @@ a:hover {
   margin-top: var(--sp-4);
 }
 
-.proof-line {
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: 14px;
-  margin: var(--sp-3) 0 0;
-  color: var(--muted-dark);
-  font-size: var(--fs-xs);
-}
-
 /* Hero specimen demo */
 
 .demo {
@@ -2649,10 +2640,6 @@ body.login-page {
   box-shadow: 0 16px 48px rgb(4 14 20 / 36%);
 }
 
-.login-mark {
-  margin-bottom: var(--sp-2);
-}
-
 .login-panel h1 {
   margin: 0;
   font-size: clamp(1.5rem, 5vw, 2rem);
@@ -2671,6 +2658,7 @@ body.login-page {
 .login-intro p {
   margin-top: var(--sp-1);
   font-size: var(--fs-sm);
+  text-wrap: balance;
 }
 
 .login-actions,
@@ -3652,8 +3640,7 @@ body.login-page {
     line-height: 1.5;
   }
 
-  .hero .actions,
-  .hero .proof-line {
+  .hero .actions {
     margin-top: var(--sp-2);
   }
 

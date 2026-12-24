@@ -42,8 +42,6 @@ def login(request: Request) -> Response:
         providers=request.app.state.oauth_providers,
         error=request.query_params.get("error"),
         plan_intent=intent,
-        terms_version=auth.TERMS_VERSION,
-        terms_updated=auth.TERMS_UPDATED,
     )
 
 

@@ -14,14 +14,15 @@ from app.main import create_app
 
 
 def _assert_landing_hero(text: str) -> None:
-    assert "<h1>ID documents <span>to JSON.</span></h1>" in text
-    assert "/static/passport-specimen.webp" in text
-    assert 'href="/docs">Read the API docs</a>' in text
-    assert 'href="/login">Start free</a>' in text
+    hero = text.split('<section class="hero">', 1)[1].split("</section>", 1)[0]
+    assert "<h1>ID documents <span>to JSON.</span></h1>" in hero
+    assert "/static/passport-specimen.webp" in hero
+    assert 'href="/docs">Read the API docs</a>' in hero
+    assert 'href="/login">Get a free API key</a>' in hero
+    assert "Self-host the open-source API" in hero
     assert 'id="pricing"' in text
     assert "100 requests/month. No card required." in text
     assert 'href="/privacy">Privacy</a>' in text
-    assert "Self-host the open-source API" in text
 
 
 def _assert_landing_pricing(text: str) -> None:
@@ -61,8 +62,8 @@ def _assert_landing_copy(text: str) -> None:
     assert 'id="developers-title">Submit, poll, save</h2>' in text
     lead = text.split('<p class="lead">', 1)[1].split("</p>", 1)[0]
     assert " ".join(lead.split()) == (
-        "Extract names, document numbers, and expiry dates from passports, "
-        "ID cards, and driver's licenses with one API."
+        "Extract text, MRZ, barcodes, faces, antispoof scores, and tamper "
+        "signals from passports, driver's licenses, and ID cards."
     )
     flat = " ".join(text.split())
     _assert_landing_data_claims(flat, text)
@@ -73,7 +74,7 @@ def _assert_landing_retention(text: str) -> None:
     assert '<section class="retention-panel" aria-labelledby="retention-title">' in (
         text
     )
-    assert "Default job storage" in text
+    assert "Default retention" in text
     assert 'id="faq"' in text
     assert '<ol class="retention">' in text
     assert 'href="mailto:hello@blitzid.io?subject=BlitzID%20Enterprise"' in text
@@ -175,14 +176,15 @@ def _assert_share_images(head: str, title: str, description: str) -> None:
         (
             "/",
             "ID Document Extraction API | BlitzID",
-            "Extract names, document numbers, and expiry dates from passports, "
-            "ID cards, and driver's licenses as JSON. Use the hosted API or self-host.",
+            "Turn passports, licenses, and ID cards into JSON: OCR, MRZ, "
+            "barcodes, face signals, and tamper checks. Hosted API or self-hosted. "
+            "100 free requests/month.",
         ),
         (
             "/docs",
             "BlitzID API docs",
-            "Get started with the BlitzID API. See authentication, request examples, "
-            "error responses, and the interactive OpenAPI reference.",
+            "BlitzID API reference: authentication, request examples, "
+            "error responses, and the interactive OpenAPI schema.",
         ),
         (
             "/privacy",

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% block title %}Dashboard | BlitzID{% endblock %}
-{% block description %}Your BlitzID usage, API keys, and plan.{% endblock %}
+{% block description %}API keys, usage, and billing for your BlitzID workspace.{% endblock %}
 
 {% block body_class %}app-page{% endblock %}
 
@@ -160,7 +160,7 @@
              <details class="activity-details usage-details">
                <summary>How usage is counted</summary>
                {% if quota %}<p class="app-meta">Budget window starts <time datetime="{{ budget_start.isoformat() }}">{{ budget_start.strftime("%b %d, %Y") }}</time> (UTC). Resets <time datetime="{{ budget_reset.isoformat() }}">{{ budget_reset.strftime("%b %d, %Y") }}</time> at 00:00 UTC or when your plan changes.</p>{% endif %}
-               <p class="app-meta">Only successful metered requests count. Monthly history includes requests before a plan change.</p>
+               <p class="app-meta">Recorded requests include failed and limited calls. Metered requests are the successful calls that count toward your quota; monthly history also includes requests from before a plan change.</p>
              </details>
           </section>
           {% endif %}
@@ -386,7 +386,7 @@
             </table>
           </div>
            {% else %}
-           <p class="empty-state">No endpoint totals this month.</p>
+           <p class="empty-state">No endpoint requests this month.</p>
           {% endif %}
         </section>
 
@@ -443,7 +443,7 @@
                  <li class="activity-outcome--failed">Failed</li>
                </ul>
              </div>
-             <p class="activity-trend__note">Each day lists requests, metered quota, then jobs finished. The job bar splits into completed, partial, and failed.</p>
+             <p class="activity-trend__note">Each day shows requests, metered quota, then jobs finished. Jobs finished counts completed, partial, and failed analyses; the job bar splits by outcome.</p>
              <ol class="activity-days" role="list" aria-label="Daily requests, quota usage, and job outcomes (UTC)">
                  {% for day in activity.daily %}
                  {% set jobs = day.outcomes %}

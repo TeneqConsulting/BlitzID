@@ -353,7 +353,7 @@ def test_stale_session_does_not_redirect_to_dashboard(
 
     login = client.get("/login", follow_redirects=False)
     assert login.status_code == 200
-    assert "Sign in to BlitzID" in login.text
+    assert '<h1 id="login-title">Sign in</h1>' in login.text
     assert 'action="/auth/logout"' not in login.text
 
 
@@ -725,7 +725,7 @@ def test_dashboard_shows_endpoint_usage(app: Any, client: TestClient) -> None:
     _activate(app, plan="starter")
     token = _csrf(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
-    assert "No endpoint totals this month." in client.get("/dashboard").text
+    assert "No endpoint requests this month." in client.get("/dashboard").text
     usage_day = utcnow().date()
     with app.state.db.session_factory() as db:
         key = db.scalars(select(ApiKey)).one()
@@ -2440,7 +2440,10 @@ def test_dashboard_shows_actual_usage_without_projection(
     _seed_request_day(app, org_id, today, success_2xx=3)
     dashboard = client.get("/dashboard").text
     quota = limits_for("starter").request_quota
-    assert "Only successful metered requests count." in dashboard
+    assert (
+        "Metered requests are the successful calls that count toward your quota"
+        in dashboard
+    )
     assert "On pace for" not in dashboard
     assert f"/ {quota:,} requests" in dashboard
     assert "Activity counts failed and limited requests too" in dashboard
@@ -3231,10 +3234,14 @@ def test_terms_version_is_presented_and_prior_acceptance_not_overwritten(
     app: Any, client: TestClient
 ) -> None:
     login_page = client.get("/login")
-    assert auth.TERMS_VERSION in login_page.text
-    assert auth.TERMS_UPDATED in login_page.text
+    assert (
+        'By continuing, you agree to the <a href="/terms">Terms</a> and '
+        '<a href="/privacy">Privacy Notice</a>.'
+    ) in login_page.text
+    assert "last updated" not in login_page.text
     terms_page = client.get("/terms")
     assert f"Version {auth.TERMS_VERSION}" in terms_page.text
+    assert auth.TERMS_UPDATED in terms_page.text
 
     _login(client)
     accepted_at, version = _user_terms(app)
