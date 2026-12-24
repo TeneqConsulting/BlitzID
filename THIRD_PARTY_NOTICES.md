@@ -1,6 +1,7 @@
 # Third-party notices
 
-blitzid's source code is MIT-licensed; see [LICENSE](LICENSE). Model
+blitzid's source code is MIT-licensed, copyright © 2025 Malvavisc0 and
+2025-2026 Teneq Consulting LLC; see [LICENSE](LICENSE). Model
 weights are NOT part of the repository or Docker images: they are
 downloaded at runtime or pre-fetched into a separate models volume by
 `scripts/download_models.py`, and carry their own upstream licenses

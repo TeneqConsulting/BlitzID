@@ -1,6 +1,6 @@
 # ── Production image release ───────────────────────────────────
 # Builds the GHCR images, validates the Coolify definition, and smoke-tests
-# the base Compose stack over loopback without the local overlay.
+# the self-hosted API Compose stack over loopback.
 name: Docker
 
 on:
@@ -34,8 +34,8 @@ jobs:
         run: |
           docker build \
             --build-arg BLITZID_BUILD_REVISION="$GITHUB_SHA" \
-            -t ghcr.io/malvavisc0/blitzid:$GITHUB_REF_NAME \
-            -t ghcr.io/malvavisc0/blitzid:latest .
+            -t ghcr.io/teneqconsulting/blitzid:$GITHUB_REF_NAME \
+            -t ghcr.io/teneqconsulting/blitzid:latest .
 
       - name: Build web image (amd64)
         # The web build exports the API's OpenAPI document from this same
@@ -43,8 +43,8 @@ jobs:
         run: |
           docker build \
             --build-arg BLITZID_WEB_VERSION="${GITHUB_REF_NAME#v}" \
-            -t ghcr.io/malvavisc0/blitzid-web:$GITHUB_REF_NAME \
-            -t ghcr.io/malvavisc0/blitzid-web:latest \
+            -t ghcr.io/teneqconsulting/blitzid-web:$GITHUB_REF_NAME \
+            -t ghcr.io/teneqconsulting/blitzid-web:latest \
             -f web/Dockerfile .
 
       - name: Smoke test (compose up, health, analyze, crop)
@@ -55,13 +55,10 @@ jobs:
         # models service first to download them into the models volume.
         env:
           BLITZID_IMAGE_TAG: ${{ github.ref_name }}
-          # Throwaway credentials for this runner's loopback-only stack.
-          POSTGRES_PASSWORD: ci-smoke-only-not-a-secret
-          SESSION_SECRET: ci-smoke-only-not-a-secret-0123456789
         run: |
           trap 'docker compose -f docker-compose.yml down -v' EXIT
           docker compose -f docker-compose.yml up -d --no-build --wait
-          BUILT=$(docker image inspect -f '{{.Id}}' ghcr.io/malvavisc0/blitzid:$GITHUB_REF_NAME)
+          BUILT=$(docker image inspect -f '{{.Id}}' ghcr.io/teneqconsulting/blitzid:$GITHUB_REF_NAME)
           RUNNING=$(docker compose -f docker-compose.yml images -q api)
           echo "built:   $BUILT"
           echo "running: $RUNNING"
@@ -102,15 +99,6 @@ jobs:
             | jq -e '.face_found == true and
               (.crop_base64 | type == "string" and length > 0) and
               (.quad | length == 4)' > /dev/null
-          # Website checks run before the EXIT trap tears this stack down.
-          curl -fsS http://127.0.0.1:8001/healthz \
-            | jq -e --arg version "${GITHUB_REF_NAME#v}" \
-              '.status == "ok" and .service == "web" and .version == $version'
-          curl -fsS http://127.0.0.1:8001/ | grep -q "ID documents <span>to JSON."
-          curl -fsS http://127.0.0.1:8001/docs | grep -q "/static/scalar.js"
-          curl -fsS http://127.0.0.1:8001/openapi.json \
-            | jq -e --arg version "${GITHUB_REF_NAME#v}" \
-              '.info.version == $version and (.info.description | contains("Quickstart"))'
 
       - name: Login to GHCR
         uses: docker/login-action@v3
@@ -121,10 +109,10 @@ jobs:
 
       - name: Push image
         run: |
-          docker push ghcr.io/malvavisc0/blitzid:$GITHUB_REF_NAME
-          docker push ghcr.io/malvavisc0/blitzid:latest
-          docker push ghcr.io/malvavisc0/blitzid-web:$GITHUB_REF_NAME
-          docker push ghcr.io/malvavisc0/blitzid-web:latest
+          docker push ghcr.io/teneqconsulting/blitzid:$GITHUB_REF_NAME
+          docker push ghcr.io/teneqconsulting/blitzid:latest
+          docker push ghcr.io/teneqconsulting/blitzid-web:$GITHUB_REF_NAME
+          docker push ghcr.io/teneqconsulting/blitzid-web:latest
 
   deploy:
     # Opt in with repository variable COOLIFY_DEPLOY_ENABLED=true and the

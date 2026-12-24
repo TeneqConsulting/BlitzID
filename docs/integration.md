@@ -38,7 +38,7 @@ export BLITZID_API_BASE="${BLITZID_API_BASE:-https://api.blitzid.io}"
 export BLITZID_API_KEY="REPLACE_WITH_YOUR_KEY"
 
 curl -fsS -o td3_passport_specimen.jpg \
-  https://raw.githubusercontent.com/malvavisc0/blitzid/HEAD/images/td3_passport_specimen.jpg
+  https://raw.githubusercontent.com/TeneqConsulting/BlitzID/HEAD/images/td3_passport_specimen.jpg
 
 curl -fsS -X POST "$BLITZID_API_BASE/v1/analyze" \
   -H "Authorization: Bearer $BLITZID_API_KEY" \
@@ -76,15 +76,15 @@ Local installs need the `api` extra (`pip install blitzid[api]`); the
 Docker image already includes it.
 
 ```bash
-# Standard Compose stack: weight-free API image, no
-# host mounts. The one-shot models service populates the named
-# blitzid_models volume before api starts, and api mounts it read-write
-# so BLITZID_API_CROP_ALLOW_DOWNLOADS=1 can fetch missing crop weights.
+# Standard self-hosted stack: API, Redis, models, and log cleanup. The
+# weight-free API image has no host mounts; the one-shot models service
+# populates the named blitzid_models volume before api starts, and api
+# mounts it read-write so BLITZID_API_CROP_ALLOW_DOWNLOADS=1 can fetch
+# missing crop weights.
 docker compose up -d --wait
 
-# API only: populate the models volume first, then skip the website's
-# postgres/migrate services; the open-source API does not use them while
-# BLITZID_API_AUTH_REQUIRED=0.
+# API + Redis only: populate the models volume first, then skip the logs
+# cleanup service.
 docker compose run --rm models
 docker compose up -d --no-deps api redis
 curl http://localhost:8000/v1/health
@@ -100,7 +100,11 @@ Compose one-shot `models` service downloads them into the
 `blitzid_models` volume (existing verified weights are skipped), and the
 container runs as a non-root user against a RAM-only Redis. The
 open-source API ships with API-key authentication disabled; put it behind
-your own auth proxy or a trusted network boundary. Hosted deployments enable
+your own auth proxy or a trusted network boundary. No API key is needed and
+this stack has no key management or quota enforcement: requests are not
+metered, and only the queue and worker limits apply. API keys and monthly plan
+quotas exist only in the hosted dashboard stack, where users create keys from
+the dashboard. Hosted deployments enable
 `BLITZID_API_AUTH_REQUIRED=1` with the Postgres key store, then require
 `Authorization: Bearer <key>` on every route except `/v1/health`. Jobs bind
 to the authenticated key's organization: another organization's key gets

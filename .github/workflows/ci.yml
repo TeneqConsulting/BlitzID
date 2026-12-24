@@ -63,15 +63,49 @@ jobs:
           DATABASE_URL: sqlite+pysqlite:///./ci.db
       - run: uv run pytest
 
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6.0.2
+      - name: Validate self-hosted API compose
+        run: docker compose -f docker-compose.yml config --quiet
+      - name: Validate dev compose
+        run: docker compose -f docker-compose.dev.yml config --quiet
+      - name: Validate dev GPU override
+        run: docker compose -f docker-compose.dev.yml -f docker-compose.gpu.yml config --quiet
+      - name: Validate Coolify compose
+        env:
+          BLITZID_IMAGE_TAG: v0.0.0
+          POSTGRES_PASSWORD: ci-compose-validation-only
+          SESSION_SECRET: ci-compose-validation-only-0123456789
+          APP_BASE_URL: https://blitzid.example
+          BLITZID_WEB_DOMAIN: https://blitzid.example
+          BLITZID_API_DOMAIN: https://api.blitzid.example
+        run: docker compose -f docker-compose.coolify.yml config --quiet
+
   web-image:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6.0.2
-      - name: Validate the production compose file
-        env:
-          POSTGRES_PASSWORD: ci-only
-          SESSION_SECRET: ci-only
-        run: docker compose -f docker-compose.yml config --quiet
       - name: Build the website image
-        run: docker build -f web/Dockerfile -t blitzid-web:ci .
+        run: docker build --build-arg BLITZID_WEB_VERSION=ci -f web/Dockerfile -t blitzid-web:ci .
+      - name: Smoke test the website image
+        run: |
+          docker run -d --name blitzid-web-smoke \
+            -e ENVIRONMENT=production \
+            -e SESSION_SECRET=ci-smoke-only-not-a-secret-0123456789 \
+            -e APP_BASE_URL=https://blitzid.example \
+            -p 127.0.0.1:18081:8080 \
+            blitzid-web:ci
+          trap 'docker rm -f blitzid-web-smoke' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18081/healthz >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18081/healthz \
+            | jq -e '.status == "ok" and .service == "web" and .version == "ci" and .environment == "production"'
+          curl -fsS http://127.0.0.1:18081/ | grep -q "ID documents <span>to JSON."
+          curl -fsS http://127.0.0.1:18081/docs | grep -q "/static/scalar.js"
+          curl -fsS http://127.0.0.1:18081/openapi.json \
+            | jq -e '.info.title == "BlitzID API" and (.info.description | contains("Quickstart"))'

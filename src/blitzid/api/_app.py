@@ -138,7 +138,7 @@ Analyze identity documents and faces.
 ## Quickstart
 
 Create an API key in the [dashboard](/dashboard), then follow the
-[hosted quickstart](https://github.com/malvavisc0/blitzid/blob/HEAD/docs/integration.md#hosted-quickstart).
+[hosted quickstart](https://github.com/TeneqConsulting/BlitzID/blob/HEAD/docs/integration.md#hosted-quickstart).
 
 Submit an image or PDF to `POST /v1/analyze` and poll the returned `status_url`.
 Save the first `done` or `failed` response; later reads return `410`.
@@ -421,11 +421,11 @@ def create_app(
         contact={
             "name": "BlitzID",
             "url": "https://blitzid.io",
-            "email": "hello@blitzid.io",
+            "email": "open@teneq.co",
         },
         license_info={
             "name": "MIT",
-            "url": "https://github.com/malvavisc0/blitzid/blob/HEAD/LICENSE",
+            "url": "https://github.com/TeneqConsulting/BlitzID/blob/HEAD/LICENSE",
         },
         lifespan=lifespan,
     )

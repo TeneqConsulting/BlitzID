@@ -10,11 +10,9 @@ The public site and the hosted product:
   Starter and Pro upgrades through Stripe Checkout and the Customer Portal.
 - Usage for the current month, read from `usage_daily`.
 
-Self-hosting the API does not require any of this: leave
-`BLITZID_API_AUTH_REQUIRED=0`, populate the models volume with
-`docker compose run --rm models`, then run
-`docker compose up -d --no-deps api redis` (or run the full stack with
-`docker compose up -d --wait`).
+Self-hosting the API does not require any of this: `docker-compose.yml`
+runs only the API stack (`api`, `redis`, `models`, `logs`). The hosted
+website and dashboard are deployed only through `docker-compose.coolify.yml`.
 
 ```
 web/
@@ -59,20 +57,31 @@ uv run uvicorn app.main:app --reload --port 18081
 
 Open <http://localhost:18081/>, `/docs`, and `/login`.
 
-Without OAuth credentials the login page stays in preview mode. To sign in
-locally, create Google/GitHub OAuth apps with the redirect URI
+Without OAuth credentials the login page has no sign-in button, so you cannot
+create an account or API key locally yet. To sign in locally, create
+Google/GitHub OAuth apps with the redirect URI
 `http://localhost:18081/auth/callback/{provider}` and set the four
 `GOOGLE_*`/`GITHUB_*` variables. For real billing, set the Stripe variables and
 forward webhooks with
 `stripe listen --forward-to localhost:18081/webhooks/stripe`.
 
-With the local compose overlay (`docker-compose.local.yml`, which sets
-`ENVIRONMENT=development` and `BLITZID_WEB_LOCAL_BILLING=1`), accounts
-without a Stripe customer can upgrade from the Free plan to Starter or Pro
-and switch between paid plans locally without a charge. They can also cancel
+For local no-charge preview billing, set `ENVIRONMENT=development` and
+`BLITZID_WEB_LOCAL_BILLING=1` before `uv run uvicorn`. Accounts without a
+Stripe customer can then upgrade from the Free plan to Starter or Pro and
+switch between paid plans locally without a charge. They can also cancel
 the preview plan immediately without deleting their account or keys; the
 organization returns to the Free plan. These shortcuts are disabled in
 production and whenever `BLITZID_WEB_LOCAL_BILLING` is unset.
+
+API keys are created from the dashboard after sign-in. New workspaces start on
+Free (100 requests/month, 10/minute, 1 key); the local preview billing flags
+above let the dashboard activate Starter (1,000 requests/month, 30/minute,
+1 key) or Pro (10,000 requests/month, 120/minute, 5 keys) without a charge.
+Enterprise (unlimited requests) is contract-managed and not selectable locally,
+and there is no per-key custom quota or key-management CLI. For local API work
+without accounts or quotas, use the self-hosted API stack (`docker-compose.yml`
+or `docker-compose.dev.yml`): `BLITZID_API_AUTH_REQUIRED` defaults off and no
+API key is required.
 
 In Stripe's default Customer Portal configuration, enable **Switch plan** and
 add both configured monthly prices. Configure proration and effective timing
@@ -118,7 +127,7 @@ schema always matches the API release in the same build context.
 | `STRIPE_WEBHOOK_SECRET` | empty | Verifies `/webhooks/stripe` |
 | `STRIPE_PRICE_STARTER_MONTHLY` | empty | $5/month price ID |
 | `STRIPE_PRICE_PRO_MONTHLY` | empty | $19/month price ID |
-| `ENVIRONMENT` | `production` in compose | `production` forces secure cookies; `docker-compose.local.yml` sets `development` |
+| `ENVIRONMENT` | `production` in Coolify compose | `production` forces secure cookies; local `uv run` defaults to `development` |
 | `BLITZID_WEB_LOCAL_BILLING` | off | Enables no-charge plan activation in development |
 | `BLITZID_WEB_OPENAPI_PATH` | `app/static/openapi.json` | Bundled schema path |
 | `BLITZID_WEB_VERSION` | `0.0.0` | Reported by `/healthz` |
@@ -132,25 +141,18 @@ BLITZID_API_AUTH_REQUIRED=1
 
 ## Docker
 
-```bash
-# from the repo root — local development overlay
-echo "POSTGRES_PASSWORD=change-me" >> .env    # untracked; never commit
-docker compose -f docker-compose.yml -f docker-compose.local.yml \
-  up -d postgres web
-# http://localhost:8001 — the migrate service applies migrations first
+The website image is built from `web/Dockerfile` and ships only in the hosted
+Coolify deployment (`docker-compose.coolify.yml`). To verify the image
+locally:
 
-# Local test of production settings (not the Coolify file)
-echo "SESSION_SECRET=$(openssl rand -hex 32)" >> .env
-echo "APP_BASE_URL=https://blitzid.io" >> .env
-docker compose -f docker-compose.yml up -d postgres web
+```bash
+docker build -f web/Dockerfile -t blitzid-web:dev .
 ```
 
 Set `SESSION_SECRET` for anything you sign into. Production refuses to
 start without a strong random value (at least 32 characters, no
 placeholders; generate one with `openssl rand -hex 32`); development falls
 back to a per-process random key.
-The local overlay enables no-charge preview billing; the base file is
-production-only.
 
 The Dockerfile has two stages: a schema stage that installs the API project
 and runs `scripts/export_openapi.py` (no model weights or Redis needed), and a
@@ -160,7 +162,7 @@ Scalar bundle, and runs `alembic upgrade head` before Uvicorn.
 ## Deploy (Coolify)
 
 On a `v*` tag, `.github/workflows/docker.yml` builds and pushes
-`ghcr.io/malvavisc0/blitzid` and `ghcr.io/malvavisc0/blitzid-web`. For a manual
+`ghcr.io/teneqconsulting/blitzid` and `ghcr.io/teneqconsulting/blitzid-web`. For a manual
 release, wait for both packages to publish, then set `BLITZID_IMAGE_TAG` to
 that release in Coolify and deploy. Leave `BLITZID_WEB_IMAGE_TAG` unset unless
 you intentionally pin it too. To trigger a Coolify deployment from CI, set
@@ -179,9 +181,8 @@ routes `BLITZID_WEB_DOMAIN` to `web:8080` and `BLITZID_API_DOMAIN` to
 the proxy is **Caddy**, not Coolify's default Traefik, and is attached to
 that network. Set `BLITZID_PROXY_NETWORK` only if the proxy uses a different
 existing network. Enable **Raw Compose deployment**
-so Coolify runs the file verbatim. Do not use `docker-compose.yml` (loopback
-host ports), `docker-compose.local.yml` (development mode plus no-charge
-preview billing), or `docker-compose.dev.yml`.
+so Coolify runs the file verbatim. Do not use `docker-compose.yml` (the
+API-only self-hosted stack) or `docker-compose.dev.yml`.
 
 Set `POSTGRES_PASSWORD` and `SESSION_SECRET` (generate each with
 `openssl rand -hex 32` for a fresh install), set `APP_BASE_URL` and
@@ -214,8 +215,8 @@ uv run pytest
 
 ## Routing
 
-Route `blitzid.io` to the `web` service (`web:8080`, or `127.0.0.1:8001` for a
-proxy on the Docker host). Keep `api.blitzid.io` routed to the separate `api`
+Route `blitzid.io` to the `web` service (`web:8080` through Coolify's Caddy
+labels). Keep `api.blitzid.io` routed to the separate `api`
 service. Set `ENVIRONMENT=production` and `APP_BASE_URL=https://blitzid.io` on
 the web service. Register `https://blitzid.io/auth/callback/google` and
 `https://blitzid.io/auth/callback/github` in the respective OAuth apps, and use

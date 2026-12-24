@@ -28,10 +28,10 @@
 name: blitzid
 
 x-web-image: &web-image
-  image: ghcr.io/malvavisc0/blitzid-web:${BLITZID_WEB_IMAGE_TAG:-${BLITZID_IMAGE_TAG:?Set BLITZID_IMAGE_TAG to the release tag in Coolify}}
+  image: ghcr.io/teneqconsulting/blitzid-web:${BLITZID_WEB_IMAGE_TAG:-${BLITZID_IMAGE_TAG:?Set BLITZID_IMAGE_TAG to the release tag in Coolify}}
 
 x-api-image: &api-image
-  image: ghcr.io/malvavisc0/blitzid:${BLITZID_IMAGE_TAG:?Set BLITZID_IMAGE_TAG to the release tag in Coolify}
+  image: ghcr.io/teneqconsulting/blitzid:${BLITZID_IMAGE_TAG:?Set BLITZID_IMAGE_TAG to the release tag in Coolify}
 
 services:
   migrate:

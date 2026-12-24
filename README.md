@@ -1,6 +1,6 @@
 # BlitzID
 
-[![CI](https://github.com/malvavisc0/blitzid/actions/workflows/ci.yml/badge.svg)](https://github.com/malvavisc0/blitzid/actions/workflows/ci.yml)
+[![CI](https://github.com/TeneqConsulting/BlitzID/actions/workflows/ci.yml/badge.svg)](https://github.com/TeneqConsulting/BlitzID/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/blitzid.svg)](https://pypi.org/project/blitzid/)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -226,22 +226,26 @@ deployment: the image ships code and dependencies only, and a one-shot
 `models` service populates the persistent `blitzid_models` volume
 (mounted read-write at `/models`) before the API starts; the API talks
 to a RAM-only Redis. [`docker-compose.yml`](docker-compose.yml)
-is deploy-ready for Coolify (set the `BLITZID_LLM_*` variables in the
-service environment). The base file is production-only; local development
-uses an explicit overlay (see `web/README.md`). A step-by-step
+is the self-hosted API stack (API, Redis, models, and log cleanup); it
+does not include the hosted website or dashboard. A step-by-step
 identity-onboarding guide lives in
 [`docs/integration.md`](docs/integration.md).
 
 ```bash
-# Full stack (models service populates the weights volume before api):
+# Full self-hosted stack (models service populates the weights volume first):
 docker compose up -d --wait
 
-# API only: populate the models volume first, then --no-deps skips the
-# website/Postgres/migrate services.
+# API + Redis only: populate the models volume first, then --no-deps skips
+# the logs cleanup service.
 docker compose run --rm models
 docker compose up -d --no-deps api redis
 curl http://localhost:8000/v1/health
 ```
+
+For local API development with hot reload, run
+`docker compose -f docker-compose.dev.yml up` (see
+[`docs/integration.md`](docs/integration.md)). For the website locally, see
+[`web/README.md`](web/README.md).
 
 **POST /v1/analyze** submits a job (`multipart/form-data`): an `image`
 file (any OpenCV-decodable format, or a PDF of at most 10 pages) and
@@ -498,7 +502,7 @@ the queue and TTL windows. Knobs live in
 `BLITZID_API_MAX_INGEST_CONCURRENCY`, `BLITZID_API_JOB_TIMEOUT_SECONDS`,
 `BLITZID_API_JOB_LEASE_SECONDS`, `BLITZID_API_CROP_ALLOW_DOWNLOADS`,
 `BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE`, `BLITZID_API_CV_THREADS`). Every `v*` tag push publishes
-`ghcr.io/malvavisc0/blitzid` (amd64), gated on the full CI gate plus a
+`ghcr.io/teneqconsulting/blitzid` (amd64), gated on the full CI gate plus a
 compose smoke test. The GHCR package is public.
 
 Dashboard activity metrics (hosted deployments only) are daily
@@ -517,28 +521,21 @@ is logged, dropped, and never fails an API request. Quota accounting
 
 ## Website
 
-[`web/`](web/) is the public site served by its own container: the landing
-page, login preview, and a single docs page that combines the quickstart with
-an interactive API reference generated from the OpenAPI document baked into
-the image at build time. It is a FastAPI + Jinja app with Google/GitHub OAuth,
-API-key management, free and paid plans, and a usage dashboard with an API
-activity panel. Self-hosting the API does not require it.
+[`web/`](web/) is the hosted public site served by its own container in the
+Coolify deployment: the landing page, login, and a single docs page that
+combines the quickstart with an interactive API reference generated from the
+OpenAPI document baked into the image at build time. It is a FastAPI + Jinja
+app with Google/GitHub OAuth, API-key management, free and paid plans, and a
+usage dashboard with an API activity panel.
 
-```bash
-# set POSTGRES_PASSWORD in the untracked .env file first
-docker compose -f docker-compose.yml -f docker-compose.local.yml \
-  up -d postgres web   # http://localhost:8001
-```
-
-The local overlay selects development mode and no-charge preview billing.
-Production behind your own host proxy is the base `docker-compose.yml`
-alone; Coolify uses `docker-compose.coolify.yml`, which adds Caddy labels,
-the external `coolify` network, and no host ports. Releases also publish
-`ghcr.io/malvavisc0/blitzid-web` and can trigger Coolify; the workflow
+The website is not part of the self-hosted `docker-compose.yml` stack.
+Hosted production uses `docker-compose.coolify.yml`, which includes the
+website, Postgres migrations/key store, Caddy labels, the external `coolify`
+network, and no host ports. Releases also publish
+`ghcr.io/teneqconsulting/blitzid-web` and can trigger Coolify; the workflow
 settings and required server variables are in [`web/README.md`](web/README.md).
 
-For local development without an image rebuild on every template edit, see
-[`web/README.md`](web/README.md).
+For local website development, see [`web/README.md`](web/README.md).
 
 ## API reference
 
@@ -1144,7 +1141,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for full guidelines and
 
 ## License
 
-blitzid's code is [MIT](LICENSE). Model weights are not part of the
+blitzid's code is [MIT](LICENSE), copyright © 2025-2026 Teneq Consulting
+LLC. Model weights are not part of the
 repository or Docker image; they are downloaded at runtime or populated
 into a separate models volume and keep their upstream licenses (YuNet
 MIT, SFace Apache-2.0, FastFace Apache-2.0, MiniFASNet, DocAligner,

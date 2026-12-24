@@ -77,7 +77,7 @@ def _assert_landing_retention(text: str) -> None:
     assert "Default retention" in text
     assert 'id="faq"' in text
     assert '<ol class="retention">' in text
-    assert 'href="mailto:hello@blitzid.io?subject=BlitzID%20Enterprise"' in text
+    assert 'href="mailto:sales@teneq.co?subject=BlitzID%20Enterprise"' in text
 
 
 def _assert_landing_footer(text: str) -> None:
@@ -86,9 +86,11 @@ def _assert_landing_footer(text: str) -> None:
     assert "mailto:" not in footer
     assert 'href="/docs">Docs</a>' in footer
     assert 'href="/#pricing">Pricing</a>' in footer
-    assert 'href="https://github.com/malvavisc0/blitzid"' in footer
+    assert 'href="https://github.com/TeneqConsulting/BlitzID"' in footer
     assert '<svg viewBox="0 0 16 16"' in footer
     assert "Changelog" not in footer
+    assert "© <span data-year>2026</span> Teneq Consulting LLC" in footer
+    assert "BlitzID™ is a trademark of Teneq Consulting LLC" in footer
 
 
 def test_landing_renders(client: TestClient) -> None:
@@ -100,7 +102,10 @@ def test_landing_renders(client: TestClient) -> None:
     _assert_landing_copy(text)
     _assert_landing_retention(text)
     _assert_landing_footer(text)
-    assert 'href="https://github.com/malvavisc0/blitzid#http-api"' not in response.text
+    assert (
+        'href="https://github.com/TeneqConsulting/BlitzID#http-api"'
+        not in response.text
+    )
     assert "{{" not in response.text
 
 
@@ -231,7 +236,7 @@ def _assert_login_header(header: str) -> None:
     assert 'href="/docs">API docs</a>' in header
     assert 'href="/#pricing"' not in header
     assert 'href="/#faq"' not in header
-    assert 'href="https://github.com/malvavisc0/blitzid"' not in header
+    assert 'href="https://github.com/TeneqConsulting/BlitzID"' not in header
     assert 'href="/login"' not in header
 
 
@@ -248,8 +253,10 @@ def test_login_preview(client: TestClient) -> None:
     text = response.text
     _assert_login_header(text.split("</header>", 1)[0])
     footer = text.split('<footer class="app-footer">', 1)[1]
-    assert 'href="https://github.com/malvavisc0/blitzid"' in footer
+    assert 'href="https://github.com/TeneqConsulting/BlitzID"' in footer
     assert ">GitHub repository</a>" in footer
+    assert "Teneq Consulting LLC" in footer
+    assert "BlitzID™" in footer
     _assert_login_body(text)
 
 
@@ -357,7 +364,7 @@ def _assert_signed_out_header(header: str) -> None:
     assert 'href="/docs"' not in header
     assert 'href="/#pricing">Pricing</a>' in header
     assert 'href="/#faq">FAQs</a>' in header
-    assert 'href="https://github.com/malvavisc0/blitzid"' not in header
+    assert 'href="https://github.com/TeneqConsulting/BlitzID"' not in header
     assert 'href="/login">Sign in</a>' in header
     assert 'href="/dashboard"' not in header
     assert "csrf_token" not in header

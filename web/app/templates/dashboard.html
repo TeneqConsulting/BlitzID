@@ -201,7 +201,7 @@
             </p>
             {% elif not entitled and not cancel_at %}
             <p class="app-note">
-              <a href="mailto:hello@blitzid.io">Contact support</a> to restore API access.
+              <a href="mailto:support@teneq.co">Contact support</a> to restore API access.
             </p>
              {% elif plan_name != "free" and period_end and not cancel_at and not local_billing %}
              <p class="app-note">Period ends <time datetime="{{ period_end.date().isoformat() }}">{{ period_end.strftime("%b %d, %Y") }}</time></p>
@@ -235,7 +235,7 @@
               {% if can_manage_billing %}
               {{ billing_button(quiet=can_switch_plan) }}
               {% elif org.plan == "enterprise" %}
-              <a class="button button--secondary" href="mailto:hello@blitzid.io?subject=BlitzID%20Enterprise">Contact sales</a>
+              <a class="button button--secondary" href="mailto:sales@teneq.co?subject=BlitzID%20Enterprise">Contact sales</a>
               {% endif %}
               {% if can_cancel_plan %}
                 {% if local_billing %}
@@ -288,7 +288,7 @@
            {% if plan_name == "pro" %}
            <p class="app-note">Switching plans resets your quota, not your keys or history.</p>
           {% elif comparing_plans %}
-          <p class="app-note">Need Enterprise? <a href="mailto:hello@blitzid.io?subject=BlitzID%20Enterprise">Contact sales</a>.</p>
+          <p class="app-note">Need Enterprise? <a href="mailto:sales@teneq.co?subject=BlitzID%20Enterprise">Contact sales</a>.</p>
           {% endif %}
         </section>
         {% endif %}

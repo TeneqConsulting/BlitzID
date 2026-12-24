@@ -295,19 +295,21 @@ def _assert_signed_in_header(header: str, token: str) -> None:
 
 
 def _assert_dashboard_header(header: str, page: str) -> None:
-    github_link = 'href="https://github.com/malvavisc0/blitzid"'
+    github_link = 'href="https://github.com/TeneqConsulting/BlitzID"'
     assert 'href="/dashboard" aria-current="page"' in header
     assert github_link not in header
     assert '<footer class="site-footer">' not in page
     footer = page.split('<footer class="app-footer">', 1)[1]
     assert github_link in footer
+    assert "Teneq Consulting LLC" in footer
+    assert "BlitzID™" in footer
     assert 'href="/docs">API docs</a>' in footer
 
 
 def test_signed_in_header_tracks_the_current_page(client: TestClient) -> None:
     _login(client)
     token = _csrf(client)
-    github_link = 'href="https://github.com/malvavisc0/blitzid"'
+    github_link = 'href="https://github.com/TeneqConsulting/BlitzID"'
     for path in ("/", "/dashboard", "/privacy", "/missing"):
         response = client.get(path)
         assert response.text.count('<header class="site-header">') == 1
@@ -1093,7 +1095,7 @@ def test_delete_account_is_blocked_by_an_enterprise_plan(
     )
     warning = client.get("/dashboard", params={"error": "delete-enterprise"})
     assert "Contact support to close your Enterprise plan" in warning.text
-    assert "mailto:hello@blitzid.io" in warning.text
+    assert "mailto:support@teneq.co" in warning.text
     assert client.get("/dashboard").status_code == 200
 
 
@@ -1119,7 +1121,7 @@ def _assert_delete_members_block(client: TestClient) -> None:
     warnings = client.get("/dashboard", params={"error": "delete-members"})
     assert "only owner of an organization with other members" in warnings.text
     assert "Contact support" in warnings.text
-    assert "mailto:hello@blitzid.io" in warnings.text
+    assert "mailto:support@teneq.co" in warnings.text
     assert "Shared organizations keep their keys and data." not in warnings.text
     confirm = client.get("/dashboard?delete=1").text
     assert "Shared organizations keep their keys and data." in confirm

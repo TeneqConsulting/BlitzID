@@ -1,39 +1,13 @@
-x-web-image: &web-image
-  image: ghcr.io/malvavisc0/blitzid-web:${BLITZID_WEB_IMAGE_TAG:-${BLITZID_IMAGE_TAG:-latest}}
-  build:
-    context: .
-    dockerfile: web/Dockerfile
-    args:
-      # Same precedence as the image tag, so the reported version always
-      # matches the image you are running.
-      BLITZID_WEB_VERSION: ${BLITZID_WEB_IMAGE_TAG:-${BLITZID_IMAGE_TAG:-dev}}
-
+# Self-hosted API stack (API, Redis, models, logs). The hosted website and
+# dashboard live only in docker-compose.coolify.yml.
 services:
-  migrate:
-    # One-shot schema migration; web and api wait for it so neither reads
-    # a database the new schema has not reached.
-    <<: *web-image
-    command: ["sh", "-c", "alembic upgrade head >> /var/log/blitzid/migrate.log 2>&1"]
-    environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-blitzid}
-    depends_on:
-      postgres:
-        condition: service_healthy
-    volumes:
-      - blitzid_logs:/var/log/blitzid
-    restart: "no"
-    healthcheck:
-      disable: true
-    logging:
-      driver: none
-
   models:
     # One-shot weight downloader. The API image carries no model weights;
     # this service populates the shared blitzid_models volume once per
     # deploy/upgrade (existing verified weights are skipped). The API
     # mounts the same volume read-write so request-time crop downloads
     # can write into it when enabled.
-    image: ghcr.io/malvavisc0/blitzid:${BLITZID_IMAGE_TAG:-latest}
+    image: ghcr.io/teneqconsulting/blitzid:${BLITZID_IMAGE_TAG:-latest}
     command: ["sh", "-c", "python scripts/download_models.py --models-dir /models >> /var/log/blitzid/models.log 2>&1"]
     environment:
       BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
@@ -46,64 +20,11 @@ services:
     logging:
       driver: none
 
-  web:
-    # Public site, OAuth dashboard, API keys, and billing. The build
-    # generates the OpenAPI document from the same source as the API
-    # image, so the reference matches the release.
-    <<: *web-image
-    ports:
-      # Loopback for a host-level proxy. Coolify's container proxy can
-      # reach web:8080 on the compose network; do not bind 0.0.0.0 without
-      # TLS in front.
-      - "127.0.0.1:8001:8080"
-    environment:
-      TZ: ${TZ:-UTC}
-      ENVIRONMENT: ${ENVIRONMENT:-production}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-blitzid}
-      # Signs the session cookie. Production refuses to start without it.
-      SESSION_SECRET: ${SESSION_SECRET:-}
-      # Hosted deployment: https://blitzid.io (site, login, and dashboard).
-      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8001}
-      REDIS_URL: redis://redis:6379/0
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
-      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
-      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
-      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
-      STRIPE_PRICE_STARTER_MONTHLY: ${STRIPE_PRICE_STARTER_MONTHLY:-}
-      STRIPE_PRICE_PRO_MONTHLY: ${STRIPE_PRICE_PRO_MONTHLY:-}
-    volumes:
-      - blitzid_logs:/var/log/blitzid
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
-    logging:
-      driver: none
-    restart: unless-stopped
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).status == 200 else 1)",
-        ]
-      interval: 30s
-      timeout: 5s
-      start_period: 10s
-      retries: 3
-
   api:
-    image: ghcr.io/malvavisc0/blitzid:${BLITZID_IMAGE_TAG:-latest}
+    image: ghcr.io/teneqconsulting/blitzid:${BLITZID_IMAGE_TAG:-latest}
     ports:
-      # Loopback only: either front it with your own auth proxy
-      # (self-hosted) or set BLITZID_API_AUTH_REQUIRED=1 and use the
-      # hosted keys. A reverse proxy must still terminate TLS.
+      # Loopback only: front it with your own auth proxy if you expose it.
+      # A reverse proxy must still terminate TLS.
       # Host port is configurable: 8000 collides with other local
       # stacks (see docker-compose.dev.yml, which uses 17800).
       - "127.0.0.1:${BLITZID_API_HOST_PORT:-8000}:8000"
@@ -141,11 +62,6 @@ services:
       # returns 503. On allows /v1/crop to fetch missing weights into the
       # mounted writable volume at request time.
       BLITZID_API_CROP_ALLOW_DOWNLOADS: ${BLITZID_API_CROP_ALLOW_DOWNLOADS:-0}
-      # Hosted key enforcement. Off by default for self-hosting; the
-      # hosted deployment sets BLITZID_API_AUTH_REQUIRED=1 and runs the
-      # web migrations against the same Postgres.
-      BLITZID_SAAS_DATABASE_URL: ${BLITZID_SAAS_DATABASE_URL:-postgresql://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-blitzid}}
-      BLITZID_API_AUTH_REQUIRED: ${BLITZID_API_AUTH_REQUIRED:-0}
     # Engines (~2 GB) + 2 workers + overhead; a leak dies in the
     # cgroup instead of OOMing the box.
     mem_limit: 8g
@@ -160,8 +76,6 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
       models:
         condition: service_completed_successfully
     healthcheck:
@@ -182,7 +96,7 @@ services:
     # service (or `docker compose run --rm models`) when upgrading to a
     # release that adds a model.
   logs:
-    # Rotating API/web/migration log files are deleted by age after 14 days
+    # Rotating API and model log files are deleted by age after 14 days
     # (Privacy Notice section 4.7); container stdout is disabled for the
     # other services so no unrotated runtime copy is retained.
     image: alpine:3.20
@@ -200,30 +114,6 @@ services:
     restart: unless-stopped
     healthcheck:
       disable: true
-
-  postgres:
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-blitzid}
-      POSTGRES_USER: ${POSTGRES_USER:-blitzid}
-      # Real credentials come from the untracked .env file. Nothing here
-      # is exposed: Postgres publishes no host port. Fail fast at compose
-      # interpolation instead of crash-looping on an empty password.
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-    volumes:
-      - blitzid_pgdata:/var/lib/postgresql/data
-    logging:
-      driver: none
-    restart: unless-stopped
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "pg_isready -U ${POSTGRES_USER:-blitzid} -d ${POSTGRES_DB:-blitzid}",
-        ]
-      interval: 10s
-      timeout: 3s
-      retries: 5
 
   redis:
     image: redis:8-alpine
@@ -257,6 +147,5 @@ services:
       retries: 5
 
 volumes:
-  blitzid_pgdata:
   blitzid_models:
   blitzid_logs:

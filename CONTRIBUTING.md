@@ -4,7 +4,7 @@
 
 ```bash
 # Clone and install with dev dependencies
-git clone https://github.com/malvavisc0/blitzid.git
+git clone https://github.com/TeneqConsulting/BlitzID.git
 cd blitzid
 uv sync --extra dev
 

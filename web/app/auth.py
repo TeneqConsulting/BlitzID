@@ -27,9 +27,9 @@ _SESSION_PLAN_INTENT = "plan_intent"
 CSRF_ERROR = "Invalid or missing CSRF token."
 
 #: Version recorded on accounts accepting the published Terms of Service.
-TERMS_VERSION = "2026-12-23"
+TERMS_VERSION = "2026-12-24"
 #: Human-readable date shown next to the version on sign-in and /terms.
-TERMS_UPDATED = "23 December 2026"
+TERMS_UPDATED = "24 December 2026"
 
 #: Plans a landing-page intent may carry through OAuth into the dashboard.
 PAID_PLAN_INTENTS = frozenset({"starter", "pro"})

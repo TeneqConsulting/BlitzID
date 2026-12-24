@@ -153,7 +153,7 @@ def test_docs_quickstart_curl_flow_submits_polls_and_saves(
     quickstart = guide.split("## Hosted quickstart\n", 1)[1]
     snippet = quickstart.split("```bash\n", 1)[1].split("\n```", 1)[0]
     script = snippet.replace(
-        "https://raw.githubusercontent.com/malvavisc0/blitzid/HEAD/images/td3_passport_specimen.jpg",
+        "https://raw.githubusercontent.com/TeneqConsulting/BlitzID/HEAD/images/td3_passport_specimen.jpg",
         SPECIMEN.as_uri(),
     ).replace("REPLACE_WITH_YOUR_KEY", API_KEY)
     (tmp_path / "flow.sh").write_text(script, encoding="utf-8")

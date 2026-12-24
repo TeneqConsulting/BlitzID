@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.0] - 2026-12-24
+
+### Changed
+
+- Project copyright and repository ownership moved to Teneq Consulting
+  LLC; repository, documentation, website links, and container images now
+  point to `github.com/TeneqConsulting/BlitzID` and
+  `ghcr.io/teneqconsulting/blitzid*`; legal contacts use
+  `legal@teneq.co`, support uses `support@teneq.co`, sales uses
+  `sales@teneq.co`, and API/package contact uses `open@teneq.co`. The MIT
+  license retains the original 2025 copyright notice alongside Teneq
+  Consulting LLC's.
+- The Privacy Notice and Terms of Service were updated for the Teneq
+  contacts and trademark notice (Terms version `2026-12-24`).
+- Documented local deployment keys and quotas: the self-hosted compose stack
+  needs no API key and enforces no monthly quota, while local dashboard keys
+  follow the Free/Starter/Pro plans and cannot self-serve Enterprise or custom
+  quotas.
+- The self-hosted `docker-compose.yml` stack is now API-only (`api`,
+  `redis`, `models`, `logs`) and no longer ships the landing page,
+  dashboard, migrations, or Postgres; the hosted website remains only in
+  `docker-compose.coolify.yml`. Removed `docker-compose.local.yml`.
+
 ## [0.6.3] - 2026-12-24
 
 ### Added
@@ -1133,17 +1156,17 @@ All notable changes to this project will be documented in this file.
   `get_bbox_inside_image`).
 - `FaceDetectorDNN.backend_type` compat alias (superseded by `backend`).
 
-[0.5.0]: https://github.com/malvavisc0/blitzid/compare/v0.4.3...v0.5.0
-[0.4.3]: https://github.com/malvavisc0/blitzid/compare/v0.4.2...v0.4.3
-[0.4.2]: https://github.com/malvavisc0/blitzid/compare/v0.4.1...v0.4.2
-[0.4.1]: https://github.com/malvavisc0/blitzid/compare/v0.4.0...v0.4.1
-[0.4.0]: https://github.com/malvavisc0/blitzid/compare/v0.3.6...v0.4.0
-[0.3.6]: https://github.com/malvavisc0/blitzid/compare/v0.3.5...v0.3.6
-[0.3.5]: https://github.com/malvavisc0/blitzid/compare/v0.3.4...v0.3.5
-[0.3.4]: https://github.com/malvavisc0/blitzid/compare/v0.3.3...v0.3.4
-[0.3.3]: https://github.com/malvavisc0/blitzid/compare/v0.3.2...v0.3.3
-[0.3.2]: https://github.com/malvavisc0/blitzid/compare/v0.3.1...v0.3.2
-[0.3.1]: https://github.com/malvavisc0/blitzid/compare/v0.3.0...v0.3.1
-[0.3.0]: https://github.com/malvavisc0/blitzid/compare/v0.2.1...v0.3.0
-[0.2.1]: https://github.com/malvavisc0/blitzid/compare/v0.1.0...v0.2.1
-[0.1.0]: https://github.com/malvavisc0/blitzid/releases/tag/v0.1.0
+[0.5.0]: https://github.com/TeneqConsulting/BlitzID/compare/v0.4.3...v0.5.0
+[0.4.3]: https://github.com/TeneqConsulting/BlitzID/compare/v0.4.2...v0.4.3
+[0.4.2]: https://github.com/TeneqConsulting/BlitzID/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/TeneqConsulting/BlitzID/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/TeneqConsulting/BlitzID/compare/v0.3.6...v0.4.0
+[0.3.6]: https://github.com/TeneqConsulting/BlitzID/compare/v0.3.5...v0.3.6
+[0.3.5]: https://github.com/TeneqConsulting/BlitzID/compare/v0.3.4...v0.3.5
+[0.3.4]: https://github.com/TeneqConsulting/BlitzID/compare/v0.3.3...v0.3.4
+[0.3.3]: https://github.com/TeneqConsulting/BlitzID/compare/v0.3.2...v0.3.3
+[0.3.2]: https://github.com/TeneqConsulting/BlitzID/compare/v0.3.1...v0.3.2
+[0.3.1]: https://github.com/TeneqConsulting/BlitzID/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/TeneqConsulting/BlitzID/compare/v0.2.1...v0.3.0
+[0.2.1]: https://github.com/TeneqConsulting/BlitzID/compare/v0.1.0...v0.2.1
+[0.1.0]: https://github.com/TeneqConsulting/BlitzID/releases/tag/v0.1.0

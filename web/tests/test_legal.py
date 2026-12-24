@@ -19,12 +19,13 @@ def _assert_operator_identity(text: str) -> None:
     assert "Mailing address" in text
     assert "30 N Gould St Ste N" in text
     assert "Sheridan, WY 82801" in text
-    assert "legal@blitzid.io" in text
+    assert "legal@teneq.co" in text
     assert "hello@blitzid.io" not in text
     assert "sales@blitzid.io" not in text
+    assert "legal@blitzid.io" not in text
 
 
-def _assert_published(text: str, updated: str = "23 December 2026") -> None:
+def _assert_published(text: str, updated: str = "24 December 2026") -> None:
     """No draft scaffolding survives publication."""
     assert "Draft note" not in text
     assert "Draft for operator" not in text
@@ -93,7 +94,7 @@ def test_terms_of_service_renders_at_terms(client: TestClient) -> None:
     assert response.status_code == 200
     text = _flat(response.text)
     _assert_operator_identity(text)
-    _assert_published(text, "23 December 2026")
+    _assert_published(text, "24 December 2026")
     _assert_terms_claims(text)
 
 
@@ -119,8 +120,8 @@ def test_production_serves_the_published_notices(schema_file: Path) -> None:
         )
     )
     for path, title, updated in (
-        ("/privacy", "Privacy Notice", "23 December 2026"),
-        ("/terms", "Terms of Service", "23 December 2026"),
+        ("/privacy", "Privacy Notice", "24 December 2026"),
+        ("/terms", "Terms of Service", "24 December 2026"),
     ):
         response = client.get(path)
         assert response.status_code == 200

@@ -1221,7 +1221,7 @@ class TestOpenAPI:
             schema = client.get("/openapi.json").json()
         info = schema["info"]
         assert info["title"] == "BlitzID API"
-        assert info["contact"]["email"] == "hello@blitzid.io"
+        assert info["contact"]["email"] == "open@teneq.co"
         assert info["license"]["name"] == "MIT"
         _assert_openapi_description(info["description"])
         assert [server["url"] for server in schema["servers"]] == [
