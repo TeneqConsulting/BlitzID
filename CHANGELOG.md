@@ -2,6 +2,39 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+## [0.7.1] - 2026-12-24
+
+### Fixed
+
+- The development Compose stack now runs the complete hosted application with
+  hot reload: website, PostgreSQL migrations and auth storage, Redis, models,
+  and production-shaped API key/quota enforcement.
+- Local website development now loads the root `.env`; the quickstart uses the
+  correct `BLITZID_WEB_LOCAL_BILLING` setting and root-based launch commands.
+- Hosted monthly quotas now reserve capacity atomically per organization.
+  Concurrent requests cannot overshoot an allowance; successful responses
+  complete reservations exactly once, failed responses release them, stale
+  Redis counters reconcile from persisted usage, and abandoned reservations
+  expire after 15 minutes.
+
+### Changed
+
+- Release version is 0.7.1. Refreshed the website dependency lockfile,
+  including Authlib 1.10, FastAPI 0.168.4, Starlette 1.11.2, Stripe 17.2,
+  psycopg 3.3.11, and python-multipart 0.0.37.
+- Hosted plans aligned with ID verification API competitors: Starter is now
+  $20/month for 2,500 requests and 60 requests/minute; Pro is $80/month for
+  12,500 requests and 300 requests/minute; Scale is $300/month for 50,000
+  requests and 600 requests/minute; Free remains $0/month for 100
+  requests and 10 requests/minute. Landing and dashboard pricing now emphasize
+  efficient inference and predictable monthly allowances. Every plan includes
+  all hosted API analyses (OCR, MRZ, barcodes, structured extraction,
+  consistency, face, antispoof, liveness, crop, and forensics). Terms version is
+  `2026-12-24.2`. Support tiers are no direct support on Free, email on Starter,
+  email and scheduled calls on Pro, and a private Discord channel on Scale.
+
 ## [0.7.0] - 2026-12-24
 
 ### Changed

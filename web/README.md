@@ -7,7 +7,10 @@ The public site and the hosted product:
 - Google/GitHub OAuth, personal organizations, and signed sessions.
 - API keys (create once, rotate, revoke) with plan limits and audit rows.
 - A Free plan by default (100 requests/month, 10/minute, 1 key), with paid
-  Starter and Pro upgrades through Stripe Checkout and the Customer Portal.
+  Starter ($20/month, 2,500 requests, 60/minute, 1 key), Pro ($80/month,
+  12,500 requests, 300/minute, 5 keys), and Scale ($300/month, 50,000 requests,
+  600/minute, 10 keys) upgrades through Stripe Checkout and the Customer Portal.
+  Every plan includes all hosted API analyses.
 - Usage for the current month, read from `usage_daily`.
 
 Self-hosting the API does not require any of this: `docker-compose.yml`
@@ -49,10 +52,10 @@ uv run python scripts/export_openapi.py web/app/static/openapi.json
 curl -L -o web/app/static/scalar.js \
   https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.83.0/dist/browser/standalone.js
 
-cd web
-uv sync
-uv run alembic upgrade head          # SQLite by default: ./web.db
-uv run uvicorn app.main:app --reload --port 18081
+# from the repo root; this loads the root .env
+uv sync --project web
+uv run --project web alembic upgrade head  # SQLite by default: ./web.db
+PYTHONPATH=web uv run --env-file .env --project web uvicorn app.main:app --reload --port 18081
 ```
 
 Open <http://localhost:18081/>, `/docs`, and `/login`.
@@ -66,27 +69,31 @@ forward webhooks with
 `stripe listen --forward-to localhost:18081/webhooks/stripe`.
 
 For local no-charge preview billing, set `ENVIRONMENT=development` and
-`BLITZID_WEB_LOCAL_BILLING=1` before `uv run uvicorn`. Accounts without a
-Stripe customer can then upgrade from the Free plan to Starter or Pro and
-switch between paid plans locally without a charge. They can also cancel
+`BLITZID_WEB_LOCAL_BILLING=1` in the root `.env` before `uv run uvicorn`. Accounts without a
+Stripe customer can then upgrade from the Free plan to Starter, Pro, or Scale
+and switch between paid plans locally without a charge. They can also cancel
 the preview plan immediately without deleting their account or keys; the
 organization returns to the Free plan. These shortcuts are disabled in
 production and whenever `BLITZID_WEB_LOCAL_BILLING` is unset.
 
 API keys are created from the dashboard after sign-in. New workspaces start on
 Free (100 requests/month, 10/minute, 1 key); the local preview billing flags
-above let the dashboard activate Starter (1,000 requests/month, 30/minute,
-1 key) or Pro (10,000 requests/month, 120/minute, 5 keys) without a charge.
+above let the dashboard activate Starter (2,500 requests/month, 60/minute,
+1 key), Pro (12,500 requests/month, 300/minute, 5 keys), or Scale (50,000
+requests/month, 600/minute, 10 keys) without a charge.
 Enterprise (unlimited requests) is contract-managed and not selectable locally,
 and there is no per-key custom quota or key-management CLI. For local API work
-without accounts or quotas, use the self-hosted API stack (`docker-compose.yml`
-or `docker-compose.dev.yml`): `BLITZID_API_AUTH_REQUIRED` defaults off and no
-API key is required.
+without accounts or quotas, use the self-hosted API stack (`docker-compose.yml`).
+For the full hosted application locally, use `docker-compose.dev.yml`: it runs
+this website plus PostgreSQL, Redis, migrations, models, and the authenticated
+API with production-shaped key and quota enforcement. Use
+`http://localhost:8001` for the website and `http://localhost:17800/docs` for
+the API documentation.
 
 In Stripe's default Customer Portal configuration, enable **Switch plan** and
-add both configured monthly prices. Configure proration and effective timing
-there. **Compare plans** shows the available plans. Selecting **Switch to Pro**
-or **Switch to Starter** opens Stripe to confirm the change to the existing
+add all three configured monthly prices. Configure proration and effective timing
+there. **Compare plans** shows the available plans. Selecting **Switch to Scale**,
+**Switch to Pro**, or **Switch to Starter** opens Stripe to confirm the change to the existing
 subscription. Existing keys and calendar-month history are retained; a new
 quota window starts when the new limits take effect. **Manage billing** opens the
 portal for payment methods and invoices.
@@ -100,6 +107,11 @@ date, then the organization returns to the Free plan and keys stay valid
 within Free limits; login and invoice history remain available. Run
 `alembic upgrade head` against the shared database before updating the hosted
 API so it can enforce scheduled cancellation dates.
+
+The Stripe price IDs must match the published `PLANS` amounts ($20 Starter,
+$80 Pro, $300 Scale). When changing published prices, create new Stripe prices and
+update `STRIPE_PRICE_STARTER_MONTHLY`, `STRIPE_PRICE_PRO_MONTHLY`, and
+`STRIPE_PRICE_SCALE_MONTHLY`; the Customer Portal and plan switching read those IDs.
 
 Stripe Checkout collects the billing address, optional company name, and
 optional VAT/tax ID where supported. Stripe generates subscription invoices.
@@ -125,8 +137,9 @@ schema always matches the API release in the same build context.
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | empty | Enables GitHub OAuth |
 | `STRIPE_SECRET_KEY` | empty | Enables checkout/portal |
 | `STRIPE_WEBHOOK_SECRET` | empty | Verifies `/webhooks/stripe` |
-| `STRIPE_PRICE_STARTER_MONTHLY` | empty | $5/month price ID |
-| `STRIPE_PRICE_PRO_MONTHLY` | empty | $19/month price ID |
+| `STRIPE_PRICE_STARTER_MONTHLY` | empty | $20/month price ID |
+| `STRIPE_PRICE_PRO_MONTHLY` | empty | $80/month price ID |
+| `STRIPE_PRICE_SCALE_MONTHLY` | empty | $300/month price ID |
 | `ENVIRONMENT` | `production` in Coolify compose | `production` forces secure cookies; local `uv run` defaults to `development` |
 | `BLITZID_WEB_LOCAL_BILLING` | off | Enables no-charge plan activation in development |
 | `BLITZID_WEB_OPENAPI_PATH` | `app/static/openapi.json` | Bundled schema path |

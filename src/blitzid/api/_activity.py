@@ -369,18 +369,21 @@ def _record_activity(scope: Mapping[str, Any], status: int) -> None:
 
 
 def _record_metering(scope: Mapping[str, Any], status: int) -> None:
-    """Charge usage/quota after a successful metered response."""
-    if not 200 <= status < 300:
-        return
+    """Complete successful quota reservations and release failed ones."""
     state = scope.get("state") or {}
     metering = state.get("metering")
     if not metering:
         return
-    resolver, record, now, endpoint = metering
-    try:
-        resolver.record_usage(record, now, endpoint)
-    except Exception as e:
-        _LOG.warning("usage recording dropped: %s", type(e).__name__)
+    resolver, record, now, endpoint, reservation = metering
+    if 200 <= status < 300:
+        try:
+            resolver.record_usage(record, now, endpoint)
+        except Exception as e:
+            _LOG.warning("usage recording dropped: %s", type(e).__name__)
+        if reservation:
+            resolver.complete_quota_reservation(record, now, reservation)
+    elif reservation:
+        resolver.release_quota_reservation(record, now, reservation)
 
 
 class ActivityMiddleware:
@@ -388,8 +391,8 @@ class ActivityMiddleware:
 
     Request metrics and usage/quota charges run after the response and
     never raise into the request path: a metrics failure is logged and
-    dropped. Metered usage is charged only for 2xx responses; failed
-    validation and server errors consume neither quota nor usage.
+    dropped. Successful metered responses complete their atomic quota
+    reservation; failed validation and server errors release it instead.
     """
 
     def __init__(self, app: ASGIApp) -> None:

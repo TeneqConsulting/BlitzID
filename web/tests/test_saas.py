@@ -207,6 +207,7 @@ def app(schema_file: Path) -> Any:
         version="9.9.9",
         stripe_price_starter="price_starter",
         stripe_price_pro="price_pro",
+        stripe_price_scale="price_scale",
         stripe_webhook_secret="whsec_test",
         local_billing=True,
     )
@@ -753,7 +754,7 @@ def test_dashboard_shows_endpoint_usage(app: Any, client: TestClient) -> None:
 def _assert_empty_usage_labels(dashboard: str) -> None:
     assert "Current plan" in dashboard
     assert 'href="/docs">API docs</a>' in dashboard
-    assert "$5 / month" in dashboard
+    assert "$20 / month" in dashboard
     assert "Current plan quota" in dashboard
     assert 'class="usage-split__month"' not in dashboard
 
@@ -763,7 +764,7 @@ def _assert_empty_usage_chart(dashboard: str) -> None:
     reset = (utcnow().date().replace(day=28) + timedelta(days=4)).replace(day=1)
     reset_tag = f'<time datetime="{reset.isoformat()}">{reset:%b %d, %Y}</time>'
     assert f"Resets {reset_tag} at 00:00 UTC or when your plan changes." in dashboard
-    assert "1,000 left" in dashboard
+    assert "2,500 left" in dashboard
     assert "Quickstart" not in dashboard
     assert 'class="activity-days"' not in dashboard
 
@@ -798,11 +799,11 @@ def test_dashboard_usage_warns_when_the_quota_is_reached(
         db.commit()
     dashboard = client.get("/dashboard").text
     assert 'title="42 metered requests"' in dashboard
-    assert "958 left" in dashboard
+    assert "2,458 left" in dashboard
     assert 'class="usage-progress"' in dashboard
 
     with app.state.db.session_factory() as db:
-        db.scalars(select(UsageDaily)).one().requests = 1_000
+        db.scalars(select(UsageDaily)).one().requests = 2_500
         db.commit()
     dashboard = client.get("/dashboard").text
     assert 'class="usage-progress usage-progress--warning"' in dashboard
@@ -1672,9 +1673,12 @@ def test_local_plan_switch_keeps_billing_period_and_existing_keys(
     with app.state.db.session_factory() as db:
         period_end = db.scalars(select(Organization.current_period_end)).one()
 
+    comparison = client.get("/dashboard?plans=1").text
+    assert "Predictable monthly allowances" in comparison
     for target, expected_limits in (
-        ("starter", ("1,000", "30", "1")),
-        ("pro", ("10,000", "120", "5")),
+        ("starter", ("2,500", "60", "1")),
+        ("pro", ("12,500", "300", "5")),
+        ("scale", ("50,000", "600", "10")),
     ):
         switched = client.post(
             "/billing/change-plan", data={"plan": target, "csrf_token": token}
@@ -1937,7 +1941,7 @@ def test_webhook_subscription_and_invoice_updates(app: Any, client: TestClient) 
         org = db.get(Organization, org_id)
         assert org is not None and org.plan == "pro"
     dashboard = client.get("/dashboard").text
-    assert "$19 / month" in dashboard and "10,000 left" in dashboard
+    assert "$80 / month" in dashboard and "12,500 left" in dashboard
     assert 'datetime="2027-01-01"' in dashboard
 
     failed = _event(
@@ -3092,7 +3096,7 @@ def _assert_quota_metrics(dashboard: str) -> None:
     assert "Current plan quota" in dashboard
     assert 'class="usage-split__month"' in dashboard
     assert "<strong>0</strong>" in dashboard
-    assert "/ 10,000 requests" in dashboard
+    assert "/ 12,500 requests" in dashboard
 
 
 def _assert_quota_history(dashboard: str) -> None:
@@ -3165,10 +3169,8 @@ def test_paid_plan_intent_survives_oauth_and_waits_for_confirmation(
     assert callback.status_code == 303
     assert callback.headers["location"] == "/dashboard?plans=1&plan=pro#plan-options"
     _assert_paid_confirmation(client.get(callback.headers["location"]).text, app)
-    signed_in = client.get("/login?plan=starter", follow_redirects=False)
-    assert (
-        signed_in.headers["location"] == "/dashboard?plans=1&plan=starter#plan-options"
-    )
+    signed_in = client.get("/login?plan=scale", follow_redirects=False)
+    assert signed_in.headers["location"] == "/dashboard?plans=1&plan=scale#plan-options"
 
 
 def test_current_paid_plan_does_not_prompt_another_purchase(

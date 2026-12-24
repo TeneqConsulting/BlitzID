@@ -160,11 +160,8 @@ for (;;) {
               <div class="ledger__doc">
                 <h3>Text, MRZ &amp; barcodes</h3>
                 <p>
-                  Printed text with confidence scores. ICAO TD1/TD2/TD3
-                  machine-readable zones are parsed field by field; check
-                  digits are validated during parsing, not returned as a
-                  separate block. PDF417/AAMVA records are decoded from US
-                  and Canadian license backs.
+                  Read printed text, validate ICAO MRZ fields, and decode
+                  PDF417/AAMVA license barcodes.
                 </p>
                 <ul class="ledger__types">
                   <li>ocr</li>
@@ -195,11 +192,9 @@ for (;;) {
               <div class="ledger__doc">
                 <h3>Face &amp; antispoof signals</h3>
                 <p>
-                  Face detection returns portraits, bounding boxes, landmarks,
-                  and confidence scores. Antispoof returns per-face live and
-                  spoof scores. One-to-one matching uses the separate
-                  <code class="inline-code">POST /v1/verify</code> endpoint.
-                  Liveness is a separate three-frame challenge.
+                  Get face landmarks, confidence, and antispoof scores.
+                  Matching uses <code class="inline-code">POST /v1/verify</code>;
+                  liveness uses a separate challenge.
                 </p>
                 <ul class="ledger__types">
                   <li>face</li>
@@ -251,10 +246,8 @@ for (;;) {
               <div class="ledger__doc">
                 <h3>Structured fields &amp; consistency checks</h3>
                 <p>
-                  Printed text becomes named fields. A consistency pass then
-                  compares printed fields with the MRZ and PDF417/AAMVA
-                  barcode. Advisory rows also compare the portrait with the
-                  document's age and sex fields.
+                  Turn text into named fields and compare printed, MRZ, and
+                  barcode values for inconsistencies.
                 </p>
                 <ul class="ledger__types">
                   <li>structured</li>
@@ -285,11 +278,8 @@ for (;;) {
               <div class="ledger__doc">
                 <h3>Tamper signals</h3>
                 <p>
-                  Optional advisory image checks: copy-move regions,
-                  multi-quality JPEG recompression (ELA), JPEG block-grid
-                  discontinuity, and editing-software metadata. They can miss
-                  edits or flag legitimate artwork, and they are not proof of
-                  forgery.
+                  Advisory copy-move, JPEG, and metadata signals may miss
+                  edits or flag legitimate images. They are not proof of forgery.
                 </p>
                 <ul class="ledger__types">
                   <li>forensics</li>
@@ -324,32 +314,22 @@ for (;;) {
                 <li>
                   <h3>Upload an image or PDF</h3>
                   <p>
-                    Send a multipart POST to
-                    <code class="inline-code">/v1/analyze</code> with the file
-                    as <code class="inline-code">image</code> and the analyses
-                    in <code class="inline-code">types</code>, for example
-                    <code class="inline-code">ocr,barcode</code>.
+                    POST the file and requested analyses to
+                    <code class="inline-code">/v1/analyze</code>.
                   </p>
                 </li>
                 <li>
                   <h3>Poll from your backend</h3>
                   <p>
-                    Take the <code class="inline-code">status_url</code> from the
-                    <code class="inline-code">202 Accepted</code> response. Poll it with
-                    GET, spacing out requests while the job is
-                    <code class="inline-code">queued</code> or
-                    <code class="inline-code">running</code>.
+                    Poll the returned <code class="inline-code">status_url</code>
+                    with spaced GET requests.
                   </p>
                 </li>
                 <li>
                   <h3>Save the first completed response</h3>
                   <p>
-                    Use one poller per job. The first read of
-                    <code class="inline-code">done</code> or
-                    <code class="inline-code">failed</code> consumes the result. Check
-                    each section for an <code class="inline-code">error</code>, even
-                    when <code class="inline-code">status</code> is
-                    <code class="inline-code">done</code>.
+                    Save the first completed response and check every section
+                    for errors.
                   </p>
                 </li>
               </ol>
@@ -423,32 +403,24 @@ for (;;) {
                 <li>
                   <strong>Hosted API</strong>
                   <p>
-                    Built-in OCR, MRZ, barcode, face, antispoof, and tamper-signal
-                    analyses run on BlitzID's hosted stack. Hosted structured
-                    extraction and consistency checks send extracted OCR text
-                    — not document images — to a model provider. Liveness runs
-                    as a separate three-frame challenge.
+                    Built-in and tamper-signal analyses run on BlitzID's hosted
+                    stack. Structured extraction and consistency checks send
+                    extracted OCR text—not document images—to a model provider.
                   </p>
                 </li>
                 <li>
                   <strong>Hosted retention</strong>
                   <p>
-                    Uploads and results sit in a RAM-only job store with
-                    Redis persistence off by default; the first read claims
-                    the result and unread results expire. Read the
-                    <a href="/privacy">Privacy Notice</a> for hosted
-                    retention, processors, and your rights.
+                    Results are read once and unread results expire. See the
+                    <a href="/privacy">Privacy Notice</a> for retention and processors.
                   </p>
                 </li>
                 <li>
                   <strong>Self-hosted API</strong>
                   <p>
-                    You run the stack, the built-in analyses run on your own
-                    CPU, and you choose any external model endpoint and
-                    tracing. The open-source API has no built-in auth — put
-                    it behind your own auth boundary. Hosted model
-                    configuration and tracing are not part of the open-source
-                    defaults.
+                    Run the analyses on your CPU and choose your model endpoint.
+                    The open-source API has no built-in auth; use your own
+                    auth boundary.
                   </p>
                 </li>
               </ul>
@@ -484,11 +456,10 @@ for (;;) {
       <section class="section section--soft" id="pricing" aria-labelledby="pricing-title">
         <div class="container">
           <div class="section-head">
-            <h2 id="pricing-title">Hosted plans</h2>
+            <h2 id="pricing-title">Efficient inference with predictable pricing</h2>
             <p>
-              In preview. Free includes {{ "{:,}".format(plans.free.request_quota) }}
-              requests/month, no card required. Paid plans are billed through
-              Stripe and can be canceled from the dashboard.
+              All plans include every analysis. Start with
+              {{ "{:,}".format(plans.free.request_quota) }} free requests; no card required.
             </p>
           </div>
 
@@ -501,8 +472,16 @@ for (;;) {
                 <li>{{ "{:,}".format(plan.request_quota) }} requests / month</li>
                 <li>{{ plan.requests_per_minute }} requests / minute</li>
                 <li>{{ plan.max_keys }} active API key{{ "" if plan.max_keys == 1 else "s" }}</li>
-                <li>Hosted dashboard and API docs</li>
-                <li>Email contact, best effort (no SLA)</li>
+                <li>All API analyses</li>
+                {% if plan_id == "free" %}
+                <li>No direct support</li>
+                {% elif plan_id == "starter" %}
+                <li>Email support</li>
+                {% elif plan_id == "pro" %}
+                <li>Scheduled calls support</li>
+                {% else %}
+                <li>Private Discord support</li>
+                {% endif %}
               </ul>
               {% if plan_id == "free" %}
               <a class="button button--primary button--block" href="{{ '/dashboard' if signed_in else '/login' }}">{{ "Open dashboard" if signed_in else "Get a free API key" }}</a>
@@ -512,18 +491,7 @@ for (;;) {
             </article>
             {% endfor %}
 
-            <article class="price-card price-card--enterprise">
-              <p class="price-card__tier">Enterprise</p>
-              <p class="price price--custom">Custom</p>
-              <ul class="price-card__features">
-                <li>Custom volume and limits agreed in writing</li>
-                <li>Deployment and access-control requirements scoped with sales</li>
-                <li>Service levels and support only under a separate signed agreement</li>
-              </ul>
-              <a class="button button--on-dark button--block" href="mailto:sales@teneq.co?subject=BlitzID%20Enterprise">Contact sales</a>
-            </article>
           </div>
-          <p class="pricing-note">When you rotate a key, the old key can keep working for up to 24 hours so you can update your clients.</p>
         </div>
       </section>
 
@@ -541,28 +509,17 @@ for (;;) {
               <details>
                 <summary>Which documents are supported?</summary>
                 <p>
-                  Printed text is read from photos of passports, ID cards,
-                  driver's licenses, and similar documents. MRZ parsing covers
-                  ICAO TD1/TD2/TD3 code strips, and barcode parsing covers
-                  PDF417/AAMVA fields on US and Canadian driver's-license
-                  backs. Structured extraction prompts are tuned for identity
-                  documents, code strips, and plates; other layouts return
-                  generic field names. The
-                  <a href="https://github.com/TeneqConsulting/BlitzID/blob/HEAD/docs/integration.md#4-read-everything-at-once">integration guide</a>
-                  has the per-document type table.
+                  Passports, ID cards, driver's licenses, ICAO MRZ, and
+                  PDF417/AAMVA barcodes. See the
+                  <a href="https://github.com/TeneqConsulting/BlitzID/blob/HEAD/docs/integration.md#4-read-everything-at-once">document support table</a>.
                 </p>
               </details>
               <details>
                 <summary>Can I try it before paying?</summary>
                 <p>
-                  Yes. Every account starts on the Free plan with
-                  {{ "{:,}".format(plans.free.request_quota) }} requests/month.
-                  No card required. Free includes 1 active API key (plus a
-                  24-hour rotation overlap for an old key); upgrade from the
-                  dashboard when you need more. You can also
-                  <a href="https://github.com/TeneqConsulting/BlitzID/blob/HEAD/docs/integration.md#run-the-stack">run the open-source API locally</a>
-                  without an account. The self-hosted API has no built-in auth;
-                  put it behind your own auth proxy if you expose it.
+                  Yes. Every account gets {{ "{:,}".format(plans.free.request_quota) }}
+                  free requests/month, no card required. You can also
+                  <a href="https://github.com/TeneqConsulting/BlitzID/blob/HEAD/docs/integration.md#run-the-stack">self-host the API</a>.
                 </p>
               </details>
               <details>
@@ -615,28 +572,6 @@ for (;;) {
                 </p>
               </details>
               <details>
-                <summary>How do I authenticate hosted requests?</summary>
-                <p>
-                  Create an API key in the dashboard and send
-                  <code class="inline-code">Authorization: Bearer &lt;key&gt;</code>.
-                  Self-hosted deployments have no built-in auth; put them behind
-                  your own auth proxy.
-                </p>
-              </details>
-              <details>
-                <summary>What happens when I hit a rate limit or quota?</summary>
-                <p>
-                  Requests over the per-minute rate get
-                  <code class="inline-code">429 rate_limited</code> with a
-                  <code class="inline-code">Retry-After</code> header. When the
-                  monthly quota is used, API calls get
-                  <code class="inline-code">429 quota_exceeded</code> until the
-                  next budget reset or a plan change raises the limit; the
-                  dashboard shows both the current-plan quota and calendar-month
-                  requests.
-                </p>
-              </details>
-              <details>
                 <summary>Can my company get an invoice?</summary>
                 <p>
                   Enter your company details at checkout, then download your subscription
@@ -652,17 +587,12 @@ for (;;) {
       <section class="final-cta" aria-labelledby="cta-title">
         <div class="container final-cta__inner">
           <div>
-            <h2 id="cta-title">Send your first document</h2>
-            <p>{{ "{:,}".format(plans.free.request_quota) }} requests/month. No card required. POST /v1/analyze &rarr; poll &rarr; JSON.</p>
+            <h2 id="cta-title">Need a custom Enterprise plan?</h2>
+            <p>Tell us your request volume, deployment, and retention requirements. We’ll scope a plan with you.</p>
           </div>
           <div class="actions">
-            <a class="button button--primary button--lg" href="{{ '/dashboard' if signed_in else '/login' }}">{{ "Open dashboard" if signed_in else "Get a free API key" }}</a>
-            <a class="button button--on-dark button--lg" href="/docs">Read the API docs</a>
+            <a class="button button--primary button--lg" href="mailto:sales@teneq.co?subject=BlitzID%20Enterprise">Contact sales</a>
           </div>
-          <p class="final-cta__selfhost">
-            Prefer to run it yourself?
-            <a href="https://github.com/TeneqConsulting/BlitzID/blob/HEAD/docs/integration.md#run-the-stack">Self-host the open-source API</a>.
-          </p>
         </div>
       </section>
     </main>

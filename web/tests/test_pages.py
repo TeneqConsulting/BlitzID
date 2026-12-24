@@ -21,7 +21,7 @@ def _assert_landing_hero(text: str) -> None:
     assert 'href="/login">Get a free API key</a>' in hero
     assert "Self-host the open-source API" in hero
     assert 'id="pricing"' in text
-    assert "100 requests/month. No card required." in text
+    assert "100 free requests/month, no card required" in " ".join(text.split())
     assert 'href="/privacy">Privacy</a>' in text
 
 
@@ -29,12 +29,40 @@ def _assert_landing_pricing(text: str) -> None:
     assert "$0 <span>/ month</span>" in text
     assert "100 requests / month" in text
     assert "1 active API key" in text
+    assert "$20 <span>/ month</span>" in text
+    assert "2,500 requests / month" in text
+    assert "60 requests / minute" in text
+    assert "$80 <span>/ month</span>" in text
+    assert "12,500 requests / month" in text
+    assert "300 requests / minute" in text
+    assert "$300 <span>/ month</span>" in text
+    assert "50,000 requests / month" in text
+    assert "600 requests / minute" in text
+    assert "10 active API keys" in text
+    assert "All API analyses included" not in text
+    assert text.count("All API analyses</li>") == 4
+    assert "Hosted dashboard and API docs" not in text
+    assert "No direct support" in text
+    assert "Email support" in text
+    assert "Scheduled calls support" in text
+    assert "Private Discord support" in text
+    assert "Efficient inference with predictable pricing" in text
+    assert "All plans include every analysis" in " ".join(text.split())
+    assert "Need a custom Enterprise plan?" in text
+    assert (
+        'class="button button--primary button--lg" '
+        'href="mailto:sales@teneq.co?subject=BlitzID%20Enterprise">Contact sales</a>'
+        in text
+    )
+    assert "price-card--enterprise" not in text
+    assert "Enterprise: contact sales" not in text
     assert "Unlimited volume" not in text
     assert "SSO/SAML" not in text
     assert "Priority email support" not in text
-    assert "upgrade from the dashboard" in " ".join(text.split())
+    assert "free requests/month, no card required" in " ".join(text.split())
     assert "/login?plan=starter" in text
     assert "/login?plan=pro" in text
+    assert "/login?plan=scale" in text
 
 
 def _assert_landing_data_claims(flat: str, text: str) -> None:
@@ -43,8 +71,8 @@ def _assert_landing_data_claims(flat: str, text: str) -> None:
     assert "warm CPU benchmark" in flat
     assert "warm laptop" not in flat
     assert (
-        "Hosted structured extraction and consistency checks send extracted "
-        "OCR text — not document images — to a model provider."
+        "Structured extraction and consistency checks send extracted OCR "
+        "text—not document images—to a model provider."
     ) in flat
     assert "POST /v1/verify" in text
     assert '"check_digits"' not in text
@@ -90,7 +118,8 @@ def _assert_landing_footer(text: str) -> None:
     assert '<svg viewBox="0 0 16 16"' in footer
     assert "Changelog" not in footer
     assert "© <span data-year>2026</span> Teneq Consulting LLC" in footer
-    assert "BlitzID™ is a trademark of Teneq Consulting LLC" in footer
+    assert "All rights reserved" not in footer
+    assert "trademark" not in footer
 
 
 def test_landing_renders(client: TestClient) -> None:

@@ -21,7 +21,7 @@ UNUSABLE_STATUSES: Final = frozenset(
 
 #: Plans a subscription can govern; anything else is an unknown billing
 #: state and blocks access until support resolves it.
-PLAN_NAMES: Final = frozenset({"free", "starter", "pro", "enterprise"})
+PLAN_NAMES: Final = frozenset({"free", "starter", "pro", "scale", "enterprise"})
 
 #: Slack for renewal events still in flight: Stripe delivers the
 #: updated subscription around the period boundary, so access must not

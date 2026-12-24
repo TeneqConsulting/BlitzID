@@ -129,6 +129,8 @@ def plan_for_price(price_id: str | None, settings: Settings) -> str | None:
         return "starter"
     if price_id and price_id == settings.stripe_price_pro:
         return "pro"
+    if price_id and price_id == settings.stripe_price_scale:
+        return "scale"
     return None
 
 
@@ -137,6 +139,7 @@ def price_for_plan(plan: str, settings: Settings) -> str:
     prices = {
         "starter": settings.stripe_price_starter,
         "pro": settings.stripe_price_pro,
+        "scale": settings.stripe_price_scale,
     }
     price = prices.get(plan)
     if not price:

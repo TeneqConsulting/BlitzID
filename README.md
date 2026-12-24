@@ -242,9 +242,12 @@ docker compose up -d --no-deps api redis
 curl http://localhost:8000/v1/health
 ```
 
-For local API development with hot reload, run
-`docker compose -f docker-compose.dev.yml up` (see
-[`docs/integration.md`](docs/integration.md)). For the website locally, see
+For full local hosted development with hot reload, run
+`docker compose -f docker-compose.dev.yml up --build`. This starts the website,
+PostgreSQL, Redis, migrations, models, and authenticated API with production-
+shaped quota enforcement (see [`docs/integration.md`](docs/integration.md)).
+Open the website at `http://localhost:8001` and API docs at
+`http://localhost:17800/docs`. For a direct-Uvicorn website with SQLite, see
 [`web/README.md`](web/README.md).
 
 **POST /v1/analyze** submits a job (`multipart/form-data`): an `image`

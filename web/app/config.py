@@ -30,6 +30,7 @@ class Settings:
     stripe_webhook_secret: str = ""
     stripe_price_starter: str = ""
     stripe_price_pro: str = ""
+    stripe_price_scale: str = ""
     local_billing: bool = False
     secure_cookies: bool = False
 
@@ -62,6 +63,7 @@ class Settings:
             stripe_webhook_secret=os.environ.get("STRIPE_WEBHOOK_SECRET", ""),
             stripe_price_starter=os.environ.get("STRIPE_PRICE_STARTER_MONTHLY", ""),
             stripe_price_pro=os.environ.get("STRIPE_PRICE_PRO_MONTHLY", ""),
+            stripe_price_scale=os.environ.get("STRIPE_PRICE_SCALE_MONTHLY", ""),
             local_billing=os.environ.get("BLITZID_WEB_LOCAL_BILLING", "")
             .strip()
             .lower()

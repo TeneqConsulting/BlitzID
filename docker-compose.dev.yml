@@ -1,54 +1,95 @@
-# Standalone local development stack: every feature on, code mounted, no
-# rebuilds. Run this file alone; never combine it with docker-compose.yml
-# (the deploy stack has its own names, ports, and volumes):
+# Full local hosted stack with hot reload, mirroring the production services.
 #
-#   docker compose -f docker-compose.dev.yml up
+#   docker compose -f docker-compose.dev.yml up --build
 #
-# For iterating locally: uvicorn reloads on edits under ./src, and every
-# feature is configured through the environment block below. All names
-# read from .env (compose interpolation and env_file both pick it up).
+# Website/login/dashboard: http://localhost:8001
+# API and OpenAPI docs:    http://localhost:17800/docs
+# Bundled LLM playground:  http://localhost:17847
 #
-# Feature checklist (curl http://localhost:17800/v1/health):
-#   face / verify   — always on (weights load/download into ./models at startup)
-#   attributes      — always on (FastFace downloads into ./models at startup)
-#   antispoof       — always on (MiniFASNet downloads into ./models at startup)
-#   ocr / mrz       — always on (RapidOCR weights download lazily on first OCR call)
-#   crop fallback   — DocAligner downloads into ./models only when
-#                     BLITZID_API_CROP_ALLOW_DOWNLOADS=1 (crop downloads
-#                     default off; pre-populate with scripts/download_models.py
-#                     to have it available immediately)
-#   structured      — the bundled local llama.cpp server (service `llm`)
-#                     by default; override with BLITZID_LLM_BASE_URL /
-#                     BLITZID_LLM_API_KEY / BLITZID_LLM_MODEL (vLLM,
-#                     router.requesty.ai, ...). Unset those in .env to
-#                     use the local model.
-#   consistency     — same config as structured
-#   forensics       — always on (classical tamper signals, no model)
-#   tracing         — needs the LANGFUSE_* trio (spans carry OCR text)
-# The `llm` service runs llama.cpp serving Qwythos-9B-v2 (MTP Q5_K_M),
-# non-thinking mode with greedy sampling, downloaded from Hugging Face
-# on first start into ./models/llm (persistent; gitignored). Playground /
-# web UI at http://localhost:17847, OpenAI-compatible endpoint at /v1.
-# CPU by default; for CUDA add the GPU override file:
-#   docker compose -f docker-compose.dev.yml -f docker-compose.gpu.yml up
-# To use a remote endpoint instead of the local service, point the
-# BLITZID_LLM_* vars in .env elsewhere and skip the local llama with
-# `docker compose ... up --no-deps api redis` (or stop the llm service;
-# the running api keeps serving).
-# The API's own OpenAPI docs need no config and are always on:
-# http://localhost:17800/docs (schema at /openapi.json).
+# The root .env supplies OAuth, Stripe, LLM, and local database credentials.
+# SQLite is a direct-Uvicorn default only: this stack uses PostgreSQL for both
+# the website and hosted API auth/quota enforcement, like production.
+# BLITZID_WEB_LOCAL_BILLING=1 enables no-charge local plan switching. Test
+# Google credentials use the local consent screen; no real Google account is
+# required. Do not combine this file with docker-compose.yml or the Coolify file.
+
+name: blitzid-dev
+
 services:
+  migrate:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    image: blitzid-web:dev
+    container_name: blitzid-dev-migrate
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:-blitzid-local-dev}@postgres:5432/${POSTGRES_DB:-blitzid}
+    volumes:
+      - ./web/app:/app/app
+      - ./web/migrations:/app/migrations
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    healthcheck:
+      disable: true
+
+  models:
+    build: .
+    image: blitzid:dev
+    container_name: blitzid-dev-models
+    command: ["python", "scripts/download_models.py", "--models-dir", "/models"]
+    environment:
+      BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
+    volumes:
+      - ./models:/models
+      - ./scripts:/app/scripts
+    restart: "no"
+    healthcheck:
+      disable: true
+
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    image: blitzid-web:dev
+    container_name: blitzid-dev-web
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:-blitzid-local-dev}@postgres:5432/${POSTGRES_DB:-blitzid}
+      REDIS_URL: redis://redis:6379/0
+      APP_BASE_URL: http://localhost:8001
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--reload"]
+    ports:
+      - "127.0.0.1:8001:8080"
+    volumes:
+      - ./web/app:/app/app
+      - ./web/migrations:/app/migrations
+      - blitzid_dev_logs:/var/log/blitzid
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+
   api:
     build: .
     image: blitzid:dev
-    container_name: blitzid-api
+    container_name: blitzid-dev-api
     hostname: blitzid
-    ports:
-      # Uncommon host port: 8000 is taken by unrelated local stacks
-      # (e.g. the `morphik` container). The container keeps 8000 so the
-      # image healthcheck and the deploy compose stay unchanged. Bound to
-      # loopback like the deploy stack: nothing here terminates TLS.
-      - "127.0.0.1:17800:8000"
     env_file:
       - path: .env
         required: false
@@ -57,17 +98,12 @@ services:
       BLITZID_MODELS_DIR: /models
       BLITZID_OCR_ENGINE: ${BLITZID_OCR_ENGINE:-auto}
       BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
-      # OpenAI-compatible chat endpoint for structured extraction and
-      # the consistency cross-check. Defaults to the bundled local
-      # llama.cpp server (service `llm`); anything set in .env wins.
       BLITZID_LLM_BASE_URL: ${BLITZID_LLM_BASE_URL:-http://llm:8080/v1}
       BLITZID_LLM_API_KEY: ${BLITZID_LLM_API_KEY:-local}
       BLITZID_LLM_MODEL: ${BLITZID_LLM_MODEL:-qwythos-9b-v2}
-      # Langfuse tracing of the LLM calls (off while unset).
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-}
-      # Queue knobs (defaults shown).
       BLITZID_API_MAX_UPLOAD_MB: ${BLITZID_API_MAX_UPLOAD_MB:-20}
       BLITZID_API_JOB_TTL_SECONDS: ${BLITZID_API_JOB_TTL_SECONDS:-900}
       BLITZID_API_MAX_QUEUED_JOBS: ${BLITZID_API_MAX_QUEUED_JOBS:-50}
@@ -77,111 +113,70 @@ services:
       BLITZID_API_JOB_LEASE_SECONDS: ${BLITZID_API_JOB_LEASE_SECONDS:-120}
       BLITZID_API_CV_THREADS: ${BLITZID_API_CV_THREADS:-8}
       BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE: ${BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE:-1200}
-    command:
-      ["uvicorn", "blitzid.api:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+      BLITZID_API_CROP_ALLOW_DOWNLOADS: ${BLITZID_API_CROP_ALLOW_DOWNLOADS:-0}
+      BLITZID_API_AUTH_REQUIRED: "1"
+      BLITZID_SAAS_DATABASE_URL: postgresql://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:-blitzid-local-dev}@postgres:5432/${POSTGRES_DB:-blitzid}
+    command: ["uvicorn", "blitzid.api:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    ports:
+      - "127.0.0.1:17800:8000"
     volumes:
-      # Hot code: the project is installed editable, so edits under
-      # ./src are picked up without rebuilding the image.
       - ./src:/app/src
-      # Smoke-test fixtures and scripts (api_smoke / structurize_smoke /
-      # verify_smoke) run inside the api container against the local llm
-      # service and the weights in the mounted ./models:
-      #   docker compose -f docker-compose.dev.yml exec api \
-      #     python scripts/api_smoke.py
       - ./images:/app/images
       - ./scripts:/app/scripts
-      # Share one weight cache with the host: the image ships no weights.
-      # On a fresh ./models, API startup downloads the face/verifier/
-      # attributes/antispoof weights (start_period covers it); RapidOCR
-      # weights download lazily on the first OCR call; DocAligner downloads
-      # only when BLITZID_API_CROP_ALLOW_DOWNLOADS=1 (crop downloads
-      # default off). Run scripts/download_models.py into ./models to
-      # pre-populate everything. Local host weights stay gitignored.
       - ./models:/models
+      - blitzid_dev_logs:/var/log/blitzid
     depends_on:
       redis:
         condition: service_healthy
       llm:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      models:
+        condition: service_completed_successfully
     healthcheck:
-      test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/v1/health', timeout=3).status == 200 else 1)",
-        ]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v1/health', timeout=3)"]
       interval: 30s
       timeout: 5s
       start_period: 180s
       retries: 3
+    restart: unless-stopped
+
   llm:
-    # llama.cpp server serving the Qwythos-9B-v2 MTP Q5_K_M GGUF (CPU
-    # image; the GPU override swaps to the CUDA build). The model is
-    # downloaded from Hugging Face on first start into the ./models/llm
-    # bind mount and reused on later starts (no re-download once the
-    # file exists).
     image: ghcr.io/ggml-org/llama.cpp:server
-    container_name: blitzid-llm
+    container_name: blitzid-dev-llm
     hostname: llm
     ports:
-      # Uncommon host port to avoid clashes with the usual 8080 users;
-      # the container keeps the image default so its image healthcheck
-      # (curl on 8080) stays valid. Loopback only.
       - "127.0.0.1:17847:8080"
     environment:
-      # Qwythos-9B-v2, MTP Q5_K_M. Qwen3.5-based reasoning model run in
-      # non-thinking mode (REASONING=off) so it answers directly; greedy
-      # (temp 0) is explicitly safe per the card and is the only setting
-      # that keeps every strict smoke assert green (Granite 4.2-8B in
-      # greedy non-thinking mode regressed 4 fields, so it was dropped).
-      # MTP speculative decoding uses the native multi-token head.
-      # --hf-repo/--hf-file resolve the model from the persistent HF
-      # cache mounted at /root/.cache/huggingface (no -m needed).
       LLAMA_ARG_HF_REPO: empero-ai/Qwythos-9B-v2-GGUF
       LLAMA_ARG_HF_FILE: Qwythos-9B-v2-MTP-Q5_K_M.gguf
-      # Skip the model's vision projector (text-only extraction path).
       LLAMA_ARG_MMPROJ_AUTO: "0"
-      # CPU-only: the server image has no CUDA build, 0 is explicit
-      # (the GPU override sets it to 99).
       LLAMA_ARG_N_GPU_LAYERS: "0"
       LLAMA_ARG_CTX_SIZE: "16384"
-      # Deterministic extraction sampling (greedy); top_p/top_k kept per
-      # the card but inert under temp 0.
       LLAMA_ARG_TEMPERATURE: "0"
       LLAMA_ARG_TOP_P: "0.95"
       LLAMA_ARG_TOP_K: "20"
       LLAMA_ARG_N_PREDICT: "2048"
-      # MTP speculative decoding, per the card: draft 6 tokens per step.
       LLAMA_ARG_SPEC_TYPE: draft-mtp
       LLAMA_ARG_SPEC_DRAFT_N_MAX: "6"
-      # Qwythos is a reasoning model: `auto` spends the whole budget on
-      # a thinking trace and returns empty content. Extraction needs the
-      # answer, not the chain of thought.
       LLAMA_ARG_REASONING: "off"
       LLAMA_ARG_THREADS: "16"
-      # Stable name served via /v1/models and expected by BLITZID_LLM_MODEL.
       LLAMA_ARG_ALIAS: qwythos-9b-v2
-      # The image already sets LLAMA_ARG_HOST=0.0.0.0 and port 8080.
     volumes:
-      # The HF model cache (blobs + snapshots) persists in ./models/llm;
-      # --hf-repo/--hf-file resolve from it, so a recreate never
-      # re-downloads the model. Gitignored.
       - ./models/llm:/root/.cache/huggingface
     restart: unless-stopped
     healthcheck:
-      # Same probe the image bakes in; redeclared only to give the first
-      # start (download + load) a generous start_period.
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
       start_period: 120s
       retries: 30
+
   redis:
     image: redis:8-alpine
-    container_name: blitzid-redis
+    container_name: blitzid-dev-redis
     hostname: redis
-    # Persistence off: jobs live in RAM only — nothing ever reaches disk.
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     restart: unless-stopped
     healthcheck:
@@ -189,3 +184,33 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: blitzid-dev-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-blitzid}
+      POSTGRES_USER: ${POSTGRES_USER:-blitzid}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-blitzid-local-dev}
+    volumes:
+      - blitzid_dev_pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  logs:
+    image: alpine:3.20
+    container_name: blitzid-dev-logs
+    command: ["sh", "-c", "while true; do find /var/log/blitzid -type f -mmin +19800 -delete; sleep 3600; done"]
+    volumes:
+      - blitzid_dev_logs:/var/log/blitzid
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+
+volumes:
+  blitzid_dev_pgdata:
+  blitzid_dev_logs:

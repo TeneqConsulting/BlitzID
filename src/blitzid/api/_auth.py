@@ -19,6 +19,7 @@ import hmac
 import importlib
 import json
 import logging
+import secrets
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, cast
 
@@ -36,6 +37,9 @@ _KEY_PREFIX = "blz_live_"
 #: lookups (overridable via ``BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE``).
 _MISS_CACHE_SECONDS = 30
 _DEFAULT_LOOKUP_LIMIT_PER_MINUTE = 1200
+_QUOTA_RESERVATION_SECONDS = 15 * 60
+_QUOTA_COUNTER_TTL_SECONDS = 35 * 24 * 3600
+_QUOTA_TRANSACTION_ATTEMPTS = 16
 
 #: Redis set of live key prefixes, maintained by the dashboard on key
 #: create/revoke/delete and replaced atomically from the database at
@@ -51,8 +55,9 @@ _KNOWN_PREFIXES_READY_KEY = "keyprefixes:ready"
 #: unlimited). Enforced here; mirrored for display by the web dashboard.
 PLAN_LIMITS: dict[str, tuple[int | None, int | None]] = {
     "free": (100, 10),
-    "starter": (1_000, 30),
-    "pro": (10_000, 120),
+    "starter": (2_500, 60),
+    "pro": (12_500, 300),
+    "scale": (50_000, 600),
     "enterprise": (None, None),
 }
 
@@ -315,7 +320,7 @@ class PostgresApiAuth:
         authorization: str | None,
         charge_quota: bool = True,
         charge_rate: bool = True,
-    ) -> tuple[dict[str, Any], datetime] | None:
+    ) -> tuple[dict[str, Any], datetime, str | None] | None:
         """Authenticate a key and enforce plan, rate, and quota limits.
 
         Args:
@@ -328,8 +333,9 @@ class PostgresApiAuth:
                 does not consume a key's rate budget.
 
         Returns:
-            The cached key record and request time when the key is valid,
-            so the caller can record usage after the response.
+            The cached key record, request time, and an optional quota
+            reservation token. Successful metered responses complete the
+            reservation; unsuccessful responses release it.
 
         Raises:
             SaasError: ``401`` invalid key, ``403`` no active plan,
@@ -359,8 +365,8 @@ class PostgresApiAuth:
             quota = None
         if not charge_rate:
             per_minute = None
-        self._enforce_limits(record, quota, per_minute, now)
-        return record, now
+        reservation = self._enforce_limits(record, quota, per_minute, now)
+        return record, now, reservation
 
     def _resolve_record(self, prefix: str, now: datetime) -> dict[str, Any]:
         """Return the cached key record, looking it up once on a miss.
@@ -509,7 +515,7 @@ class PostgresApiAuth:
         quota: int | None,
         per_minute: int | None,
         now: datetime,
-    ) -> None:
+    ) -> str | None:
         org_id = str(record["org_id"])
         try:
             if per_minute is not None:
@@ -529,18 +535,8 @@ class PostgresApiAuth:
                         org_id=org_id,
                     )
             if quota is not None:
-                used = self._quota_used(org_id, now, record)
-                if used >= quota:
-                    next_month = (now.replace(day=1) + timedelta(days=32)).replace(
-                        day=1
-                    )
-                    raise SaasError(
-                        429,
-                        "quota_exceeded",
-                        "Monthly request limit reached.",
-                        retry_after=max(1, int((next_month - now).total_seconds())),
-                        org_id=org_id,
-                    )
+                return self._reserve_quota(record, quota, now)
+            return None
         except redis.RedisError as exc:
             _LOG.error("rate limiting unavailable: %s", exc)
             raise SaasError(
@@ -561,13 +557,10 @@ class PostgresApiAuth:
         )
         return f"quota:{org_id}:{now:%Y%m}:{window}"
 
-    def _quota_used(self, org_id: str, now: datetime, record: dict[str, Any]) -> int:
-        """Current plan budget's counter, seeded once from persisted usage."""
+    def _reserve_quota(self, record: dict[str, Any], quota: int, now: datetime) -> str:
+        """Reserve one slot atomically, including other in-flight requests."""
+        org_id = str(record["org_id"])
         since = _budget_since(record, now)
-        key = self._quota_key(org_id, now, _budget_anchor(record, now))
-        raw = self._redis.get(key)
-        if raw is not None:
-            return int(raw)
         month_total, after_window = self._usage_counts(org_id, now, since)
         persisted = _budget_used(
             month_total,
@@ -577,20 +570,79 @@ class PostgresApiAuth:
             since,
             now,
         )
-        self._redis.set(key, persisted, ex=35 * 24 * 3600, nx=True)
-        raw = self._redis.get(key)
-        return int(raw if raw is not None else persisted)
-
-    def _increment_quota(
-        self, org_id: str, now: datetime, anchor: datetime | None
-    ) -> None:
-        """Count one successful metered request in the plan's quota budget."""
+        anchor = _budget_anchor(record, now)
         key = self._quota_key(org_id, now, anchor)
+        reservation_key = f"{key}:reservations"
+        token = secrets.token_urlsafe(24)
+        self._redis.zremrangebyscore(reservation_key, "-inf", int(now.timestamp()))
+        for _attempt in range(_QUOTA_TRANSACTION_ATTEMPTS):
+            try:
+                with self._redis.pipeline() as pipe:
+                    # redis-py's transaction watch is untyped at this boundary.
+                    pipe.watch(key, reservation_key)  # type: ignore[no-untyped-call]
+                    current = max(int(pipe.get(key) or 0), persisted)
+                    reserved = pipe.zcard(reservation_key)
+                    if current + reserved >= quota:
+                        pipe.unwatch()
+                        break
+                    pipe.multi()
+                    pipe.set(key, current, ex=_QUOTA_COUNTER_TTL_SECONDS)
+                    pipe.zadd(
+                        reservation_key,
+                        {token: int(now.timestamp()) + _QUOTA_RESERVATION_SECONDS},
+                    )
+                    pipe.expire(reservation_key, _QUOTA_COUNTER_TTL_SECONDS)
+                    pipe.execute()
+                    return token
+            except redis.WatchError:
+                continue
+        else:
+            raise redis.RedisError("quota reservation contention")
+        next_month = (now.replace(day=1) + timedelta(days=32)).replace(day=1)
+        raise SaasError(
+            429,
+            "quota_exceeded",
+            "Monthly request limit reached.",
+            retry_after=max(1, int((next_month - now).total_seconds())),
+            org_id=org_id,
+        )
+
+    def complete_quota_reservation(
+        self, record: dict[str, Any], now: datetime, token: str
+    ) -> None:
+        """Turn a successful request's reservation into persisted usage."""
+        org_id = str(record["org_id"])
+        key = self._quota_key(org_id, now, _budget_anchor(record, now))
+        reservation_key = f"{key}:reservations"
         try:
-            if self._redis.exists(key):
-                self._redis.incr(key)
+            for _attempt in range(_QUOTA_TRANSACTION_ATTEMPTS):
+                try:
+                    with self._redis.pipeline() as pipe:
+                        # redis-py's transaction watch is untyped at this boundary.
+                        pipe.watch(reservation_key)  # type: ignore[no-untyped-call]
+                        if pipe.zscore(reservation_key, token) is None:
+                            pipe.unwatch()
+                            return
+                        pipe.multi()
+                        pipe.zrem(reservation_key, token)
+                        pipe.incr(key)
+                        pipe.execute()
+                        return
+                except redis.WatchError:
+                    continue
+            raise redis.RedisError("quota completion contention")
         except redis.RedisError as exc:
-            _LOG.warning("quota counter increment failed: %s", exc)
+            _LOG.warning("quota reservation completion failed: %s", exc)
+
+    def release_quota_reservation(
+        self, record: dict[str, Any], now: datetime, token: str
+    ) -> None:
+        """Release an unsuccessful request's reservation."""
+        key = self._quota_key(str(record["org_id"]), now, _budget_anchor(record, now))
+        try:
+            self._redis.zrem(f"{key}:reservations", token)
+        except redis.RedisError as exc:
+            _LOG.warning("quota reservation release failed: %s", exc)
 
     def _usage_counts(self, org_id: str, now: datetime, since: date) -> tuple[int, int]:
         """Month and post-window request counts used to seed the budget."""
@@ -650,7 +702,6 @@ class PostgresApiAuth:
                 )
         except Exception as exc:
             _LOG.warning("usage recording failed: %s", exc)
-        self._increment_quota(str(record["org_id"]), now, _budget_anchor(record, now))
         if not endpoint:
             return
         try:
@@ -734,13 +785,13 @@ def require_api_key(
         raise SaasError(
             503, "auth_unavailable", "Authentication is temporarily unavailable."
         )
-    record, now = usage
+    record, now, reservation = usage
+    if metered:
+        request.state.metering = (resolver, record, now, endpoint, reservation)
     org = str(record.get("org_id") or "")
     if not org:
         raise SaasError(
             503, "auth_unavailable", "Authentication is temporarily unavailable."
         )
-    if metered:
-        request.state.metering = (resolver, record, now, endpoint)
     request.state.activity_org = org
     return org

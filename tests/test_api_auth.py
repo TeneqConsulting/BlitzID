@@ -6,6 +6,7 @@ import importlib.util
 import sys
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -20,7 +21,7 @@ from fastapi.testclient import TestClient
 from test_api import MemoryJobStore, _stub_engines, _tiny_image_bytes
 
 from blitzid.api import _auth
-from blitzid.api._activity import build_activity_sink
+from blitzid.api._activity import _record_metering, build_activity_sink
 from blitzid.api._app import create_app
 from blitzid.api._auth import (
     PLAN_LIMITS,
@@ -50,7 +51,7 @@ class FakeAuth:
         authorization: str | None,
         charge_quota: bool = True,
         charge_rate: bool = True,
-    ) -> tuple[dict[str, Any], datetime]:
+    ) -> tuple[dict[str, Any], datetime, None]:
         self.charge_flags.append(charge_quota)
         self.rate_flags.append(charge_rate)
         if self.error is not None:
@@ -60,6 +61,7 @@ class FakeAuth:
         return (
             {"key_id": "key-id", "org_id": "org-test"},
             datetime(2027, 1, 1, tzinfo=UTC),
+            None,
         )
 
     def record_usage(
@@ -251,12 +253,13 @@ class UsageFakeAuth(FakeAuth):
         authorization: str | None,
         charge_quota: bool = True,
         charge_rate: bool = True,
-    ) -> tuple[dict[str, Any], datetime]:
+    ) -> tuple[dict[str, Any], datetime, None]:
         self.charge_flags.append(charge_quota)
         self.rate_flags.append(charge_rate)
         return (
             {"key_id": "key_id", "org_id": "org-test"},
             datetime(2027, 1, 1, tzinfo=UTC),
+            None,
         )
 
     def record_usage(
@@ -671,7 +674,7 @@ def test_ended_subscription_serves_at_free_limits(
     monkeypatch.setattr(
         resolver, "_usage_counts", lambda _org_id, _now, _since: (100, 100)
     )
-    # The free floor enforces Free's quota (100), not Starter's (1000):
+    # The free floor enforces Free's quota (100), not Starter's (2500):
     # usage under the ended paid plan does not stretch the free budget.
     with pytest.raises(SaasError) as exc:
         resolver.authenticate_and_enforce(VALID_KEY)
@@ -837,12 +840,16 @@ def test_quota_seeds_without_incrementing_and_charges_after_success(
     monkeypatch.setattr(resolver, "_usage_counts", lambda org_id, now, since: (42, 42))
     now = datetime(2027, 1, 5, tzinfo=UTC)
     record = {"key_id": "key-1", "org_id": "org-1"}
-    resolver._enforce_limits(record, quota=50, per_minute=None, now=now)
-    assert resolver._redis.get("quota:org-1:202701:00010101") == "42"
-    resolver._enforce_limits(record, quota=50, per_minute=None, now=now)
-    assert resolver._redis.get("quota:org-1:202701:00010101") == "42"
-    resolver._increment_quota("org-1", now, None)
+    first = resolver._enforce_limits(record, quota=50, per_minute=None, now=now)
+    second = resolver._enforce_limits(record, quota=50, per_minute=None, now=now)
+    reservations = "quota:org-1:202701:00010101:reservations"
+    assert resolver._redis.zcard(reservations) == 2
+
+    assert first is not None and second is not None
+    resolver.complete_quota_reservation(record, now, first)
     assert resolver._redis.get("quota:org-1:202701:00010101") == "43"
+    resolver.release_quota_reservation(record, now, second)
+    assert resolver._redis.zcard(reservations) == 0
 
     # A plan change opens a fresh budget window seeded after the
     # baseline: usage metered under the previous plan does not consume
@@ -859,23 +866,144 @@ def test_quota_seeds_without_incrementing_and_charges_after_success(
         resolver._enforce_limits(record, quota=43, per_minute=None, now=now)
     assert exc.value.code == "quota_exceeded"
 
-    monkeypatch.setattr(resolver, "_usage_counts", lambda org_id, now, since: (0, 0))
-    resolver._enforce_limits(
-        {"key_id": "key-2", "org_id": "org-2"},
-        quota=1,
-        per_minute=None,
-        now=now,
-    )
-    assert resolver._redis.get("quota:org-2:202701:00010101") == "0"
     monkeypatch.setattr(resolver, "_usage_counts", lambda org_id, now, since: (1, 1))
     with pytest.raises(SaasError) as exc:
-        resolver._enforce_limits(
-            {"key_id": "key-3", "org_id": "org-3"},
-            quota=1,
-            per_minute=None,
-            now=now,
-        )
+        resolver._enforce_limits(record, quota=1, per_minute=None, now=now)
     assert exc.value.code == "quota_exceeded"
+
+
+def test_quota_reservations_are_atomic_under_concurrency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(resolver, "_usage_counts", lambda org_id, now, since: (0, 0))
+    now = datetime(2027, 1, 5, tzinfo=UTC)
+    record = {"key_id": "key-1", "org_id": "org-1"}
+
+    def reserve() -> str | None:
+        try:
+            return resolver._enforce_limits(record, quota=5, per_minute=None, now=now)
+        except SaasError as exc:
+            assert exc.code == "quota_exceeded"
+            return None
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        tokens = list(pool.map(lambda _index: reserve(), range(20)))
+    admitted = [token for token in tokens if token is not None]
+    assert len(admitted) == 5
+    assert resolver._redis.zcard("quota:org-1:202701:00010101:reservations") == 5
+
+    for token in admitted:
+        resolver.complete_quota_reservation(record, now, token)
+    assert resolver._redis.get("quota:org-1:202701:00010101") == "5"
+    assert resolver._redis.zcard("quota:org-1:202701:00010101:reservations") == 0
+    with pytest.raises(SaasError, match="Monthly request limit reached"):
+        resolver._enforce_limits(record, quota=5, per_minute=None, now=now)
+
+
+def test_quota_reconciles_a_stale_redis_counter_with_persisted_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    usage = 40
+    monkeypatch.setattr(
+        resolver, "_usage_counts", lambda org_id, now, since: (usage, usage)
+    )
+    now = datetime(2027, 1, 5, tzinfo=UTC)
+    record = {"key_id": "key-1", "org_id": "org-1"}
+    token = resolver._enforce_limits(record, quota=50, per_minute=None, now=now)
+    assert token is not None
+    resolver.complete_quota_reservation(record, now, token)
+    resolver.complete_quota_reservation(record, now, token)
+    assert resolver._redis.get("quota:org-1:202701:00010101") == "41"
+
+    usage = 41
+    resolver._redis.set("quota:org-1:202701:00010101", 40)
+    replacement = resolver._enforce_limits(record, quota=42, per_minute=None, now=now)
+    assert replacement is not None
+    assert resolver._redis.get("quota:org-1:202701:00010101") == "41"
+    with pytest.raises(SaasError) as exc:
+        resolver._enforce_limits(record, quota=42, per_minute=None, now=now)
+    assert exc.value.code == "quota_exceeded"
+
+
+def test_abandoned_reservation_expires_and_persisted_usage_still_closes_quota(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = fakeredis.FakeRedis(decode_responses=True)
+    usage = 0
+    monkeypatch.setattr(
+        resolver, "_usage_counts", lambda org_id, now, since: (usage, usage)
+    )
+    now = datetime(2027, 1, 5, tzinfo=UTC)
+    record = {"key_id": "key-1", "org_id": "org-1"}
+    token = resolver._enforce_limits(record, quota=1, per_minute=None, now=now)
+    assert token is not None
+
+    usage = 1
+    with pytest.raises(SaasError) as exc:
+        resolver._enforce_limits(record, quota=1, per_minute=None, now=now)
+    assert exc.value.code == "quota_exceeded"
+
+    expired = now + timedelta(minutes=16)
+    with pytest.raises(SaasError) as exc:
+        resolver._enforce_limits(record, quota=1, per_minute=None, now=expired)
+    assert exc.value.code == "quota_exceeded"
+    assert resolver._redis.zcard("quota:org-1:202701:00010101:reservations") == 0
+
+
+def test_unsuccessful_response_releases_its_quota_reservation() -> None:
+    class Resolver:
+        def __init__(self) -> None:
+            self.released: list[str] = []
+
+        def release_quota_reservation(
+            self, record: dict[str, Any], now: datetime, token: str
+        ) -> None:
+            self.released.append(token)
+
+    resolver = Resolver()
+    record = {"key_id": "key-1", "org_id": "org-1"}
+    now = datetime(2027, 1, 5, tzinfo=UTC)
+    scope = {
+        "state": {
+            "metering": (resolver, record, now, "/v1/analyze", "reservation-token")
+        }
+    }
+    _record_metering(scope, 422)
+    assert resolver.released == ["reservation-token"]
+
+
+def test_successful_response_completes_its_quota_reservation() -> None:
+    class Resolver:
+        def __init__(self) -> None:
+            self.recorded = False
+            self.completed: list[str] = []
+
+        def record_usage(
+            self, record: dict[str, Any], now: datetime, endpoint: str = ""
+        ) -> None:
+            self.recorded = True
+
+        def complete_quota_reservation(
+            self, record: dict[str, Any], now: datetime, token: str
+        ) -> None:
+            self.completed.append(token)
+
+    resolver = Resolver()
+    record = {"key_id": "key-1", "org_id": "org-1"}
+    now = datetime(2027, 1, 5, tzinfo=UTC)
+    scope = {
+        "state": {
+            "metering": (resolver, record, now, "/v1/analyze", "reservation-token")
+        }
+    }
+    _record_metering(scope, 202)
+    assert resolver.recorded
+    assert resolver.completed == ["reservation-token"]
 
 
 def test_quota_budget_separates_same_day_plan_changes(
@@ -959,8 +1087,8 @@ def test_key_record_without_an_organization_fails_closed(
             authorization: str | None,
             charge_quota: bool = True,
             charge_rate: bool = True,
-        ) -> tuple[dict[str, Any], datetime]:
-            return {"key_id": "key-id"}, datetime(2027, 1, 1, tzinfo=UTC)
+        ) -> tuple[dict[str, Any], datetime, None]:
+            return {"key_id": "key-id"}, datetime(2027, 1, 1, tzinfo=UTC), None
 
     auth_client.app.state.api_auth = OrglessAuth()
     response = auth_client.post("/v1/analyze", headers={"Authorization": VALID_KEY})
@@ -982,13 +1110,14 @@ class OrgFakeAuth:
         authorization: str | None,
         charge_quota: bool = True,
         charge_rate: bool = True,
-    ) -> tuple[dict[str, Any], datetime]:
+    ) -> tuple[dict[str, Any], datetime, None]:
         org = self._ORG_BY_KEY.get(authorization or "")
         if org is None:
             raise SaasError(401, "invalid_api_key", "Invalid API key.")
         return (
             {"key_id": "key-id", "org_id": org},
             datetime(2027, 1, 1, tzinfo=UTC),
+            None,
         )
 
     def record_usage(

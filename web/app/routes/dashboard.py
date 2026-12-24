@@ -66,7 +66,7 @@ _ERRORS = {
         "under API keys), or compare plans for a higher limit."
     ),
     "notfound": "That API key no longer exists.",
-    "choose-plan": "Choose Starter or Pro to continue.",
+    "choose-plan": "Choose a paid plan to continue.",
     "already": "You already have a subscription. See Current plan for your options.",
     "checkout": "Checkout could not be started. Try again or contact support.",
     "portal": "Stripe billing could not be opened. Try again or contact support.",

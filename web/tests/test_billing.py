@@ -24,7 +24,11 @@ from app.models import ApiKey, Organization, UsageDaily, User, aware_utc
 _CLOSED = ("canceled", "incomplete", "incomplete_expired")
 _UNUSABLE = (*_CLOSED, "unpaid")
 
-_SETTINGS = Settings(stripe_price_starter="price_starter", stripe_price_pro="price_pro")
+_SETTINGS = Settings(
+    stripe_price_starter="price_starter",
+    stripe_price_pro="price_pro",
+    stripe_price_scale="price_scale",
+)
 
 
 @pytest.fixture
@@ -125,12 +129,16 @@ def test_unusable_subscription_keeps_enterprise_plans(db: Session, status: str) 
 
 
 @pytest.mark.parametrize("status", ("active", "trialing", "past_due"))
+@pytest.mark.parametrize(
+    ("plan", "price_id"),
+    [("starter", "price_starter"), ("pro", "price_pro"), ("scale", "price_scale")],
+)
 def test_usable_subscription_still_maps_the_price_to_a_plan(
-    db: Session, status: str
+    db: Session, status: str, plan: str, price_id: str
 ) -> None:
     org = _org(db, plan="free", subscription_status="free")
-    apply_subscription(db, org, _snapshot(status, "price_starter"), _SETTINGS)
-    assert (org.plan, org.subscription_status) == ("starter", status)
+    apply_subscription(db, org, _snapshot(status, price_id), _SETTINGS)
+    assert (org.plan, org.subscription_status) == (plan, status)
 
 
 def test_assign_plan_stamps_a_fresh_budget_base(

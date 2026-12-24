@@ -285,7 +285,8 @@
             </article>
             {% endfor %}
           </div>
-           {% if plan_name == "pro" %}
+            <p class="app-note">Predictable monthly allowances include every hosted API analysis. Choose a plan by request volume, rate limit, and key count.</p>
+            {% if plan_name in ("pro", "scale") %}
            <p class="app-note">Switching plans resets your quota, not your keys or history.</p>
           {% elif comparing_plans %}
           <p class="app-note">Need Enterprise? <a href="mailto:sales@teneq.co?subject=BlitzID%20Enterprise">Contact sales</a>.</p>

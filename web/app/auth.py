@@ -8,7 +8,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
-from authlib.integrations.starlette_client import OAuth  # type: ignore[import-untyped]
+from authlib.integrations.starlette_client import OAuth
 from fastapi import HTTPException, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -27,12 +27,12 @@ _SESSION_PLAN_INTENT = "plan_intent"
 CSRF_ERROR = "Invalid or missing CSRF token."
 
 #: Version recorded on accounts accepting the published Terms of Service.
-TERMS_VERSION = "2026-12-24"
+TERMS_VERSION = "2026-12-24.2"
 #: Human-readable date shown next to the version on sign-in and /terms.
 TERMS_UPDATED = "24 December 2026"
 
 #: Plans a landing-page intent may carry through OAuth into the dashboard.
-PAID_PLAN_INTENTS = frozenset({"starter", "pro"})
+PAID_PLAN_INTENTS = frozenset({"starter", "pro", "scale"})
 
 
 class AuthError(RuntimeError):
@@ -206,7 +206,7 @@ def sign_out_session(request: Request) -> None:
 
 
 def set_plan_intent(request: Request, plan: str | None) -> str | None:
-    """Remember a Starter/Pro selection across the OAuth round trip."""
+    """Remember a paid-plan selection across the OAuth round trip."""
     if plan in PAID_PLAN_INTENTS:
         request.session[_SESSION_PLAN_INTENT] = plan
         return plan

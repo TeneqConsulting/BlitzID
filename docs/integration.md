@@ -89,11 +89,19 @@ docker compose run --rm models
 docker compose up -d --no-deps api redis
 curl http://localhost:8000/v1/health
 
-# local iteration: standalone dev stack (do not combine with
+# local iteration: full hosted dev stack (do not combine with
 # docker-compose.yml), hot code, --reload on edits under ./src
-docker compose -f docker-compose.dev.yml up
+# Website: http://localhost:8001
+# API docs: http://localhost:17800/docs
+docker compose -f docker-compose.dev.yml up --build
 curl http://localhost:17800/v1/health
 ```
+
+The development Compose file runs the full hosted application: website,
+PostgreSQL migrations and auth storage, Redis, models, and the API. It uses
+PostgreSQL for the website instead of the direct-Uvicorn SQLite default and
+sets `BLITZID_API_AUTH_REQUIRED=1`, so local key and quota behavior matches
+production. The website is on port 8001 and the API on port 17800.
 
 The API image ships code and dependencies only, never model weights: a
 Compose one-shot `models` service downloads them into the

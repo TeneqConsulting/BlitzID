@@ -58,14 +58,27 @@ def _assert_privacy_processing(text: str) -> None:
     assert "Retention and destruction schedule" in text
     assert "deleted after 7 days" in text
     assert "Tamper signals" in text
+    assert "private Discord" in text
+    assert "do not send document images" in text
 
 
 def _assert_terms_pricing(text: str) -> None:
     assert "Free — $0/month" in text
     assert "100 requests per month" in text
     assert "no free tier" not in text.lower()
-    assert "$5/month" in text
-    assert "$19/month" in text
+    assert "Starter — $20/month" in text
+    assert "2,500 requests per month" in text
+    assert "60 requests per minute" in text
+    assert "Pro — $80/month" in text
+    assert "12,500 requests per month" in text
+    assert "300 requests per minute" in text
+    assert "Scale — $300/month" in text
+    assert "50,000 requests per month" in text
+    assert "600 requests per minute" in text
+    assert "Every hosted plan includes all API analyses" in text
+    assert "Scale includes" in text
+    assert "private Discord support channel" in text
+    assert "no service-level commitment" in text
 
 
 def _assert_terms_claims(text: str) -> None:
