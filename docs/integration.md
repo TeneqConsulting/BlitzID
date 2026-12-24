@@ -151,6 +151,7 @@ for the Coolify settings and the required release tag.
 | `BLITZID_API_JOB_LEASE_SECONDS` | no (120) | crash-recovery lease |
 | `BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE` | no (1200) | shared per-minute cap on cache-miss API-key lookups |
 | `BLITZID_API_CROP_ALLOW_DOWNLOADS` | no (0) | allow `/v1/crop` to fetch the DocAligner fallback into the writable models volume at request time; off by default because Compose's `models` service pre-populates it, and a missing volume returns `503` |
+| `BLITZID_API_HEALTH_REQUIRE_ENGINES` | no (empty) | comma-separated model flags (`face`, `verify`, `attributes`, `antispoof`, `ocr`, `mrz`, `barcode`, `structured`) that must be available for `/v1/health` to return `200`; empty keeps missing engines at `200`, while the Coolify stack gates on the core engines |
 | `BLITZID_MODELS_DIR` | no (`/models`) | where the models volume is mounted read-write (populated by the Compose `models` service) |
 | `BLITZID_OCR_ENGINE` | no (`auto`) | `auto` uses OpenVINO (core dependency); `onnxruntime` or `openvino` force a backend |
 | `BLITZID_OCR_MODEL_TYPE` | no (`small`) | PP-OCRv6 model size: `small` (fast) or `medium` (slower, slightly more accurate; pre-fetch with the `models` service) |

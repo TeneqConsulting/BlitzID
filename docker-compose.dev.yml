@@ -182,7 +182,7 @@ services:
       retries: 30
 
   redis:
-    image: redis:8-alpine
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     container_name: blitzid-dev-redis
     hostname: redis
     command: ["redis-server", "--save", "", "--appendonly", "no"]
@@ -194,7 +194,7 @@ services:
       retries: 5
 
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     container_name: blitzid-dev-postgres
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-blitzid}

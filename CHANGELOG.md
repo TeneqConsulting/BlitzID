@@ -18,6 +18,14 @@ All notable changes to this project will be documented in this file.
 
 - The dashboard plan action now reads **Upgrade plan** on the Free plan and
   **Change plan** on paid plans.
+- Postgres and Redis are pinned to exact patch versions and digests in the
+  Compose stacks. The Coolify stack now gives `web`/`api` stop grace periods,
+  Caddy active health checks with short retries, a faster container health
+  interval, and an owner-safe log-cleanup service; it also documents the
+  zero-downtime path and URL-encoded database URL overrides.
+- The Coolify stack pins the one-shot models downloader to
+  `BLITZID_MODELS_IMAGE_TAG` so app releases no longer rerun model
+  preparation, and the release docs cover pre-pulling images on the server.
 
 ### Fixed
 
@@ -29,6 +37,10 @@ All notable changes to this project will be documented in this file.
 - Scheduled cancellations now anchor the Free-floor quota budget at
   `cancel_at` instead of webhook arrival time, and usage on the cancellation
   date counts toward the Free quota.
+- API shutdown now drains running analyses briefly and releases unfinished
+  claims back to Redis for immediate pickup, and `/v1/health` can fail on
+  missing required engines via `BLITZID_API_HEALTH_REQUIRE_ENGINES` (enabled
+  for the core engines in the Coolify stack).
 
 ## [0.7.1] - 2026-12-24
 

@@ -162,6 +162,15 @@ class MemoryJobStore:
         self._claims[job_id] = (token, _now() + self._lease)
         return True
 
+    def release(self, job_id: str, token: str) -> bool:
+        claim = self._claims.get(job_id)
+        if claim is None or claim[0] != token:
+            return False
+        if job_id in self._jobs and len(self._queue) >= self._max_queued:
+            return False
+        self._claims.pop(job_id, None)
+        return self._requeue(job_id)
+
     def write_result(self, job_id: str, token: str, result: dict[str, Any]) -> None:
         claim = self._claims.get(job_id)
         if claim is None or claim[0] != token:
@@ -810,6 +819,53 @@ class TestSubmitLifecycle:
         # the lease survived past the original expiry
         assert store.renew("job", claimed.token) is True
 
+    def test_stop_releases_unfinished_claim_for_replacement(self) -> None:
+        """Shutdown requeues a job still running past the drain window."""
+
+        class _BlockingDetector(_StubDetector):
+            def __init__(self) -> None:
+                super().__init__([_face()])
+                self.started = Event()
+                self.release = Event()
+
+            def detect_face_landmarks(self, image_input: Any) -> list[Any]:
+                self.started.set()
+                self.release.wait(timeout=5.0)
+                return super().detect_face_landmarks(image_input)
+
+        detector = _BlockingDetector()
+        engines = _stub_engines()
+        engines.detector = detector
+        store = MemoryJobStore()
+        config = ApiConfig(
+            redis_url="redis://localhost:6379/0",
+            max_upload_bytes=20 * 1024 * 1024,
+            ttl_seconds=900,
+            max_queued=50,
+            max_concurrent=1,
+            lease_seconds=120,
+        )
+        workers = Workers(store, engines, config)
+        store.submit("job", _tiny_image_bytes(), ["face"])
+        workers.start()
+        try:
+            assert detector.started.wait(timeout=2.0)
+            workers.stop(drain_seconds=0.01)
+            assert store.get("job").status == "queued"
+            replacement = store.claim()
+            assert replacement is not None and replacement.job_id == "job"
+        finally:
+            detector.release.set()
+
+    def test_memory_release_respects_queue_cap(self) -> None:
+        store = MemoryJobStore(max_queued=1)
+        store.submit("a", _tiny_image_bytes(), ["face"])
+        claimed = store.claim()
+        assert claimed is not None
+        store.submit("b", _tiny_image_bytes(), ["face"])
+        assert store.release("a", claimed.token) is False
+        assert store.get("a").status == "running"
+
     def test_worker_abandons_job_when_lease_is_lost(self) -> None:
         """A worker whose renewal fails (lost claim) discards its
         result instead of clobbering the re-claimed worker's."""
@@ -1205,6 +1261,27 @@ class TestHealth:
             response = client.get(f"{_API}/health")
             assert response.status_code == 200
             assert response.json()["status"] == "ok"
+
+    def test_required_engines_missing_return_503(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        engines = Engines(detector=None, ocr_reader=None, mrz_reader=None)
+        with _env_client(
+            monkeypatch,
+            store=MemoryJobStore(),
+            engines=engines,
+            BLITZID_API_HEALTH_REQUIRE_ENGINES="face,ocr",
+        ) as client:
+            response = client.get(f"{_API}/health")
+        assert response.status_code == 503
+        assert response.json()["status"] == "degraded"
+
+    def test_unknown_required_engine_is_rejected(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("BLITZID_API_HEALTH_REQUIRE_ENGINES", "face,nope")
+        with pytest.raises(ValueError, match="unknown engine"):
+            ApiConfig.from_env()
 
 
 def _assert_openapi_description(description: str) -> None:
@@ -2562,6 +2639,28 @@ class TestRedisJobStore:
         assert claimed is not None
         assert store.renew("a", "not-the-owner") is False
         assert store.renew("a", claimed.token) is True
+
+    def test_release_returns_claim_to_queue(self) -> None:
+        store = self._store()
+        self._submit(store, "a")
+        claimed = store.claim()
+        assert claimed is not None
+        assert store.release("a", "not-the-owner") is False
+        assert store.get("a").status == "running"
+        assert store.release("a", claimed.token) is True
+        assert store.get("a").status == "queued"
+        replacement = store.claim()
+        assert replacement is not None and replacement.job_id == "a"
+        assert store.renew("a", claimed.token) is False
+
+    def test_release_respects_queue_cap(self) -> None:
+        store = self._store(max_queued=1)
+        self._submit(store, "a")
+        claimed = store.claim()
+        assert claimed is not None
+        self._submit(store, "b")
+        assert store.release("a", claimed.token) is False
+        assert store.get("a").status == "running"
 
     def test_write_result_rejects_stale_claim(self) -> None:
         store = self._store(lease_seconds=120)

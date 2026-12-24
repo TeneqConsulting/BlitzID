@@ -116,7 +116,7 @@ services:
       disable: true
 
   redis:
-    image: redis:8-alpine
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     # Persistence off: jobs live in RAM only — nothing ever reaches disk.
     # Hard memory cap as backpressure: 50 queued × 20 MB uploads plus
     # running jobs stays under the cap; past it, noeviction makes new

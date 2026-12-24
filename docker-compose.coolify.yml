@@ -12,7 +12,10 @@
 #      The default Traefik proxy does not read these Caddy labels.
 #   3. Set the variables marked ":?" in the Environment tab. Set
 #      BLITZID_IMAGE_TAG to the release tag before deploying it; the web image
-#      defaults to the same tag. A deploy webhook does not update this setting.
+#      defaults to the same tag. Set BLITZID_MODELS_IMAGE_TAG to the release
+#      whose weights you want and leave it pinned across app releases so the
+#      model downloader does not rerun on every deploy. A deploy webhook does
+#      not update these settings.
 #   4. Make both GHCR packages public or run `docker login ghcr.io` on
 #      the server; package pulls otherwise fail with 401.
 #   5. Keep Auto Deploy off if the CI Coolify hook is enabled, otherwise
@@ -20,6 +23,18 @@
 #
 # Wire DNS for both domains to the Coolify server and keep 80/443 open;
 # Coolify's proxy handles TLS.
+#
+# Deployment note: raw Compose reconciles changed containers in place
+# (stop then start), not with Coolify's application rolling update. Caddy
+# gets active health checks and short retries below, but true zero-downtime
+# releases need web and api as standalone Coolify Docker Image resources
+# with Postgres and Redis kept outside the per-release stack. See
+# web/README.md. Redis is intentionally RAM-only (privacy notice): any
+# deploy that recreates its container drops queued and running jobs.
+#
+# POSTGRES_PASSWORD is interpolated into connection URLs: use a URL-safe
+# password, or set percent-encoded BLITZID_DATABASE_URL (web/migrate) and
+# BLITZID_SAAS_DATABASE_URL (api) overrides.
 #
 # Resource budget for 8 vCPU / 16 GB: api 8g, redis 2.5g, postgres 2g,
 # web 768m. Add swap (4-8 GB) on a 16 GB box without swap so model
@@ -39,7 +54,7 @@ services:
     <<: *web-image
     command: ["sh", "-c", "alembic upgrade head >> /var/log/blitzid/migrate.log 2>&1"]
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in Coolify Environment}@postgres:5432/${POSTGRES_DB:-blitzid}
+      DATABASE_URL: ${BLITZID_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in Coolify Environment}@postgres:5432/${POSTGRES_DB:-blitzid}}
     depends_on:
       postgres:
         condition: service_healthy
@@ -54,10 +69,14 @@ services:
   models:
     # One-shot weight downloader. The API image carries no model weights;
     # this service populates the shared blitzid_models volume once per
-    # deploy/upgrade (existing verified weights are skipped). The API
-    # mounts the same volume read-write so request-time crop downloads
+    # downloader image release (existing verified weights are skipped).
+    # Pin BLITZID_MODELS_IMAGE_TAG to the first release whose weights you
+    # need so app releases do not recreate this service; bump it only when
+    # weights, the download script, or BLITZID_OCR_MODEL_TYPE change. The
+    # API mounts the same volume read-write so request-time crop downloads
     # can write into it when enabled.
     <<: *api-image
+    image: ghcr.io/teneqconsulting/blitzid:${BLITZID_MODELS_IMAGE_TAG:?Set BLITZID_MODELS_IMAGE_TAG in Coolify to the release that populates the models volume}
     command: ["sh", "-c", "python scripts/download_models.py --models-dir /models >> /var/log/blitzid/models.log 2>&1"]
     environment:
       BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
@@ -78,7 +97,7 @@ services:
       - "8080"
     environment:
       ENVIRONMENT: production
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in Coolify Environment}@postgres:5432/${POSTGRES_DB:-blitzid}
+      DATABASE_URL: ${BLITZID_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in Coolify Environment}@postgres:5432/${POSTGRES_DB:-blitzid}}
       SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in Coolify Environment (openssl rand -hex 32)}
       APP_BASE_URL: ${APP_BASE_URL:?Set APP_BASE_URL in Coolify Environment (e.g. https://blitzid.io)}
       # Version and build revision are baked into the image at release
@@ -112,10 +131,18 @@ services:
       caddy_0: ${BLITZID_WEB_DOMAIN:?Set BLITZID_WEB_DOMAIN in Coolify Environment (e.g. https://blitzid.io)}
       caddy_0.header: -Server
       caddy_0.reverse_proxy: "{{upstreams 8080}}"
+      caddy_0.reverse_proxy.health_uri: /healthz
+      caddy_0.reverse_proxy.health_interval: 10s
+      caddy_0.reverse_proxy.health_timeout: 5s
+      caddy_0.reverse_proxy.health_passes: 1
+      caddy_0.reverse_proxy.health_fails: 2
+      caddy_0.reverse_proxy.lb_try_duration: 5s
+      caddy_0.reverse_proxy.lb_try_interval: 250ms
     mem_limit: 768m
     logging:
       driver: none
     restart: unless-stopped
+    stop_grace_period: 30s
     healthcheck:
       test:
         [
@@ -124,7 +151,7 @@ services:
           "-c",
           "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).status == 200 else 1)",
         ]
-      interval: 30s
+      interval: 10s
       timeout: 5s
       start_period: 10s
       retries: 3
@@ -162,6 +189,11 @@ services:
       # returns 503. On allows /v1/crop to fetch missing weights into the
       # mounted writable volume at request time.
       BLITZID_API_CROP_ALLOW_DOWNLOADS: ${BLITZID_API_CROP_ALLOW_DOWNLOADS:-0}
+      # Fail /v1/health (and the container health check) when a required
+      # engine did not initialize, so readiness-gated proxies do not route
+      # traffic to a degraded API. structured/consistency remain optional
+      # because the LLM endpoint is optional.
+      BLITZID_API_HEALTH_REQUIRE_ENGINES: ${BLITZID_API_HEALTH_REQUIRE_ENGINES:-face,verify,attributes,antispoof,ocr,mrz,barcode}
       BLITZID_SAAS_DATABASE_URL: ${BLITZID_SAAS_DATABASE_URL:-postgresql://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in Coolify Environment}@postgres:5432/${POSTGRES_DB:-blitzid}}
       # The public hosted API always enforces site keys.
       BLITZID_API_AUTH_REQUIRED: "1"
@@ -169,6 +201,7 @@ services:
     logging:
       driver: none
     restart: unless-stopped
+    stop_grace_period: 60s
     volumes:
       # Read-write: the models service populates weights, and
       # BLITZID_API_CROP_ALLOW_DOWNLOADS=1 can fetch missing crop weights.
@@ -189,6 +222,13 @@ services:
       caddy_0: ${BLITZID_API_DOMAIN:?Set BLITZID_API_DOMAIN in Coolify Environment (e.g. https://api.blitzid.io)}
       caddy_0.header: -Server
       caddy_0.reverse_proxy: "{{upstreams 8000}}"
+      caddy_0.reverse_proxy.health_uri: /v1/health
+      caddy_0.reverse_proxy.health_interval: 10s
+      caddy_0.reverse_proxy.health_timeout: 5s
+      caddy_0.reverse_proxy.health_passes: 1
+      caddy_0.reverse_proxy.health_fails: 2
+      caddy_0.reverse_proxy.lb_try_duration: 5s
+      caddy_0.reverse_proxy.lb_try_interval: 250ms
     healthcheck:
       test:
         [
@@ -197,7 +237,7 @@ services:
           "-c",
           "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/v1/health', timeout=3).status == 200 else 1)",
         ]
-      interval: 30s
+      interval: 10s
       timeout: 5s
       start_period: 30s
       retries: 3
@@ -205,8 +245,10 @@ services:
   logs:
     # Rotating API/web/migration log files are deleted by age after 14 days
     # (Privacy Notice section 4.7); container stdout is disabled for the
-    # other services so no unrotated runtime copy is retained.
-    image: alpine:3.20
+    # other services so no unrotated runtime copy is retained. Reusing the
+    # web image keeps /var/log/blitzid owned by appuser whichever container
+    # initializes the named volume first on a fresh deploy.
+    <<: *web-image
     command:
       [
         "sh",
@@ -223,7 +265,7 @@ services:
       disable: true
 
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-blitzid}
       POSTGRES_USER: ${POSTGRES_USER:-blitzid}
@@ -234,6 +276,7 @@ services:
     logging:
       driver: none
     restart: unless-stopped
+    stop_grace_period: 30s
     healthcheck:
       test:
         [
@@ -245,7 +288,7 @@ services:
       retries: 5
 
   redis:
-    image: redis:8-alpine
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     command:
       [
         "redis-server",
@@ -262,6 +305,7 @@ services:
     logging:
       driver: none
     restart: unless-stopped
+    stop_grace_period: 30s
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s

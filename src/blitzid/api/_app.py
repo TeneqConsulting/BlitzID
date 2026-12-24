@@ -996,9 +996,11 @@ def _register_routes(app: FastAPI) -> None:
         description=(
             "Report engine, Redis, and job availability for orchestration. "
             "Returns ``503`` when the job store is unreachable (the service "
-            "cannot accept or process jobs, so the container is unhealthy); "
-            "a missing engine stays ``200`` with its ``models`` flag false — "
-            "submitting that analysis yields a precise ``400``.\n\n"
+            "cannot accept or process jobs, so the container is unhealthy), "
+            "or when an engine listed in ``BLITZID_API_HEALTH_REQUIRE_ENGINES`` "
+            "is unavailable. Otherwise a missing engine stays ``200`` with its "
+            "``models`` flag false — submitting that analysis yields a precise "
+            "``400``.\n\n"
             "With hosted key auth enabled, anonymous callers receive only "
             "`status` and `version` — engine flags, job counts, revision, and "
             "backend readiness are visible to a valid API key only (quota- "
@@ -1034,7 +1036,20 @@ def _register_routes(app: FastAPI) -> None:
             resolver = request.app.state.api_auth
             auth_ok = bool(resolver is not None and resolver.ready())
             detailed = _authenticated(resolver, authorization)
-        healthy = redis_ok and auth_ok is not False
+        models = {
+            "face": engines.detector is not None,
+            "verify": engines.verifier is not None,
+            "attributes": engines.attribute_reader is not None,
+            "antispoof": engines.antispoof_reader is not None,
+            "ocr": engines.ocr_reader is not None,
+            "mrz": engines.mrz_reader is not None,
+            "barcode": engines.barcode_reader is not None,
+            "structured": engines.structured_reader is not None,
+        }
+        required_models_ok = config.health_require_engines <= {
+            name for name, available in models.items() if available
+        }
+        healthy = redis_ok and auth_ok is not False and required_models_ok
         if not healthy:
             response.status_code = 503
         status = "ok" if healthy else "degraded"
@@ -1044,16 +1059,7 @@ def _register_routes(app: FastAPI) -> None:
             status=status,
             version=request.app.version,
             revision=request.app.state.revision,
-            models={
-                "face": engines.detector is not None,
-                "verify": engines.verifier is not None,
-                "attributes": engines.attribute_reader is not None,
-                "antispoof": engines.antispoof_reader is not None,
-                "ocr": engines.ocr_reader is not None,
-                "mrz": engines.mrz_reader is not None,
-                "barcode": engines.barcode_reader is not None,
-                "structured": engines.structured_reader is not None,
-            },
+            models=models,
             redis=redis_ok,
             jobs=store.counts(),
             auth=auth_ok,

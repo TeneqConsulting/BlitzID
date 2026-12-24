@@ -327,6 +327,49 @@ class RedisJobStore:
                 except redis.WatchError:
                     continue
 
+    def release(self, job_id: str, token: str) -> bool:
+        """Return a still-owned claim to the queue for another worker.
+
+        Used during graceful shutdown for analyses that did not finish
+        within the drain window, so the replacement process can claim
+        them immediately instead of waiting for the lease to expire.
+        Returns whether *token* owned the claim and it was requeued.
+        """
+        claim_key = CLAIM_PREFIX + job_id
+        job_key = JOB_PREFIX + job_id
+        with self._redis.pipeline() as pipe:
+            while True:
+                try:
+                    pipe.watch(claim_key, job_key, QUEUE_KEY)  # type: ignore[no-untyped-call]
+                    if pipe.get(claim_key) != token.encode():
+                        pipe.unwatch()
+                        return False
+                    if pipe.lpos(PROCESSING_KEY, job_id) is None:
+                        pipe.unwatch()
+                        return False
+                    payload_expired = int(pipe.hlen(job_key)) == 0
+                    if not payload_expired and int(pipe.llen(QUEUE_KEY)) >= (
+                        self._max_queued
+                    ):
+                        pipe.unwatch()
+                        return False
+                    now = time.time()
+                    pipe.multi()
+                    pipe.delete(claim_key)
+                    pipe.lrem(PROCESSING_KEY, 0, job_id)
+                    if payload_expired:
+                        pipe.delete(STATUS_PREFIX + job_id)
+                    else:
+                        pipe.lpush(QUEUE_KEY, job_id)
+                        pipe.set(STATUS_PREFIX + job_id, "queued", ex=self._ttl)
+                        pipe.zadd(SUBMITTED_KEY, {job_id: now})
+                        self._extend_owner(pipe, job_id)
+                        self._prune_registry(pipe, now)
+                    pipe.execute()
+                    return True
+                except redis.WatchError:
+                    continue
+
     def write_result(self, job_id: str, token: str, result: dict[str, Any]) -> None:
         """Store the final result and retire the job from processing.
 

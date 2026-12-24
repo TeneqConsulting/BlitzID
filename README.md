@@ -474,8 +474,9 @@ curl -F image1=@id.jpg -F image2=@selfie.jpg localhost:8000/v1/verify
 **GET /v1/health** reports engine, Redis, and job availability for
 container orchestration. It returns `503` when the job store is
 unreachable (the container is unhealthy: it cannot accept or process
-jobs); a missing engine stays `200` with its `models` flag false, since
-submitting that analysis yields a precise `400`.
+jobs), or when an engine listed in `BLITZID_API_HEALTH_REQUIRE_ENGINES`
+is unavailable; otherwise a missing engine stays `200` with its `models`
+flag false, since submitting that analysis yields a precise `400`.
 
 It also returns `version` from the installed `blitzid` package and `revision`
 from the image's `BLITZID_BUILD_REVISION` build argument (the Git commit SHA in
@@ -506,7 +507,8 @@ the queue and TTL windows. Knobs live in
 `BLITZID_API_MAX_QUEUED_JOBS`, `BLITZID_API_MAX_CONCURRENT_JOBS`,
 `BLITZID_API_MAX_INGEST_CONCURRENCY`, `BLITZID_API_JOB_TIMEOUT_SECONDS`,
 `BLITZID_API_JOB_LEASE_SECONDS`, `BLITZID_API_CROP_ALLOW_DOWNLOADS`,
-`BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE`, `BLITZID_API_CV_THREADS`). Every `v*` tag push publishes
+`BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE`, `BLITZID_API_CV_THREADS`,
+`BLITZID_API_HEALTH_REQUIRE_ENGINES`). Every `v*` tag push publishes
 `ghcr.io/teneqconsulting/blitzid` (amd64), gated on the full CI gate plus a
 compose smoke test. The GHCR package is public.
 

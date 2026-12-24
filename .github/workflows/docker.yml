@@ -23,6 +23,7 @@ jobs:
       - name: Validate Coolify Compose
         env:
           BLITZID_IMAGE_TAG: ${{ github.ref_name }}
+          BLITZID_MODELS_IMAGE_TAG: ${{ github.ref_name }}
           POSTGRES_PASSWORD: ci-compose-validation-only
           SESSION_SECRET: ci-compose-validation-only-0123456789
           APP_BASE_URL: https://blitzid.example

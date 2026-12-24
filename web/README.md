@@ -214,11 +214,24 @@ Scalar bundle, and runs `alembic upgrade head` before Uvicorn.
 ## Deploy (Coolify)
 
 On a `v*` tag, `.github/workflows/docker.yml` builds and pushes
-`ghcr.io/teneqconsulting/blitzid` and `ghcr.io/teneqconsulting/blitzid-web`. For a manual
-release, wait for both packages to publish, then set `BLITZID_IMAGE_TAG` to
-that release in Coolify and deploy. Leave `BLITZID_WEB_IMAGE_TAG` unset unless
-you intentionally pin it too. To trigger a Coolify deployment from CI, set
-the repository variable
+`ghcr.io/teneqconsulting/blitzid` and `ghcr.io/teneqconsulting/blitzid-web`.
+Before a manual release, wait for both packages to publish and pre-pull them
+on the Coolify server (Coolify → Servers → Terminal, or SSH) so the deploy
+does not spend the maintenance window downloading:
+
+```bash
+docker pull ghcr.io/teneqconsulting/blitzid:v0.8.0
+docker pull ghcr.io/teneqconsulting/blitzid-web:v0.8.0
+```
+
+Then set `BLITZID_IMAGE_TAG=v0.8.0` in Coolify and deploy. Leave
+`BLITZID_WEB_IMAGE_TAG` unset unless you intentionally pin it too, and leave
+`BLITZID_MODELS_IMAGE_TAG` pinned to the first release whose weights you need
+so the one-shot `models` service is not recreated on every app release; bump
+it and run the downloader manually (`docker compose -f docker-compose.coolify.yml run --rm models`) only when weights, the download script, or `BLITZID_OCR_MODEL_TYPE` change.
+When deploying automatically from CI, pre-pull in a server step or accept the
+registry pull inside the deploy; keep the previous image locally for rollback.
+To trigger a Coolify deployment from CI, set the repository variable
 `COOLIFY_DEPLOY_ENABLED=true`, secrets `COOLIFY_WEBHOOK` (the full Coolify
 deploy hook URL, including its UUID) and `COOLIFY_TOKEN`, and optionally
 `PUBLIC_WEB_URL` and `PUBLIC_API_URL` for non-default public origins. The hook
@@ -239,9 +252,12 @@ API-only self-hosted stack) or `docker-compose.dev.yml`.
 Set `POSTGRES_PASSWORD` and `SESSION_SECRET` (generate each with
 `openssl rand -hex 32` for a fresh install), set `APP_BASE_URL` and
 `BLITZID_WEB_DOMAIN` to the same HTTPS web origin, and set
-`BLITZID_API_DOMAIN` to the API's HTTPS origin. `BLITZID_IMAGE_TAG` is required;
-use the published `v*` tag. Keep existing database credentials, session
-secret, and volume names on upgrades. The hosted file always enforces API
+`BLITZID_API_DOMAIN` to the API's HTTPS origin. `BLITZID_IMAGE_TAG` and
+`BLITZID_MODELS_IMAGE_TAG` are required; use the published `v*` tag (keep
+`BLITZID_MODELS_IMAGE_TAG` pinned across app releases). Existing deployments
+upgrading to the pinned downloader must add `BLITZID_MODELS_IMAGE_TAG`
+before their first deploy with this change. Keep existing
+database credentials, session secret, and volume names on upgrades. The hosted file always enforces API
 keys and keeps Langfuse tracing off. Configure at least one OAuth provider
 for sign-in, all four Stripe variables for paid billing, and the optional
 `BLITZID_LLM_*` trio only for an approved hosted model endpoint. Verify
@@ -252,6 +268,19 @@ The file is capped for an 8 vCPU / 16 GB server: API 8g, Redis 2.5g,
 Postgres 2g, web 768m; add 4–8 GB swap because model loading peaks before
 steady state. API concurrency defaults to 4; lower
 `BLITZID_API_MAX_CONCURRENT_JOBS` to 2 if jobs are latency-sensitive.
+
+A raw Compose deploy stops and replaces changed containers in place, so it
+is not zero-downtime; `web` and `api` get `stop_grace_period` and Caddy
+active health checks/retries to shorten the gap, but for zero-downtime
+releases deploy `web` and `api` as standalone Coolify Docker Image resources
+with rolling updates, keep Postgres and Redis outside the per-release
+stack, and run backward-compatible migrations before switching traffic.
+Redis is intentionally RAM-only: never let a deploy recreate its container
+while jobs are queued, or queued jobs are lost. Keep `POSTGRES_PASSWORD`
+URL-safe (or provide percent-encoded `BLITZID_DATABASE_URL` and
+`BLITZID_SAAS_DATABASE_URL` overrides), because it is embedded in URLs.
+The API health check requires the core engines (`BLITZID_API_HEALTH_REQUIRE_ENGINES`)
+so a rolling proxy will not route to a degraded container.
 
 ## Checks
 

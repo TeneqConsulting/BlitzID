@@ -28,6 +28,9 @@ _LOG = logging.getLogger(__name__)
 #: Idle claim poll interval. Kept short so a submitted job starts without
 #: a perceptible queue delay; the stop event wakes workers immediately.
 _IDLE_POLL_SECONDS = 0.01
+#: How long shutdown waits for running analyses before handing their
+#: claims back to the queue. Must stay below Compose's stop grace period.
+_SHUTDOWN_DRAIN_SECONDS = 25.0
 
 
 class _JobCancelled(Exception):
@@ -49,6 +52,8 @@ class Workers:
         self._config = config
         self._activity = activity
         self._stop = threading.Event()
+        self._active: dict[str, ClaimedJob] = {}
+        self._active_lock = threading.Lock()
         self._threads = [
             threading.Thread(
                 target=self._work, name=f"blitzid-worker-{index}", daemon=True
@@ -66,11 +71,39 @@ class Workers:
             thread.start()
         self._sweeper.start()
 
-    def stop(self) -> None:
-        """Signal stop and join running analyses (bounded wait)."""
+    def stop(self, drain_seconds: float = _SHUTDOWN_DRAIN_SECONDS) -> None:
+        """Stop claiming, drain briefly, then requeue unfinished claims.
+
+        Running analyses are not interrupted; they get up to
+        *drain_seconds* to finish. Claims still running after the drain
+        window are released back to Redis so a replacement worker can
+        pick them up immediately instead of waiting for the lease to
+        expire (the old daemon thread discards its stale result).
+        """
         self._stop.set()
-        for thread in [*self._threads, self._sweeper]:
-            thread.join(timeout=5.0)
+        deadline = time.monotonic() + max(0.0, drain_seconds)
+        for thread in self._threads:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                thread.join(timeout=remaining)
+        self._sweeper.join(timeout=1.0)
+        with self._active_lock:
+            abandoned = list(self._active.values())
+        for claimed in abandoned:
+            self._release_on_shutdown(claimed)
+
+    def _release_on_shutdown(self, claimed: ClaimedJob) -> None:
+        """Hand a running claim back to the queue, logging failures."""
+        try:
+            released = self._store.release(claimed.job_id, claimed.token)
+        except redis.RedisError as e:
+            _LOG.warning("job %s release on shutdown failed: %s", claimed.job_id, e)
+            return
+        if released:
+            _LOG.info(
+                "job %s released for another worker during shutdown",
+                claimed.job_id,
+            )
 
     def _work(self) -> None:
         while not self._stop.is_set():
@@ -78,7 +111,22 @@ class Workers:
             if claimed is None:
                 self._stop.wait(_IDLE_POLL_SECONDS)
                 continue
-            self._execute(claimed)
+            if self._stop.is_set():
+                self._release_on_shutdown(claimed)
+                break
+            with self._track_claim(claimed):
+                self._execute(claimed)
+
+    @contextmanager
+    def _track_claim(self, claimed: ClaimedJob) -> Iterator[None]:
+        """Expose a running claim so shutdown can release it if needed."""
+        with self._active_lock:
+            self._active[claimed.job_id] = claimed
+        try:
+            yield
+        finally:
+            with self._active_lock:
+                self._active.pop(claimed.job_id, None)
 
     def _execute(self, claimed: ClaimedJob) -> None:
         """Run one claimed job; any failure becomes a failed result.

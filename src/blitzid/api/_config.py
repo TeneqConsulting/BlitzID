@@ -30,6 +30,32 @@ def _env_choice(name: str, default: str, allowed: frozenset[str]) -> str:
 DEFAULT_LOOKUP_LIMIT_PER_MINUTE = 1200
 
 
+#: Health response model flags accepted by
+#: ``BLITZID_API_HEALTH_REQUIRE_ENGINES``.
+HEALTH_MODEL_NAMES = frozenset(
+    {
+        "face",
+        "verify",
+        "attributes",
+        "antispoof",
+        "ocr",
+        "mrz",
+        "barcode",
+        "structured",
+    }
+)
+
+
+def _env_model_names(name: str) -> frozenset[str]:
+    """Read a comma-separated list of health model flags from the env."""
+    raw = os.environ.get(name, "")
+    names = frozenset(part.strip().lower() for part in raw.split(",") if part.strip())
+    unknown = names - HEALTH_MODEL_NAMES
+    if unknown:
+        raise ValueError(f"{name} has unknown engine names: {sorted(unknown)}")
+    return names
+
+
 @dataclass(frozen=True)
 class ApiConfig:
     """API env-knob configuration, resolved once per app creation."""
@@ -46,6 +72,7 @@ class ApiConfig:
     auth_required: bool = False
     crop_allow_downloads: bool = False
     auth_lookup_limit_per_minute: int = DEFAULT_LOOKUP_LIMIT_PER_MINUTE
+    health_require_engines: frozenset[str] = frozenset()
     cv_threads: int = 8
     ocr_engine: OCREngine = "auto"
     ocr_model_type: OCRModelType = "small"
@@ -92,6 +119,9 @@ class ApiConfig:
                     "BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE",
                     str(DEFAULT_LOOKUP_LIMIT_PER_MINUTE),
                 )
+            ),
+            health_require_engines=_env_model_names(
+                "BLITZID_API_HEALTH_REQUIRE_ENGINES"
             ),
             cv_threads=max(
                 1,
