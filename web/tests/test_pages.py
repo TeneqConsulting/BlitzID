@@ -156,7 +156,7 @@ def _assert_share_images(head: str, title: str, description: str) -> None:
     fields = {
         "title": title,
         "description": description,
-        "image": "http://testserver/static/og.png?v=2",
+        "image": "http://testserver/static/og.png?v=3",
         "image:alt": (
             "BlitzID extracts a document number from a specimen passport "
             "and returns it as JSON."
@@ -209,7 +209,7 @@ def test_public_share_metadata(
 
 
 def test_share_image_is_a_large_png(client: TestClient) -> None:
-    response = client.get("/static/og.png?v=2")
+    response = client.get("/static/og.png?v=3")
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/png"
     assert response.content.startswith(b"\x89PNG\r\n\x1a\n")

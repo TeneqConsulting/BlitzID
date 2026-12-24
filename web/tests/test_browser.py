@@ -27,6 +27,7 @@ from sqlalchemy import select
 from app import auth
 from app.cache import KeyCache
 from app.config import Settings
+from app.keys import expiry_label
 from app.main import create_app
 from app.models import (
     AnalysisOutcomeDaily,
@@ -568,7 +569,15 @@ def _wait_for_text(browser: Browser, text: str, timeout: float = 5) -> bool:
     return False
 
 
-def _rotate_and_revoke_through_ui(browser: Browser, base: str) -> None:
+def _rotated_expiry_label(app: Any) -> str:
+    with app.state.db.session_factory() as db:
+        keys = list(db.scalars(select(ApiKey)))
+    old = next((key for key in keys if key.expires_at is not None), None)
+    assert old is not None and old.expires_at is not None
+    return expiry_label(old.expires_at, utcnow())
+
+
+def _rotate_and_revoke_through_ui(browser: Browser, base: str, app: Any) -> None:
     browser.set_window(521, 900)
     browser.navigate(f"{base}/dashboard#keys")
     browser.execute("window.confirm = () => true;")
@@ -577,7 +586,7 @@ def _rotate_and_revoke_through_ui(browser: Browser, base: str) -> None:
     browser.navigate(f"{base}/dashboard#keys")
     rotated_text = browser.execute("return document.body.innerText")
     assert "OLD KEY" in rotated_text and "REPLACEMENT" in rotated_text
-    assert re.search(r"Expires \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC", rotated_text)
+    assert f"Expires {_rotated_expiry_label(app)}" in rotated_text
     browser.click("xpath", "(//a[contains(@href, '/dashboard?revoke=')])[1]")
     browser.wait_url(lambda url: "/dashboard?revoke=" in url)
     browser.click("xpath", "//button[normalize-space()='Revoke key']")
@@ -672,6 +681,50 @@ def _assert_landing_layouts(
         _assert_landing_copy_visible(browser)
 
 
+def _hero_scan_state(browser: Browser) -> dict[str, Any]:
+    return browser.execute(
+        """
+        const cls = (sel, name) =>
+          document.querySelector(sel).classList.contains(name);
+        return {
+          scanning: cls('.demo__doc', 'is-scanning'),
+          syncing: cls('.demo', 'is-syncing'),
+          lit: [...document.querySelectorAll('.demo__line')].every((line) =>
+            line.classList.contains('is-lit')
+          ),
+        };
+        """
+    )
+
+
+def _wait_for_hero_scan_started(browser: Browser, timeout: float = 8) -> None:
+    deadline = time.time() + timeout
+    state = _hero_scan_state(browser)
+    while time.time() < deadline:
+        state = _hero_scan_state(browser)
+        if state["scanning"]:
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"timed out waiting for the hero scan to start; {state!r}")
+
+
+def _wait_for_hero_scan_settled(browser: Browser, timeout: float = 8) -> None:
+    deadline = time.time() + timeout
+    state = _hero_scan_state(browser)
+    while time.time() < deadline:
+        state = _hero_scan_state(browser)
+        if state == {"scanning": False, "syncing": False, "lit": True}:
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"timed out waiting for the hero scan to finish; {state!r}")
+
+
+def _wait_for_page_timers(browser: Browser, delay_ms: int) -> None:
+    """Block page time so pending ``setTimeout`` callbacks fire before the next read."""
+    script = f"return new Promise((ok) => setTimeout(() => ok('done'), {delay_ms}));"
+    assert browser.execute(script) == "done"
+
+
 def test_chromium_responsive_key_docs_and_landing_flows(
     live_app: Any, tmp_path: Path
 ) -> None:
@@ -682,9 +735,36 @@ def test_chromium_responsive_key_docs_and_landing_flows(
         _assert_first_key_flow(browser, server.base, cookie, widths)
         _prepare_long_name_key(app)
         _assert_key_layout_widths(browser, server.base, widths)
-        _rotate_and_revoke_through_ui(browser, server.base)
+        _rotate_and_revoke_through_ui(browser, server.base, app)
         _assert_docs_layouts(browser, server.base, widths)
         _assert_landing_layouts(browser, server.base, widths)
+    finally:
+        browser.quit()
+
+
+def test_chromium_hero_scan_runs_once_and_replays_on_return(
+    live_app: Any, tmp_path: Path
+) -> None:
+    _app, server, _stripe, _cookie, _client = live_app
+    settled = {"scanning": False, "syncing": False, "lit": True}
+    browser = _new_browser(tmp_path)
+    try:
+        browser.set_window(1440, 900)
+        browser.navigate(f"{server.base}/")
+        browser.execute(
+            "document.querySelector('.demo').scrollIntoView({block: 'center'});"
+        )
+        _wait_for_hero_scan_settled(browser)
+        browser.click("css selector", "#tab-request")
+        browser.click("css selector", "#tab-result")
+        _wait_for_hero_scan_started(browser)
+        _wait_for_hero_scan_settled(browser)
+        browser.click("css selector", "#tab-result")
+        _wait_for_page_timers(browser, 400)
+        assert _hero_scan_state(browser) == settled
+        # A re-scheduled sweep would restart inside this window.
+        _wait_for_page_timers(browser, 3200)
+        assert _hero_scan_state(browser) == settled
     finally:
         browser.quit()
 

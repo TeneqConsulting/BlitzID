@@ -49,7 +49,7 @@
           {% if row.role %}<span class="key-role{% if row.role == 'Old key' %} key-role--old{% else %} key-role--new{% endif %}">{{ row.role }}</span>{% endif %}
           <code class="app-table__key-prefix"><span class="visually-hidden">Key prefix: </span>{{ row.key.prefix }}…</code>
           {% if row.replaces %}<span class="app-table__key-relation">Replaces <code>blz_live_{{ row.replaces }}…</code></span>{% endif %}
-          <span class="app-table__mobile-meta">Created {{ row.created_at.strftime("%Y-%m-%d") }} (UTC)<br />Last used {{ row.last_used.strftime("%Y-%m-%d %H:%M") if row.last_used else "—" }}{% if row.last_used %} (UTC){% endif %}{% if row.expires_at %}<br />Expires <time datetime="{{ row.expires_at.isoformat() }}">{{ row.expires_at.strftime("%Y-%m-%d %H:%M:%S UTC") }}</time>{% endif %}{% if row.role == 'Old key' and row.replaced_by %}<br />Replaced by <code>{{ row.replaced_by }}…</code>{% endif %}</span>
+          <span class="app-table__mobile-meta">Created {{ row.created_at.strftime("%Y-%m-%d") }} (UTC)<br />Last used {{ row.last_used.strftime("%Y-%m-%d %H:%M") if row.last_used else "—" }}{% if row.last_used %} (UTC){% endif %}{% if row.expires_at %}<br />Expires <time datetime="{{ row.expires_at.isoformat() }}">{{ row.expiry_label }}</time>{% endif %}{% if row.role == 'Old key' and row.replaced_by %}<br />Replaced by <code>{{ row.replaced_by }}…</code>{% endif %}</span>
         </td>
         <td><code>blz_live_{{ row.key.prefix }}…</code></td>
         <td><code>{{ row.created_at.strftime("%Y-%m-%d") }}</code></td>
@@ -57,7 +57,7 @@
         <td>
           <span class="status{% if row.status == 'Rotating' %} status--warning{% elif row.active and entitled %} status--on{% endif %}">{{ row.status }}</span>
           {% if row.expires_at %}
-          <time class="key-expiry" datetime="{{ row.expires_at.isoformat() }}">Expires {{ row.expires_at.strftime("%Y-%m-%d %H:%M:%S UTC") }}</time>
+          <time class="key-expiry" datetime="{{ row.expires_at.isoformat() }}">Expires {{ row.expiry_label }}</time>
           {% endif %}
           {% if row.role == "Old key" and row.replaced_by %}
           <span class="key-replacement">Replaced by <code>blz_live_{{ row.replaced_by }}…</code></span>
@@ -443,6 +443,7 @@
                  <li class="activity-outcome--failed">Failed</li>
                </ul>
              </div>
+             <p class="activity-trend__note">Each day lists requests, metered quota, then jobs finished. The job bar splits into completed, partial, and failed.</p>
              <ol class="activity-days" role="list" aria-label="Daily requests, quota usage, and job outcomes (UTC)">
                  {% for day in activity.daily %}
                  {% set jobs = day.outcomes %}

@@ -13,52 +13,52 @@
   </style>
   <defs>
     <radialGradient id="storm" cx="53%" cy="34%" r="70%">
-      <stop stop-color="#253a5a" />
-      <stop offset="1" stop-color="#101828" />
+      <stop stop-color="#1e3a46" />
+      <stop offset="1" stop-color="#0d1b24" />
     </radialGradient>
     <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
-      <path d="M0 40V0H40" fill="none" stroke="#aab8cd" stroke-opacity=".08" />
+      <path d="M0 40V0H40" fill="none" stroke="#b7c7d2" stroke-opacity=".08" />
     </pattern>
   </defs>
   <rect width="1200" height="630" fill="url(#storm)" />
   <rect width="1200" height="630" fill="url(#grid)" />
-  <path d="M72 108V72h36m984 0h36v36M72 522v36h36m984 0h36v-36" fill="none" stroke="#aab8cd" stroke-opacity=".24" stroke-width="2" />
+  <path d="M72 108V72h36m984 0h36v36M72 522v36h36m984 0h36v-36" fill="none" stroke="#b7c7d2" stroke-opacity=".24" stroke-width="2" />
 
   <g transform="translate(500 72)">
-    <rect width="40" height="40" rx="10" fill="#101828" stroke="#aab8cd" stroke-opacity=".35" />
+    <rect width="40" height="40" rx="9" fill="#0d1b24" stroke="#b7c7d2" stroke-opacity=".35" />
     <g transform="scale(1.25)">
-      <path d="M19 4 9 17h6l-2 11 10-13h-6l2-11Z" fill="#b7c9f4" />
-      <path d="M7 11V7h4m14 14v4h-4" fill="none" stroke="#f3f6fb" stroke-width="1.5" />
+      <path d="M6 11V6h5M21 26h5v-5" fill="none" stroke="#f2f5f3" stroke-linecap="square" stroke-width="2" />
+      <path d="M19 4 9 17h6l-2 11 10-13h-6l2-11Z" fill="#52d3be" transform="translate(16 16) scale(.78) translate(-16 -16)" />
     </g>
-    <text x="54" y="32" class="display" font-size="36" letter-spacing="-0.9" fill="#f3f6fb">Blitz<tspan fill="#b7c9f4">ID</tspan></text>
+    <text x="54" y="32" class="display" font-size="36" letter-spacing="-0.9" fill="#f2f5f3">Blitz<tspan fill="#c7d7f2">ID</tspan></text>
   </g>
-  <text x="600" y="202" class="display" text-anchor="middle" font-size="54" letter-spacing="-1.2" fill="#f3f6fb">ID documents <tspan fill="#b7c9f4">&#8594; JSON</tspan></text>
+  <text x="600" y="202" class="display" text-anchor="middle" font-size="54" letter-spacing="-1.2" fill="#f2f5f3">ID documents <tspan fill="#c7d7f2">to JSON</tspan></text>
 
   <g transform="translate(238 254)">
-    <rect width="292" height="224" rx="12" fill="#f3f6fb" />
-    <rect x="24" y="24" width="52" height="56" rx="6" fill="#dce3ed" />
-    <circle cx="50" cy="43" r="9" fill="#5b677a" />
-    <path d="M35 69a15 13 0 0 1 30 0Z" fill="#5b677a" />
-    <text x="94" y="48" class="display" font-size="27" fill="#101828">Passport</text>
-    <text x="94" y="73" class="label" font-size="15" fill="#374db8">SPECIMEN</text>
-    <path d="M24 104h244" stroke="#c1ccdc" />
-    <text x="24" y="132" class="label" font-size="14" fill="#5b677a">DOCUMENT NUMBER</text>
-    <rect x="24" y="144" width="244" height="48" rx="6" fill="#dcebe9" />
-    <path d="M25 158v-13h13m229 33v13h-13" fill="none" stroke="#14695f" stroke-width="2" />
-    <text x="146" y="178" text-anchor="middle" font-size="27" fill="#14695f">L898902C3</text>
+    <rect width="292" height="224" rx="12" fill="#f2f5f3" />
+    <rect x="24" y="24" width="52" height="56" rx="6" fill="#d7e0dd" />
+    <circle cx="50" cy="43" r="9" fill="#4f6170" />
+    <path d="M35 69a15 13 0 0 1 30 0Z" fill="#4f6170" />
+    <text x="94" y="48" class="display" font-size="27" fill="#0d1b24">Passport</text>
+    <text x="94" y="73" class="label" font-size="15" fill="#2c4a8e">SPECIMEN</text>
+    <path d="M24 104h244" stroke="#b9c7c3" />
+    <text x="24" y="132" class="label" font-size="14" fill="#4f6170">DOCUMENT NUMBER</text>
+    <rect x="24" y="144" width="244" height="48" rx="6" fill="#dcece8" />
+    <path d="M25 158v-13h13m229 33v13h-13" fill="none" stroke="#16756b" stroke-width="2" />
+    <text x="146" y="178" text-anchor="middle" font-size="27" fill="#16756b">L898902C3</text>
   </g>
 
-  <path d="M560 422h64m-12-12 12 12-12 12" fill="none" stroke="#b7c9f4" stroke-linecap="round" stroke-linejoin="round" stroke-width="3" />
+  <path d="M560 422h64m-12-12 12 12-12 12" fill="none" stroke="#c7d7f2" stroke-linecap="round" stroke-linejoin="round" stroke-width="3" />
 
   <g transform="translate(656 254)">
-    <rect width="306" height="224" rx="12" fill="#172338" stroke="#aab8cd" stroke-opacity=".36" />
-    <text x="24" y="38" class="label" font-size="17" fill="#aab8cd">JSON RESPONSE</text>
-    <path d="M0 56h306" stroke="#aab8cd" stroke-opacity=".24" />
-    <text x="24" y="90" font-size="21" fill="#aab8cd">{</text>
-    <text x="40" y="126" font-size="20" fill="#c3cff1">"document_number":</text>
-    <rect x="24" y="144" width="258" height="48" rx="6" fill="#203c4b" />
-    <text x="153" y="178" text-anchor="middle" font-size="27" fill="#56d2be">"L898902C3"</text>
-    <text x="24" y="215" font-size="21" fill="#aab8cd">}</text>
+    <rect width="306" height="224" rx="12" fill="#142731" stroke="#b7c7d2" stroke-opacity=".36" />
+    <text x="24" y="38" class="label" font-size="17" fill="#b7c7d2">JSON RESPONSE</text>
+    <path d="M0 56h306" stroke="#b7c7d2" stroke-opacity=".24" />
+    <text x="24" y="90" font-size="21" fill="#b7c7d2">{</text>
+    <text x="40" y="126" font-size="20" fill="#c5d6f2">"document_number":</text>
+    <rect x="24" y="144" width="258" height="48" rx="6" fill="#173b3a" />
+    <text x="153" y="178" text-anchor="middle" font-size="27" fill="#52d3be">"L898902C3"</text>
+    <text x="24" y="215" font-size="21" fill="#b7c7d2">}</text>
   </g>
-  <text x="600" y="550" class="label" text-anchor="middle" font-size="20" fill="#aab8cd">HOSTED OR SELF-HOSTED</text>
+  <text x="600" y="550" class="label" text-anchor="middle" font-size="20" fill="#b7c7d2">HOSTED OR SELF-HOSTED</text>
 </svg>

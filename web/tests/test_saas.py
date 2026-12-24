@@ -30,7 +30,7 @@ from app.billing import (
 )
 from app.cache import KeyCache
 from app.config import Settings
-from app.keys import generate_api_key
+from app.keys import expiry_label, generate_api_key
 from app.main import create_app
 from app.models import (
     AnalysisOutcomeDaily,
@@ -887,6 +887,17 @@ def _assert_rotation_blocked_copy(dashboard: str, expiry_label: str) -> None:
     assert expiry_label in dashboard
 
 
+def test_expiry_label_shows_the_year_only_across_years() -> None:
+    now = datetime(2026, 12, 31, 12, 0, tzinfo=UTC)
+    dec = now.strftime("%b")
+    jan = datetime(2027, 1, 1, 12, 0, tzinfo=UTC).strftime("%b")
+    evening = datetime(2026, 12, 31, 22, 0, tzinfo=UTC)
+    next_year = datetime(2027, 1, 1, 12, 0, tzinfo=UTC)
+    assert expiry_label(evening, now) == f"{dec} 31, 22:00 UTC"
+    assert expiry_label(evening.replace(tzinfo=None), now) == f"{dec} 31, 22:00 UTC"
+    assert expiry_label(next_year, now) == f"{jan} 1, 2027, 12:00 UTC"
+
+
 def test_rotate_and_revoke(app: Any, client: TestClient) -> None:
     _login(client)
     _activate(app, plan="starter")
@@ -908,8 +919,8 @@ def test_rotate_and_revoke(app: Any, client: TestClient) -> None:
     with app.state.db.session_factory() as db:
         old_key = db.get(ApiKey, old_id)
         assert old_key is not None and old_key.expires_at is not None
-        expiry_label = old_key.expires_at.strftime("%Y-%m-%d %H:%M:%S UTC")
-    _assert_rotation_roles(dashboard, expiry_label)
+        expiry_stamp = expiry_label(old_key.expires_at, utcnow())
+    _assert_rotation_roles(dashboard, expiry_stamp)
     new_id = _other_key_id(app, old_id)
     location = _revoke_via_confirmation(client, new_id, token)
     _assert_key_revoked(app, new_id)
@@ -941,8 +952,8 @@ def test_rotating_key_overlap_copy_and_controls(app: Any, client: TestClient) ->
     with app.state.db.session_factory() as db:
         old_key = db.get(ApiKey, old_id)
         assert old_key is not None and old_key.expires_at is not None
-        expiry_label = old_key.expires_at.strftime("%Y-%m-%d %H:%M:%S UTC")
-    _assert_rotation_blocked_copy(dashboard, expiry_label)
+        expiry_stamp = expiry_label(old_key.expires_at, utcnow())
+    _assert_rotation_blocked_copy(dashboard, expiry_stamp)
     assert dashboard.count("/rotate") == 0
     assert 'action="/dashboard/keys"' not in dashboard
     second = client.get(reveal_url, follow_redirects=False)

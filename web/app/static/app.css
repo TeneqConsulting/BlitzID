@@ -1,5 +1,5 @@
-/* BlitzID. Indigo on cool paper and soft blue on storm-blue ink.
-   Teal for data and success, amber for warnings, red for errors and destructive actions.
+/* BlitzID. Passport ink, ultramarine action blue, and security-print mint.
+   Verified green for success, amber for warnings, stamp red for errors.
    Type: the bundled JetBrains Mono for all text, so every OS renders the same face. */
 
 @font-face {
@@ -10,41 +10,43 @@
 }
 
 :root {
-  --ink: #101828;
-  --ink-2: #172338;
-  --ink-3: #243854;
-  --paper: #f4f6fa;
+  --ink: #0d1b24;
+  --ink-2: #142731;
+  --ink-3: #1e3a46;
+  --paper: #f2f5f3;
   --surface: #ffffff;
-  --accent: #3549ad;
-  --accent-strong: #25388d;
+  --accent: #2c4a8e;
+  --accent-strong: #1f356b;
   --accent-soft: color-mix(in srgb, var(--accent) 9%, transparent);
-  --accent-on-dark: #c2d0fa;
-  --data: #56d2be;
-  --data-on-light: #19776e;
-  --data-soft: rgb(86 210 190 / 14%);
-  --success: #0c6e61;
-  --success-strong: #09564c;
-  --success-soft: rgb(12 110 97 / 9%);
+  --accent-on-dark: #c7d7f2;
+  --data: #52d3be;
+  --data-on-light: #16756b;
+  --data-soft: rgb(82 211 190 / 14%);
+  --success: #1c6b45;
+  --success-strong: #145436;
+  --success-soft: rgb(28 107 69 / 9%);
   --warning: #8a4b12;
   --warning-soft: #fff3df;
   --danger: #b42318;
   --danger-on-dark: #f3978c;
   --danger-soft: #fdf0ee;
-  --border: #dce3ee;
-  --border-strong: #c1ccdc;
-  --border-control: #768399;
+  --border: #d7e0dd;
+  --border-strong: #b9c7c3;
+  --border-control: #6b7f7b;
   --border-dark: color-mix(in srgb, var(--paper) 14%, transparent);
   --text: var(--ink);
-  --muted: #536176;
-  --muted-dark: #b5c2d5;
-  --code-bg: #101b2b;
-  --code-text: #ebf1fb;
-  --code-border: #2a3c58;
-  --code-control: #6c7b94;
-  --tok-key: #c3cff1;
+  --muted: #4f6170;
+  --muted-dark: #b7c7d2;
+  --code-bg: #0c1a23;
+  --code-text: #ebf2ef;
+  --code-border: #29424a;
+  --code-control: #7c9496;
+  --tok-key: #c5d6f2;
   --tok-str: var(--muted-dark);
   --tok-err: var(--danger-on-dark);
   --tint: color-mix(in srgb, var(--ink) 4%, transparent);
+  --usage-accent: var(--accent);
+  --usage-track: #e3ebe8;
 
   --font-body: var(--font-mono);
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
@@ -57,7 +59,7 @@
   --fs-body: 1rem;
   --fs-sm: 0.875rem;
   --fs-xs: 0.8125rem;
-  --fs-label: 0.6875rem;
+  --fs-label: 0.75rem;
   --fs-code-sm: 0.8125rem;
 
   --sp-1: 8px;
@@ -246,18 +248,20 @@ a:hover {
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  min-height: 44px;
   text-decoration: none;
 }
 
-/* The favicon's tile is the same ink as the header and footer, so only the bolt and
-   brackets show. Pull it left until the brackets line up with the content edge. */
+/* The favicon's tile is the same ink as the header and footer, so only the mint
+   bolt and paper brackets show. Pull it left until the brackets line up with
+   the content edge. */
 .brand-mark {
   --mark-size: 28px;
   width: var(--mark-size);
   height: var(--mark-size);
   flex: none;
-  margin-left: calc(var(--mark-size) * -6.25 / 32);
+  margin-left: calc(var(--mark-size) * -6 / 32);
 }
 
 .brand-word {
@@ -350,7 +354,8 @@ a:hover {
   text-decoration: none;
   cursor: pointer;
   transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease),
-    color var(--dur) var(--ease), transform var(--dur) var(--ease);
+    color var(--dur) var(--ease), transform var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
 
 .button--primary {
@@ -641,6 +646,7 @@ a:hover {
   top: 6%;
   height: 2px;
   background: linear-gradient(90deg, transparent, var(--data), transparent);
+  opacity: 0;
 }
 
 .demo__doc.is-scanning::after {
@@ -985,6 +991,61 @@ a:hover {
 
 .ledger__fields .n {
   color: var(--data);
+}
+
+.ledger__media {
+  display: grid;
+  gap: 10px;
+}
+
+.ledger__map {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+}
+
+.ledger__map-plate {
+  fill: var(--ink-2);
+  stroke: var(--border-dark);
+}
+
+.ledger__map-portrait {
+  fill: var(--muted-dark);
+  opacity: 0.35;
+}
+
+.ledger__map-box {
+  fill: none;
+  stroke: var(--data);
+  stroke-width: 1;
+  opacity: 0.45;
+}
+
+.ledger__map-corner {
+  fill: none;
+  stroke: var(--data);
+  stroke-width: 2;
+}
+
+.ledger__map-points {
+  fill: var(--data);
+}
+
+.ledger__map-key {
+  fill: var(--data);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.ledger__map-value {
+  fill: var(--code-text);
+  font-family: var(--font-mono);
+  font-size: 11px;
 }
 
 /* Quickstart + job lifecycle */
@@ -1460,7 +1521,7 @@ a:hover {
 /* App panels */
 
 .app-page {
-  --app-panel-shadow: 0 1px 2px rgb(16 24 40 / 4%);
+  --app-panel-shadow: 0 1px 2px rgb(13 27 36 / 5%);
   display: flex;
   flex-direction: column;
   min-height: 100svh;
@@ -1472,8 +1533,6 @@ a:hover {
 }
 
 .dashboard-layout {
-  --usage-accent: #4d629b;
-  --usage-track: #e4eaf4;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-2);
@@ -1635,9 +1694,8 @@ a:hover {
 }
 
 .app-alert {
-  padding: var(--sp-1) var(--sp-2);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--border-strong);
+  padding: 10px var(--sp-2);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--muted);
@@ -1649,8 +1707,7 @@ a:hover {
 }
 
 .app-alert--error {
-  border-color: var(--danger-soft);
-  border-left-color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
   background: var(--danger-soft);
   color: var(--danger);
 }
@@ -1701,28 +1758,28 @@ a:hover {
   text-transform: uppercase;
 }
 
-.status--on,
-.app-alert--ok {
+.status--on {
   border-color: var(--success);
   background: var(--success-soft);
   color: var(--success-strong);
 }
 
 .app-alert--ok {
-  border-color: var(--success-soft);
-  border-left-color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 40%, var(--border));
+  background: var(--success-soft);
+  color: var(--success-strong);
 }
 
-.status--warning,
-.app-alert--warning {
+.status--warning {
   border-color: var(--warning);
   background: var(--warning-soft);
   color: var(--warning);
 }
 
 .app-alert--warning {
-  border-color: var(--warning-soft);
-  border-left-color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 30%, var(--border));
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 
 .table-wrap {
@@ -1754,7 +1811,7 @@ a:hover {
   font-family: var(--font-mono);
   font-size: var(--fs-label);
   font-weight: 600;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.08em;
   text-align: left;
   text-transform: uppercase;
 }
@@ -1974,13 +2031,13 @@ a:hover {
 }
 
 .plan-card--current {
-  border-color: var(--usage-accent);
-  box-shadow: inset 0 0 0 1px var(--usage-accent), var(--app-panel-shadow);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent), var(--app-panel-shadow);
 }
 
 .plan-card--pro {
-  border-color: var(--border-strong);
-  box-shadow: inset 0 4px 0 var(--accent), var(--app-panel-shadow);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
 }
 
 .plan-card h3 {
@@ -2147,6 +2204,13 @@ a:hover {
 
 .activity-trend__head {
   justify-content: space-between;
+}
+
+.activity-trend__note {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
 }
 
 .activity-legend {
@@ -2459,8 +2523,8 @@ a:hover {
 
 .activity-alerts {
   margin-top: var(--sp-2);
-  padding: var(--sp-1) var(--sp-2);
-  border-inline-start: 2px solid var(--warning);
+  padding: 10px var(--sp-2);
+  border: 1px solid color-mix(in srgb, var(--warning) 26%, var(--border));
   border-radius: var(--radius-sm);
   background: var(--warning-soft);
   color: var(--warning);
@@ -2564,7 +2628,7 @@ body.login-page {
 }
 
 .login-main {
-  --login-grid-line: rgb(243 246 251 / 2.5%);
+  --login-grid-line: rgb(242 245 243 / 2.5%);
   display: grid;
   flex: 1;
   place-items: center;
@@ -2582,7 +2646,7 @@ body.login-page {
   gap: var(--sp-3);
   width: min(100%, 29rem);
   padding: clamp(var(--sp-3), 5vw, var(--sp-4));
-  box-shadow: 0 16px 48px rgb(4 8 18 / 32%);
+  box-shadow: 0 16px 48px rgb(4 14 20 / 36%);
 }
 
 .login-mark {
@@ -3000,8 +3064,8 @@ body.login-page {
   inset: 0;
   background:
     radial-gradient(52% 60% at 76% 38%, color-mix(in srgb, var(--accent-on-dark) 7%, transparent), transparent 72%),
-    linear-gradient(rgb(243 246 251 / 1.5%) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(243 246 251 / 1.5%) 1px, transparent 1px);
+    linear-gradient(rgb(242 245 243 / 1.5%) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(242 245 243 / 1.5%) 1px, transparent 1px);
   background-size: auto, 36px 36px, 36px 36px;
   pointer-events: none;
 }
@@ -3081,7 +3145,7 @@ body.login-page {
 
 .button--primary:hover {
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgb(16 24 40 / 14%);
+  box-shadow: 0 4px 12px rgb(13 27 36 / 16%);
 }
 
 .button--primary:active {
@@ -3154,7 +3218,7 @@ body.login-page {
 .demo__hit path.is-lit {
   stroke: var(--data-on-light);
   opacity: 1;
-  filter: drop-shadow(0 0 6px rgb(86 210 190 / 55%));
+  filter: drop-shadow(0 0 6px rgb(82 211 190 / 55%));
 }
 
 .demo.is-syncing .demo__hit path.is-hot,
@@ -3162,7 +3226,7 @@ body.login-page {
   stroke: var(--data-on-light);
   stroke-width: 2.5;
   opacity: 1;
-  filter: drop-shadow(0 0 8px rgb(86 210 190 / 80%));
+  filter: drop-shadow(0 0 8px rgb(82 211 190 / 80%));
 }
 
 .demo__doc {
@@ -3235,8 +3299,8 @@ body.login-page {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
   gap: var(--sp-3);
-  border-inline-start: 3px solid var(--accent);
-  background: linear-gradient(105deg, color-mix(in srgb, var(--accent) 6%, var(--surface)), var(--surface) 68%);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
 }
 
 .first-key-panel > .app-alert {
@@ -3363,12 +3427,16 @@ body.login-page {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   font-weight: 500;
-  white-space: normal;
+}
+
+.key-expiry {
+  white-space: nowrap;
 }
 
 .key-replacement,
 .app-table__key-relation {
   color: var(--muted);
+  white-space: normal;
 }
 
 .key-replacement code,

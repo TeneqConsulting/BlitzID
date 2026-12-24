@@ -32,6 +32,7 @@ from app.billing import (
 from app.db import get_db
 from app.entitlement import budget_since, budget_used, effective_plan
 from app.keys import (
+    expiry_label,
     generate_api_key,
     is_active,
     key_status,
@@ -399,6 +400,7 @@ def _key_rows(
                 "active": is_active(key, now),
                 "rotating": expires_at is not None,
                 "expires_at": expires_at,
+                "expiry_label": expiry_label(expires_at, now) if expires_at else None,
                 "last_used": aware_utc(key.last_used_at),
                 "created_at": aware_utc(key.created_at),
                 "role": role,

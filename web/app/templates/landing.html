@@ -212,7 +212,26 @@ for (;;) {
                   <li>antispoof</li>
                 </ul>
               </div>
-              <pre class="ledger__fields"><span class="k">"face"</span>: {
+              <div class="ledger__media">
+                <svg class="ledger__map" viewBox="0 0 320 124" role="img" aria-label="Face detection overlay: one portrait with a bounding box, five landmark points, and confidence 0.99.">
+                  <rect class="ledger__map-plate" x="10" y="10" width="92" height="104" rx="8" />
+                  <circle class="ledger__map-portrait" cx="56" cy="45" r="16" />
+                  <path class="ledger__map-portrait" d="M30 103c2-18 12-28 26-28s24 10 26 28" />
+                  <rect class="ledger__map-box" x="35" y="24" width="42" height="58" />
+                  <path class="ledger__map-corner" d="M35 34V24h10M67 24h10v10M77 72v10H67M45 82H35V72" />
+                  <g class="ledger__map-points">
+                    <circle cx="45" cy="42" r="2.2" />
+                    <circle cx="67" cy="42" r="2.2" />
+                    <circle cx="56" cy="55" r="2.2" />
+                    <circle cx="46" cy="68" r="2.2" />
+                    <circle cx="66" cy="68" r="2.2" />
+                  </g>
+                  <text class="ledger__map-key" x="122" y="36">face[0]</text>
+                  <text class="ledger__map-value" x="122" y="58">bbox [143, 132, 164, 198]</text>
+                  <text class="ledger__map-value" x="122" y="80">confidence 0.99</text>
+                  <text class="ledger__map-value" x="122" y="102">landmarks 5</text>
+                </svg>
+                <pre class="ledger__fields"><span class="k">"face"</span>: {
   <span class="k">"faces"</span>: [{
     <span class="k">"bbox"</span>: [<span class="n">143</span>, <span class="n">132</span>, <span class="n">164</span>, <span class="n">198</span>],
     <span class="k">"confidence"</span>: <span class="n">0.99</span>,
@@ -231,6 +250,7 @@ for (;;) {
     <span class="k">"spoof_score"</span>: <span class="n">0.03</span>
   }]
 }</pre>
+              </div>
             </article>
 
             <article class="ledger__row">

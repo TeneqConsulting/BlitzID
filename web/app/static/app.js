@@ -5,9 +5,11 @@ document.querySelectorAll("[data-tabs]").forEach((tabList) => {
     for (const tab of tabs) {
       const selected = tab === active;
       const panel = document.getElementById(tab.getAttribute("aria-controls"));
+      const wasSelected = tab.getAttribute("aria-selected") === "true";
       tab.setAttribute("aria-selected", String(selected));
       tab.tabIndex = selected ? 0 : -1;
       if (panel) panel.hidden = !selected;
+      if (selected && !wasSelected) tab.dispatchEvent(new Event("tabselect"));
     }
   }
 
@@ -104,22 +106,23 @@ if (header) {
 const year = document.querySelector("[data-year]");
 if (year) year.textContent = String(new Date().getFullYear());
 
-// Hero scan: highlight each JSON line as the sweep passes its field, then
-// animate the specimen brackets; pause and repeat. JSON text keeps full
-// contrast throughout. Skipped under reduced motion, where the static page
-// already shows everything.
+// Hero scan: one sweep when the demo becomes visible; returning to the Result
+// tab replays it. Never loops. JSON text keeps full contrast throughout.
+// Skipped under reduced motion, where the static page already shows everything.
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 const demo = document.querySelector(".demo");
 const demoDoc = document.querySelector(".demo__doc");
 if (demo && demoDoc && !reduceMotion.matches) {
   const SCAN_START_MS = 400;
   const SCAN_MS = 2600;
-  const HOLD_MS = 3200;
+  const SCAN_END_MS = SCAN_START_MS + SCAN_MS + 200;
   const lines = [...demo.querySelectorAll(".demo__line")];
   const marks = [...demo.querySelectorAll(".demo__hit path[data-at]")];
   const timers = [];
+  let started = false;
 
   const runScan = () => {
+    started = true;
     for (const timer of timers) window.clearTimeout(timer);
     timers.length = 0;
     demo.classList.add("is-syncing");
@@ -133,7 +136,12 @@ if (demo && demoDoc && !reduceMotion.matches) {
         window.setTimeout(() => item.classList.add("is-lit"), SCAN_START_MS + at * SCAN_MS),
       );
     }
-    timers.push(window.setTimeout(runScan, SCAN_START_MS + SCAN_MS + HOLD_MS));
+    timers.push(
+      window.setTimeout(() => {
+        demo.classList.remove("is-syncing");
+        demoDoc.classList.remove("is-scanning");
+      }, SCAN_END_MS),
+    );
   };
 
   // Hovering a JSON row brightens the matching bracket on the card.
@@ -159,5 +167,27 @@ if (demo && demoDoc && !reduceMotion.matches) {
     });
   }
 
-  window.setTimeout(runScan, 600);
+  const startOnce = () => {
+    if (started) return;
+    runScan();
+  };
+  if ("IntersectionObserver" in window) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        startOnce();
+      },
+      { threshold: 0.2 },
+    );
+    observer.observe(demo);
+  } else {
+    window.setTimeout(startOnce, 600);
+  }
+
+  // Returning to Result after viewing Request replays the sweep. Selecting the
+  // already-open Result tab again does not count as returning.
+  demo.querySelector("#tab-result")?.addEventListener("tabselect", () => {
+    window.setTimeout(runScan, 0);
+  });
 }

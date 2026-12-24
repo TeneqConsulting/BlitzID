@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- The landing page's face ledger pairs its JSON sample with a detection-overlay
+  diagram (bounding box, five landmarks, confidence).
 - Advisory `forensics` analysis block: `analyze_forensics()` and the
   `/v1/analyze -F types=forensics` section return cheap classical
   copy-move (SIFT + RANSAC), multi-quality ELA, JPEG block-grid, and
@@ -27,6 +29,15 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Visual identity across landing, dashboard, and legal pages: passport-ink and
+  ultramarine with a security-print mint accent, a new logo (capture brackets
+  and mint bolt) on the favicon and social card, full-bordered alerts and plan
+  cards instead of one-sided bars, and slightly larger mono labels.
+- The hero scan runs one sweep when the demo enters view and replays only when
+  returning to the Result tab instead of looping.
+- Dashboard key-expiry labels omit the year unless it differs from the current
+  one, and the activity chart explains each day's requests, metered quota, and
+  job-outcome bars.
 - Landing, dashboard, privacy, and docs copy now match enforced billing,
   key-limit, free-fallback, shared-organization deletion, billing-record
   retention, hosted-versus-self-hosted data handling, model-provider text

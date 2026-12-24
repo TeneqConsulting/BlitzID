@@ -55,3 +55,13 @@ def key_status(key: ApiKey, now: datetime) -> str:
     if expires is not None:
         return "Rotating"
     return "Active"
+
+
+def expiry_label(expires: datetime, now: datetime) -> str:
+    """Dashboard expiry stamp; the year appears only when it differs from ``now``.
+
+    Rotation windows last 24 hours, so the common label omits the year while
+    long-expired keys stay unambiguous.
+    """
+    fmt = "%b %-d, %H:%M UTC" if expires.year == now.year else "%b %-d, %Y, %H:%M UTC"
+    return expires.strftime(fmt)

@@ -6,12 +6,24 @@ pop", read this file instead. Source of truth for tokens is
 
 ## Brand
 
-- Ink navy (`--ink` #101828) carries structure. Use indigo (`--accent` #3549ad)
-  for links and primary actions on light surfaces, and soft blue
-  (`--accent-on-dark` #c2d0fa) for the wordmark, focus, and accents on navy.
-  Use muted blue (`--usage-accent` #4d629b) for dashboard usage and indigo
-  for plan selection. Keep teal for extracted data and active/success states,
-  amber for warnings, and red for destructive actions.
+- Passport ink (`--ink` #0d1b24) carries structure. Use ultramarine
+  (`--accent` #2c4a8e) for links and primary actions on light surfaces, and
+  soft blue (`--accent-on-dark` #c7d7f2) for the wordmark, focus, and accents
+  on ink. Dashboard meters reuse `--accent` on `--usage-track` #e3ebe8; plan
+  selection uses `--accent`.
+- Security-print mint (`--data` #52d3be on dark, `--data-on-light` #16756b on
+  light) is the brand spark: logo bolt, scan sweep, extracted data, and live
+  matches. Keep mint off action buttons and links. Verified green
+  (`--success` #1c6b45) marks success and active states; amber
+  (`--warning` #8a4b12) warnings; stamp red (`--danger` #b42318) errors and
+  destructive actions only.
+- Paper is cool archival paper (`--paper` #f2f5f3), not cream. Neutrals carry
+  a faint green-grey cast; borders are `--border` #d7e0dd, `--border-strong`
+  #b9c7c3, `--border-control` #6b7f7b.
+- Logo: ink tile, paper capture brackets (top-left + bottom-right, 2px on a
+  32 grid), mint bolt at 0.78 scale. Do not add more corners. Favicon, header
+  mark, and `og.svg` use the same geometry and tokens; OG is rasterized to
+  `og.png` after artwork changes.
 - All text is JetBrains Mono. One typeface is the identity — never introduce
   another family or a "modern" sans "for readability".
 - The voice is short and declarative ("ID documents to JSON.").
@@ -30,13 +42,18 @@ pop", read this file instead. Source of truth for tokens is
 - No card grids as filler, no cards in the hero, no pill/label soup. The mono
   eyebrow labels (`app-kicker`, section labels) are a closed system: reuse the
   existing ones, do not invent new label styles.
+- No one-sided colored bars on rounded boxes. Alerts and callouts use a full
+  border plus a tinted surface; recommended plans use a full border or tint,
+  never an inset top bar.
 - No gradient-text, no floating badges or promo stickers over hero media.
 
 ## Motion
 
 - Budget: 2–3 intentional motions per page — one entrance, one scroll-linked
   effect, one hover/reveal. Motion exists to create presence, hierarchy, or
-  affordance; if a reviewer cannot say which, remove it.
+  affordance; if a reviewer cannot say which, remove it. The hero scan runs
+  one sweep when it first enters view and replays only when the person
+  returns to the Result tab; it never loops.
 - Tokens: `--t-fast` 140ms (hover feedback), `--t-med` 320ms (state changes),
   `--t-slow` 480ms (entrance); `--ease-out-expo` for reveals,
   `--ease-spring` for tactile returns. Never linear.
