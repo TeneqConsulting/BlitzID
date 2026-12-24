@@ -25,6 +25,9 @@ from blitzid.api._jobs import ClaimedJob, RedisJobStore, StaleClaimError
 from blitzid.api._routes import ANALYZE_ROUTE
 
 _LOG = logging.getLogger(__name__)
+#: Idle claim poll interval. Kept short so a submitted job starts without
+#: a perceptible queue delay; the stop event wakes workers immediately.
+_IDLE_POLL_SECONDS = 0.01
 
 
 class _JobCancelled(Exception):
@@ -73,7 +76,7 @@ class Workers:
         while not self._stop.is_set():
             claimed = self._claim_safely()
             if claimed is None:
-                self._stop.wait(0.1)
+                self._stop.wait(_IDLE_POLL_SECONDS)
                 continue
             self._execute(claimed)
 
@@ -187,11 +190,11 @@ class Workers:
     def _claim_safely(self) -> ClaimedJob | None:
         """Claim the next job; a store outage backs off instead of spinning.
 
-        The loop polls (``RedisJobStore.claim()`` is non-blocking);
+        The loop polls quickly (``RedisJobStore.claim()`` is non-blocking);
         self-hosters wanting the blocking variant can call
         ``claim(timeout=...)`` — the store supports ``BLMOVE`` with a
-        bounded wait. The 0.1 s poll costs at most one poll interval
-        of start latency against a ~300 ms OCR-bound job.
+        bounded wait. The short poll keeps job start latency near zero
+        against a ~300 ms OCR-bound job without delaying shutdown.
         """
         try:
             return self._store.claim()

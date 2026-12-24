@@ -999,10 +999,11 @@ rule applies.
 `RapidOCRReader` runs RapidOCR's **PP-OCR** ONNX models (RapidOCR 3.10
 defaults: PP-OCRv6 small detection/recognition plus the PP-OCR mobile
 direction classifier) on CPU. OpenVINO is a core dependency, so the
-default path runs the same ONNX files on OpenVINO's CPU plugin (~297 ms
-vs ~492 ms with onnxruntime on the audit host for the specimen);
+default path runs the same ONNX files on OpenVINO's CPU plugin (~284 ms
+vs ~464 ms with onnxruntime on the audit host for the specimen);
 onnxruntime remains selectable explicitly. `model_type="medium"`
-uses the slower PP-OCRv6 medium files for a modest accuracy increase.
+uses the slower PP-OCRv6 medium files for a modest accuracy increase
+(~896 ms on the same host).
 The FastFace attribute model and MiniFASNet anti-spoof model use the
 onnxruntime CPU profile.
 
@@ -1016,38 +1017,58 @@ volume; see [models/README.md](models/README.md).
 ## Performance
 
 Rough single-image timings from [`scripts/benchmark.py`](scripts/benchmark.py)
-(AMD Ryzen Threadripper PRO 5975WX, 32 cores / 64 threads; python
-3.12, opencv 5.1, onnxruntime 1.32, x86_64; median of 10 warm runs; init
-is the median of 5 constructions):
+(modern x86_64 CPU; python 3.12, opencv 5.1, onnxruntime 1.32; median
+of 10 warm runs; init is the median of 5 constructions, or the first
+call for OCR/MRZ and forensics rows):
 
 | Pipeline | Benchmark | Init (ms) | Median (ms) |
 |---|---|---|---|
-| fast | `detect_face` (specimen ID card) | 2.9 | 8.0 |
-| balanced | `detect_face` (specimen ID card) | 2.8 | 11.2 |
-| accurate | `detect_face` (specimen ID card) | 2.4 | 11.2 |
-| balanced | `detect_face_with_metrics` (cache hit) | — | 3.4 |
-| FaceVerifier | `verify` (specimen ID card, same image twice) | 55.2 | 26.1 |
-| FaceAttributeReader | `read` (detect + FastFace attributes) | 27.2 | 12.7 |
-| AntiSpoofReader | `read` (detect + MiniFASNetV2-SE anti-spoof) | 25.6 | 16.6 |
-| DocumentCropper | `crop` (German ID, classical fast path) | 7.9 | 6.9 |
-| DocumentCropper | `crop` (NYS license, DocAligner FastViT-T8 fallback) | 81.5 | 35.9 |
-| Forensics | `analyze_forensics` (specimen ID card, no model) | 63.4 | 55.9 |
-| RapidOCRReader | `read` (specimen ID card, OpenVINO backend) | 828.3 | 287.9 |
-| MRZReader | `read` (specimen ID card, bottom-zone fast path) | 265.6 | 193.6 |
-| End-to-end | detect + OCR/MRZ + verify, median | 631.4 | 220.7 |
-| End-to-end | detect + OCR/MRZ + verify, p95 | — | 221.6 |
+| fast | `detect_face` (specimen ID card) | 3.1 | 8.3 |
+| balanced | `detect_face` (specimen ID card) | 2.5 | 12.6 |
+| accurate | `detect_face` (specimen ID card) | 2.6 | 11.0 |
+| balanced | `detect_face_with_metrics` (cache hit) | — | 3.3 |
+| balanced | `detect_face` (Solvay 29-face photo) | — | 26.2 |
+| FaceVerifier | `verify` (specimen ID card, same image twice) | 56.2 | 25.4 |
+| FaceAttributeReader | `read` (detect + FastFace Large attributes) | 27.2 | 13.1 |
+| FaceAttributeReader (small) | `read` (detect + FastFace Small attributes) | 17.2 | 12.2 |
+| AntiSpoofReader | `read` (detect + MiniFASNetV2-SE anti-spoof) | 23.0 | 16.7 |
+| DocumentCropper | `crop` (German ID, classical fast path) | 7.7 | 7.0 |
+| DocumentCropper | `crop` (NYS license, DocAligner FastViT-T8 fallback) | 69.4 | 35.3 |
+| Forensics | `analyze_forensics` (specimen ID card, no model) | 58.5 | 53.3 |
+| BarcodeReader | `read` (synthetic AAMVA PDF417) | 0.0 | 0.4 |
+| Consistency | `cross_check` + `document_photo` (synthetic records) | — | 0.1 |
+| Liveness | `verify_action` (3 actions, synthetic frames) | — | 0.0 |
+| RapidOCRReader | `read` (specimen ID card, OpenVINO small) | 850.5 | 284.0 |
+| RapidOCRReader (onnxruntime) | `read` (specimen ID card, onnxruntime small) | 544.8 | 463.7 |
+| RapidOCRReader (medium) | `read` (specimen ID card, OpenVINO medium) | 1617.6 | 896.0 |
+| RapidOCRReader (license) | `read` (NYS license, visual zone) | 179.7 | 130.5 |
+| MRZReader | `read` (specimen TD1, bottom-zone fast path) | 252.4 | 194.7 |
+| MRZReader (full image) | `read` (specimen TD1, `fast_crop=False`) | 287.0 | 282.9 |
+| MRZReader (TD3 passport) | `read` (passport specimen, bottom-zone fast path) | 221.2 | 168.0 |
+| End-to-end | detect + OCR/MRZ + verify, median (TD1 specimen) | 695.4 | 203.7 |
+| End-to-end | detect + OCR/MRZ + verify, p95 (TD1 specimen) | — | 209.3 |
+| End-to-end | detect + OCR/MRZ + verify, median (TD3 passport) | 215.8 | 176.6 |
+| End-to-end | detect + OCR/MRZ + verify, p95 (TD3 passport) | — | 179.2 |
 
 The Forensics row runs the bounded 1000 px classical pass (SIFT
 copy-move, three JPEG recompressions, JPEG-grid score, and metadata
-hints); it loads no model weights. The MRZ row benefits from the
+hints); it loads no model weights. The MRZ rows benefit from the
 bottom-zone fast path (the code strip lives in the lower third of the
-document; the full image is OCR'd only
-when the zone holds no valid MRZ). The end-to-end rows run the full
-in-memory ID-read flow — face detection, OCR + MRZ read with the
-zone fast path, and a 1:1 verification — and are the numbers to hold
-against a "sub-second ID read" bar: warm p95 is ~222 ms on this host.
-OCR escalation to PP-OCRv6 medium (when a read comes back weak) adds
-its latency only on weak reads.
+document; the full image is OCR'd only when the zone holds no valid
+MRZ): the full-image row shows the ~90 ms cost of skipping that path.
+The end-to-end rows run the full in-memory ID-read flow — face
+detection, OCR + MRZ read with the zone fast path, and a 1:1
+verification — on both the TD1 specimen and the TD3 passport, and are
+the numbers to hold against a "sub-second ID read" bar: warm p95 is
+~209 ms (TD1) and ~179 ms (TD3) on this host. OCR escalation to
+PP-OCRv6 medium (when a read comes back weak) adds its latency only on
+weak reads; the medium row above is that tier's standalone timing.
+Barcode, consistency, and liveness are model-free; the latter two are
+sub-millisecond pure functions. `StructuredOCRReader` (external LLM
+endpoint) and the HTTP/PDF request path are intentionally not timed
+by this library benchmark. At API startup one synthetic OCR warm-up
+read absorbs the first-inference graph compilation, and MRZ-only jobs
+use the bottom-zone fast path instead of the full OCR pass.
 
 For the NYS crop row, init includes the first lazy DocAligner load and
 the median includes the classical pass plus the fallback. The Docker

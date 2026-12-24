@@ -2,10 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.6.3] - 2026-12-24
 
 ### Added
 
+- Benchmark script covers PDF417/AAMVA barcode reading, the pure
+  consistency and liveness checks, FastFace Small, RapidOCR's
+  onnxruntime and medium tiers, the full-image MRZ path, TD3 passport
+  OCR/MRZ/end-to-end, and multi-face detection.
 - The landing page's face ledger pairs its JSON sample with a detection-overlay
   diagram (bounding box, five landmarks, confidence).
 - Advisory `forensics` analysis block: `analyze_forensics()` and the
@@ -29,6 +33,14 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Dependency refresh in `uv.lock`.
+- API workers poll the job queue every 10 ms instead of 100 ms while
+  idle, removing most queue-start delay without changing analysis
+  results.
+- API startup runs one synthetic OCR warm-up read so OpenVINO graph
+  compilation is not charged to the first job, and MRZ-only jobs use the
+  bottom-zone fast path instead of full-image OCR. Jobs that also request
+  OCR, structured, or consistency output still share one full OCR pass.
 - Visual identity across landing, dashboard, and legal pages: passport-ink and
   ultramarine with a security-print mint accent, a new logo (capture brackets
   and mint bolt) on the favicon and social card, full-bordered alerts and plan

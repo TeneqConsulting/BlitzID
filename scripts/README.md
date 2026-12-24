@@ -88,13 +88,21 @@ uv run python scripts/export_openapi.py docs/openapi.json
 ## `benchmark.py` — pipeline timing
 
 Times engine init and warm per-call latency for the detection presets,
-the result cache, OCR/MRZ reading, document crop, classifiers, and
-advisory forensics. Prints a table and writes it to
-`results/benchmark-<timestamp>.md`.
+the result cache and multi-face detection, OCR/MRZ paths (OpenVINO and
+onnxruntime, small and medium tiers, TD1 and TD3 fixtures, full-image
+MRZ), document crop, classifiers, barcode reading, consistency and
+liveness checks, advisory forensics, and the end-to-end ID-read flow.
+Prints a table and writes it to `results/benchmark-<timestamp>.md`.
 
 ```bash
 uv run python scripts/benchmark.py --markdown
 ```
+
+`StructuredOCRReader` (external LLM endpoint) and HTTP/PDF request
+paths are outside this local library benchmark. The medium OCR row
+needs the medium PP-OCR weights (`download_models.py
+--ocr-model-type medium`); all other rows use the standard weights and
+committed fixtures.
 
 ## `midv500.py` — MIDV-500 dataset tooling (needs `scripts` extra)
 

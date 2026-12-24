@@ -3,7 +3,10 @@
 Sections of one job share a small memo, so detection, OCR, and the LLM
 each run at most once per image no matter how many types are requested:
 ``attributes`` and ``antispoof`` classify the ``face`` section's
-detections, and ``mrz`` parses the ``ocr`` section's text lines.
+detections, and ``mrz`` parses the ``ocr`` section's text lines. An MRZ
+job that requests no full-OCR section uses :meth:`MRZReader.read`, which
+runs the bottom-zone fast path and falls back to the full image only
+when the zone holds no valid MRZ.
 """
 
 from __future__ import annotations
@@ -34,6 +37,8 @@ from blitzid.reading.ocr import OCRText, RapidOCRReader
 from blitzid.reading.structurize import StructuredOCR, StructuredOCRReader
 
 FACE_CROP_PADDING = 0.2
+#: Section types that need every OCR line, not just the MRZ code strip.
+_FULL_OCR_TYPES = frozenset({"ocr", "structured", "consistency"})
 
 
 @dataclass
@@ -146,7 +151,12 @@ def _run_sections(
     *encoded* carries the upload bytes for metadata hints; PDF pages
     have no per-page encoded source.
     """
-    memo: dict[str, Any] = {"encoded_image": encoded}
+    memo: dict[str, Any] = {
+        "encoded_image": encoded,
+        "full_ocr_required": any(
+            analysis_type in _FULL_OCR_TYPES for analysis_type in types
+        ),
+    }
     sections: dict[str, Any] = {}
     for analysis_type in dict.fromkeys(types):
         _check_deadline(deadline)
@@ -236,13 +246,15 @@ def _read_attributes(
 
 
 def _read_mrz(img: np.ndarray, engines: Engines, memo: dict[str, Any]) -> MRZRecord:
-    """Parse the MRZ from the shared OCR text lines."""
+    """Parse the MRZ, reusing shared OCR only when full OCR is needed."""
     reader = engines.mrz_reader
     if reader is None:
         raise ModelError("mrz analysis requires the initialized RapidOCR engine")
 
     def _load() -> MRZRecord:
-        return reader.parse(_read_texts(img, engines, memo), img=img)
+        if memo.get("full_ocr_required", False):
+            return reader.parse(_read_texts(img, engines, memo), img=img)
+        return reader.read(img)
 
     return _memoized(memo, "mrz", _load)
 

@@ -57,7 +57,7 @@ from fastapi.testclient import TestClient
 
 from blitzid._models import default_intra_op_threads
 from blitzid.api._analyze import Engines
-from blitzid.api._app import create_app
+from blitzid.api._app import _warm_ocr_engine, create_app
 from blitzid.api._config import ApiConfig
 from blitzid.api._jobs import (
     CLAIM_PREFIX,
@@ -72,7 +72,7 @@ from blitzid.api._jobs import (
     StaleClaimError,
 )
 from blitzid.api._liveness import ChallengeStore
-from blitzid.api._workers import Workers
+from blitzid.api._workers import _IDLE_POLL_SECONDS, Workers
 
 
 def _now() -> float:
@@ -253,12 +253,22 @@ class _StubMRZReader:
     def __init__(self, record: MRZRecord | Exception) -> None:
         self._record = record
         self.calls = 0
+        self.read_calls = 0
+        self.parse_calls = 0
 
-    def parse(self, lines: Any, img: Any = None) -> MRZRecord:
+    def _result(self) -> MRZRecord:
         self.calls += 1
         if isinstance(self._record, Exception):
             raise self._record
         return self._record
+
+    def read(self, image_input: Any) -> MRZRecord:
+        self.read_calls += 1
+        return self._result()
+
+    def parse(self, lines: Any, img: Any = None) -> MRZRecord:
+        self.parse_calls += 1
+        return self._result()
 
 
 class _StubBarcodeReader:
@@ -745,6 +755,31 @@ class TestSubmitLifecycle:
             _submit(client)
             store.claim()
             assert store.sweep() == 0
+
+    def test_idle_worker_polls_for_jobs_quickly(self) -> None:
+        waits: list[float] = []
+
+        class _Stop:
+            def is_set(self) -> bool:
+                return bool(waits)
+
+            def wait(self, timeout: float | None = None) -> bool:
+                waits.append(timeout or 0.0)
+                return True
+
+        config = ApiConfig(
+            redis_url="redis://localhost:6379/0",
+            max_upload_bytes=20 * 1024 * 1024,
+            ttl_seconds=900,
+            max_queued=50,
+            max_concurrent=1,
+            lease_seconds=120,
+        )
+        workers = Workers(MemoryJobStore(), _stub_engines(), config)
+        workers._stop = _Stop()
+        workers._work()
+        assert waits == [_IDLE_POLL_SECONDS]
+        assert waits[0] <= 0.02
 
     def test_running_job_lease_is_renewed(self) -> None:
         """A heartbeat thread extends the claim while a job runs, so a
@@ -1897,6 +1932,27 @@ class TestConsistencyJob:
         assert engines.attribute_reader.calls == 1
         assert engines.antispoof_reader.calls == 1
 
+    @pytest.mark.parametrize("types", ["mrz", "face,mrz", "mrz,barcode"])
+    def test_mrz_without_full_ocr_uses_fast_path(self, types: str) -> None:
+        engines = _stub_engines()
+        with _client(store=MemoryJobStore(), engines=engines) as client:
+            response = _submit(client, types=types)
+            body = _poll_done(client, response.json()["job_id"])
+        assert body["status"] == "done"
+        assert engines.ocr_reader.calls == 0
+        assert engines.mrz_reader.read_calls == 1
+        assert engines.mrz_reader.parse_calls == 0
+
+    def test_mrz_with_full_ocr_shares_the_shared_pass(self) -> None:
+        engines = _stub_engines()
+        with _client(store=MemoryJobStore(), engines=engines) as client:
+            response = _submit(client, types="mrz,ocr")
+            body = _poll_done(client, response.json()["job_id"])
+        assert body["status"] == "done"
+        assert engines.ocr_reader.calls == 1
+        assert engines.mrz_reader.read_calls == 0
+        assert engines.mrz_reader.parse_calls == 1
+
     def test_sections_share_failed_ocr_work(self) -> None:
         engines = _stub_engines(ocr_texts=ModelError("OCR failed"))
         with _client(store=MemoryJobStore(), engines=engines) as client:
@@ -1914,6 +1970,16 @@ class TestConsistencyJob:
             response = _submit(client, types="structured,consistency")
             _poll_done(client, response.json()["job_id"])
         assert engines.structured_reader.calls == 1
+
+    def test_ocr_warmup_reads_synthetic_text(self) -> None:
+        reader = _StubOCRReader([_ocr_text()])
+        _warm_ocr_engine(reader)
+        assert reader.calls == 1
+
+    def test_ocr_warmup_failure_is_swallowed(self) -> None:
+        reader = _StubOCRReader(ModelError("warm-up failed"))
+        _warm_ocr_engine(reader)
+        assert reader.calls == 1
 
     def test_mismatch_flips_consistent(self) -> None:
         record = StructuredOCR(

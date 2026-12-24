@@ -172,6 +172,32 @@ _UPLOAD_BODY_REFS: Mapping[str, str] = MappingProxyType(
 _JOB_ID_RE = re.compile(r"[0-9a-f]{32}")
 
 
+def _warm_ocr_engine(ocr_reader: RapidOCRReader) -> None:
+    """Run one synthetic text read so model compilation happens at startup.
+
+    OpenVINO compiles its CPU graphs on the first inference, not at
+    reader construction; without a warm-up the first OCR job pays that
+    one-time cost. A failure is logged without its text and leaves the
+    engine in place for normal per-request error reporting.
+    """
+    canvas = np.full((160, 480, 3), 255, dtype=np.uint8)
+    for text, baseline in (("WARMUP 123", 60), ("SPECIMEN 456", 120)):
+        cv2.putText(
+            canvas,
+            text,
+            (16, baseline),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            1.0,
+            (0, 0, 0),
+            2,
+            cv2.LINE_AA,
+        )
+    try:
+        ocr_reader.read(canvas)
+    except BlitzIDError as e:
+        _LOG.warning("ocr warm-up failed: %s", type(e).__name__)
+
+
 def _build_engines(config: ApiConfig) -> Engines:
     """Start the engine singletons; unavailable engines degrade to None."""
     try:
@@ -215,6 +241,7 @@ def _build_engines(config: ApiConfig) -> Engines:
             ),
         )
         mrz_reader = MRZReader(reader=ocr_reader, log_level=logging.WARNING)
+        _warm_ocr_engine(ocr_reader)
     except BlitzIDError as e:
         _LOG.warning("ocr/mrz engines unavailable: %s", e)
     barcode_reader = None
