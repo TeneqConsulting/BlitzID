@@ -247,8 +247,10 @@ For full local hosted development with hot reload, run
 PostgreSQL, Redis, migrations, models, and authenticated API with production-
 shaped quota enforcement (see [`docs/integration.md`](docs/integration.md)).
 Open the website at `http://localhost:8001` and API docs at
-`http://localhost:17800/docs`. For a direct-Uvicorn website with SQLite, see
-[`web/README.md`](web/README.md).
+`http://localhost:17800/docs`. To test paid billing against a Stripe sandbox,
+add the sandbox keys and prices to `.env` and run with `--profile stripe`; see
+[`web/README.md`](web/README.md) for the one-time webhook secret command. For a
+direct-Uvicorn website with SQLite, see [`web/README.md`](web/README.md).
 
 **POST /v1/analyze** submits a job (`multipart/form-data`): an `image`
 file (any OpenCV-decodable format, or a PDF of at most 10 pages) and

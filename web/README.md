@@ -65,8 +65,15 @@ create an account or API key locally yet. To sign in locally, create
 Google/GitHub OAuth apps with the redirect URI
 `http://localhost:18081/auth/callback/{provider}` and set the four
 `GOOGLE_*`/`GITHUB_*` variables. For real billing, set the Stripe variables and
-forward webhooks with
-`stripe listen --forward-to localhost:18081/webhooks/stripe`.
+forward webhooks with the same event list the Compose listener uses:
+
+```bash
+stripe listen \
+  --events checkout.session.completed,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,invoice.paid,invoice.payment_failed \
+  --forward-to localhost:18081/webhooks/stripe
+```
+
+With the Docker dev stack, use the built-in `stripe` profile described below.
 
 For local no-charge preview billing, set `ENVIRONMENT=development` and
 `BLITZID_WEB_LOCAL_BILLING=1` in the root `.env` before `uv run uvicorn`. Accounts without a
@@ -74,7 +81,35 @@ Stripe customer can then upgrade from the Free plan to Starter, Pro, or Scale
 and switch between paid plans locally without a charge. They can also cancel
 the preview plan immediately without deleting their account or keys; the
 organization returns to the Free plan. These shortcuts are disabled in
-production and whenever `BLITZID_WEB_LOCAL_BILLING` is unset.
+production, whenever `BLITZID_WEB_LOCAL_BILLING` is unset, and whenever
+`STRIPE_SECRET_KEY` enables real Stripe billing.
+
+### Stripe sandbox in the Docker dev stack
+
+`docker-compose.dev.yml` can forward a Stripe sandbox's webhooks into the
+website with the Stripe CLI through the optional `stripe` Compose profile. Put
+the sandbox secret key (`sk_test_...`) and the three price IDs in the root
+`.env`, then fetch the listener's webhook signing secret once:
+
+```bash
+docker compose -f docker-compose.dev.yml --profile stripe run --rm --no-deps -T stripe listen --print-secret
+```
+
+Set the printed `whsec_...` as `STRIPE_WEBHOOK_SECRET` in the root `.env` (use
+the listener's secret, not a Dashboard webhook destination's secret), then
+start the stack with the profile:
+
+```bash
+docker compose -f docker-compose.dev.yml --profile stripe up --build
+```
+
+The service forwards `checkout.session.completed`,
+`customer.subscription.created`/`updated`/`deleted`, `invoice.paid`, and
+`invoice.payment_failed` to `http://web:8080/webhooks/stripe`. It keeps the
+fixed `STRIPE_DEVICE_NAME` (default `blitzid-dev`) so the signing secret
+survives container restarts; re-run `--print-secret` if the sandbox, API key,
+or device name changes. Configure the sandbox's Customer Portal (prices, plan
+switching, cancellation) as described below before testing upgrades.
 
 API keys are created from the dashboard after sign-in. New workspaces start on
 Free (100 requests/month, 10/minute, 1 key); the local preview billing flags
@@ -92,7 +127,7 @@ the API documentation.
 
 In Stripe's default Customer Portal configuration, enable **Switch plan** and
 add all three configured monthly prices. Configure proration and effective timing
-there. **Compare plans** shows the available plans. Selecting **Switch to Scale**,
+there. **Upgrade plan** (Free) or **Change plan** (paid) shows the available plans. Selecting **Switch to Scale**,
 **Switch to Pro**, or **Switch to Starter** opens Stripe to confirm the change to the existing
 subscription. Existing keys and calendar-month history are retained; a new
 quota window starts when the new limits take effect. **Manage billing** opens the
@@ -144,6 +179,10 @@ schema always matches the API release in the same build context.
 | `BLITZID_WEB_LOCAL_BILLING` | off | Enables no-charge plan activation in development |
 | `BLITZID_WEB_OPENAPI_PATH` | `app/static/openapi.json` | Bundled schema path |
 | `BLITZID_WEB_VERSION` | `0.0.0` | Reported by `/healthz` |
+
+The Compose `stripe` listener also reads `STRIPE_DEVICE_NAME` (default
+`blitzid-dev`) to pin its CLI device name and webhook signing secret; the
+website itself does not read it.
 
 Hosted API enforcement (API service):
 

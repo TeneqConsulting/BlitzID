@@ -230,7 +230,7 @@
             {% elif show_compare_link or can_manage_billing or can_cancel_plan or org.plan == "enterprise" %}
             <div class="row-actions app-panel__actions">
               {% if show_compare_link %}
-              <a class="button button--soft" href="/dashboard?plans=1#plan-options">Compare plans</a>
+              <a class="button button--soft" href="/dashboard?plans=1#plan-options">{{ plan_action_label }}</a>
               {% endif %}
               {% if can_manage_billing %}
               {{ billing_button(quiet=can_switch_plan) }}
@@ -255,7 +255,7 @@
         <section class="plan-options" aria-labelledby="plan-options">
           <div class="app-panel__head">
             <div>
-              <h2 id="plan-options" tabindex="-1">Compare plans</h2>
+              <h2 id="plan-options" tabindex="-1">{{ plan_action_label }}</h2>
                {% if local_billing and not selected_plan %}<p class="app-note">Preview only. No payment required.</p>{% endif %}
             </div>
             <a class="app-meta" href="/dashboard#current-plan">Hide plans</a>

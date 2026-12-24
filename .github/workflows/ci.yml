@@ -71,6 +71,8 @@ jobs:
         run: docker compose -f docker-compose.yml config --quiet
       - name: Validate dev compose
         run: docker compose -f docker-compose.dev.yml config --quiet
+      - name: Validate dev compose Stripe profile
+        run: docker compose -f docker-compose.dev.yml --profile stripe config --quiet
       - name: Validate dev GPU override
         run: docker compose -f docker-compose.dev.yml -f docker-compose.gpu.yml config --quiet
       - name: Validate Coolify compose

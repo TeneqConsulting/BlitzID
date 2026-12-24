@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- The development Compose stack now has an opt-in `stripe` profile that runs
+  the Stripe CLI webhook listener against a Stripe sandbox and forwards the
+  handled billing events to the website. Set the sandbox keys and prices in
+  `.env`, fetch `STRIPE_WEBHOOK_SECRET` once with
+  `docker compose -f docker-compose.dev.yml --profile stripe run --rm --no-deps -T stripe listen --print-secret`,
+  then start with `--profile stripe`; `STRIPE_DEVICE_NAME` pins the listener
+  device so the signing secret survives restarts.
+
+### Changed
+
+- The dashboard plan action now reads **Upgrade plan** on the Free plan and
+  **Change plan** on paid plans.
+
+### Fixed
+
+- Invoice webhooks now reconcile against the live Stripe subscription so an
+  out-of-order `invoice.payment_failed` cannot re-arm grace on an `unpaid` or
+  recovered subscription.
+- A delayed `checkout.session.completed` event no longer replaces a live
+  stored subscription or downgrades a paying organization.
+- Scheduled cancellations now anchor the Free-floor quota budget at
+  `cancel_at` instead of webhook arrival time, and usage on the cancellation
+  date counts toward the Free quota.
+
 ## [0.7.1] - 2026-12-24
 
 ### Fixed

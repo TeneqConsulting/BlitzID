@@ -655,7 +655,7 @@ class PostgresApiAuth:
                 cur.execute(
                     """
                         SELECT COALESCE(SUM(requests), 0) AS total,
-                               COALESCE(SUM(requests) FILTER (WHERE day > %s), 0)
+                               COALESCE(SUM(requests) FILTER (WHERE day >= %s), 0)
                                    AS after_window
                         FROM usage_daily
                         WHERE org_id = %s::uuid AND day >= %s AND day <= %s

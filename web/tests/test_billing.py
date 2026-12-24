@@ -263,6 +263,39 @@ def test_budget_used_subtracts_the_plan_change_baseline() -> None:
     assert budget_used(80, 25, 55, old, old.date(), now) == 80
 
 
+def test_canceled_subscription_anchors_free_budget_at_cancel_at(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A late deleted event must not restart the Free budget at webhook time."""
+    now = datetime(2026, 12, 17, 12, tzinfo=UTC)
+    cancel_at = datetime(2026, 12, 15, tzinfo=UTC)
+    _frozen_clock(monkeypatch, now)
+    org = _org(
+        db,
+        plan="pro",
+        subscription_status="active",
+        cancel_at=cancel_at,
+        plan_changed_at=datetime(2026, 12, 1, tzinfo=UTC),
+        usage_base=0,
+    )
+    _usage(db, org, date(2026, 12, 14), 500)
+    _usage(db, org, date(2026, 12, 15), 300)
+    _usage(db, org, date(2026, 12, 16), 200)
+
+    apply_subscription(db, org, _snapshot("canceled", "price_pro"), _SETTINGS)
+
+    assert (org.plan, org.subscription_status) == ("free", "free")
+    assert org.plan_changed_at == cancel_at
+    assert org.usage_base == 800
+    since = budget_since(org.plan_changed_at, None, now)
+    assert since == date(2026, 12, 15)
+    # Usage metered after cancel_at still consumes the Free budget instead of
+    # being discarded when the deleted webhook arrives.
+    assert (
+        budget_used(1000, 200, org.usage_base, org.plan_changed_at, since, now) == 200
+    )
+
+
 def test_budget_used_falls_back_for_unrecorded_floor_windows() -> None:
     now = datetime(2027, 1, 10, tzinfo=UTC)
     changed = datetime(2027, 1, 3, tzinfo=UTC)

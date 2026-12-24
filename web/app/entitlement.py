@@ -146,7 +146,7 @@ def budget_since(
         now: Current UTC instant.
 
     Returns:
-        First day of the plan's monthly budget; usage on days after it
+        First day of the plan's monthly budget; usage on that day or later
         counts against the plan's quota.
     """
     since = plan_changed_at
@@ -178,7 +178,7 @@ def budget_used(
 
     Args:
         month_total: Metered requests this calendar month, all plans.
-        after_window: Metered requests on days after ``window_start``.
+        after_window: Metered requests on or after ``window_start``.
         usage_base: Month-to-date requests when the plan took effect.
         plan_changed_at: Instant the stored plan took effect, if known.
         window_start: First day of the budget window (see

@@ -63,7 +63,7 @@ _ERRORS = {
     "keylimit": (
         "You've reached your plan's key limit. Revoke an unused key, wait "
         "for a rotating old key to expire (its exact UTC expiry is shown "
-        "under API keys), or compare plans for a higher limit."
+        "under API keys), or choose a plan with a higher limit."
     ),
     "notfound": "That API key no longer exists.",
     "choose-plan": "Choose a paid plan to continue.",
@@ -437,7 +437,7 @@ def _usage_window(
     after_window = sum(
         count
         for day, count in zip(usage_days, usage_series, strict=True)
-        if day > since
+        if day >= since
     )
     used = budget_used(
         month_total,
@@ -533,6 +533,9 @@ def _dashboard_context(
             or org.plan == FREE_PLAN
         ),
         "plan_name": effective,
+        "plan_action_label": (
+            "Upgrade plan" if effective == FREE_PLAN else "Change plan"
+        ),
         "limits": limits,
         "plans": SELF_SERVE_PLANS,
         "can_checkout": can_checkout(org, now),

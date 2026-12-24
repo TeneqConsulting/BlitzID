@@ -103,6 +103,14 @@ PostgreSQL for the website instead of the direct-Uvicorn SQLite default and
 sets `BLITZID_API_AUTH_REQUIRED=1`, so local key and quota behavior matches
 production. The website is on port 8001 and the API on port 17800.
 
+To exercise paid billing in the development stack against a Stripe sandbox,
+add the sandbox keys and price IDs to `.env`, fetch the listener's webhook
+signing secret once with
+`docker compose -f docker-compose.dev.yml --profile stripe run --rm --no-deps -T stripe listen --print-secret`,
+set it as `STRIPE_WEBHOOK_SECRET`, and start with `--profile stripe`; see
+[`../web/README.md`](../web/README.md) for the listener details and portal
+setup.
+
 The API image ships code and dependencies only, never model weights: a
 Compose one-shot `models` service downloads them into the
 `blitzid_models` volume (existing verified weights are skipped), and the

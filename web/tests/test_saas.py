@@ -377,7 +377,7 @@ def _user_terms(app: Any) -> tuple[Any, str | None]:
 
 def _assert_oauth_dashboard(text: str) -> None:
     assert "Create your first API key" in text
-    assert 'href="/dashboard?plans=1#plan-options">Compare plans</a>' in text
+    assert 'href="/dashboard?plans=1#plan-options">Upgrade plan</a>' in text
     assert "Upgrade to Starter" not in text
     assert "<strong>Free</strong>" in text
     assert "$0 / month" in text
@@ -400,7 +400,8 @@ def test_oauth_callback_creates_one_user_and_org(app: Any, client: TestClient) -
 
 def _assert_free_plan_compare(text: str) -> None:
     assert "<strong>Free</strong>" in text
-    assert "Compare plans" in text
+    assert "Upgrade plan" in text
+    assert "Change plan" not in text
     assert "Upgrade to Starter" not in text
 
 
@@ -514,7 +515,7 @@ def test_canceled_plan_returns_to_free_and_keeps_keys(
     dashboard = client.get("/dashboard").text
     _assert_dashboard_plan(dashboard, "Free", "1 of 1 active")
     assert "Create key" not in dashboard
-    assert 'href="/dashboard?plans=1#plan-options">Compare plans</a>' in dashboard
+    assert 'href="/dashboard?plans=1#plan-options">Upgrade plan</a>' in dashboard
 
     client.post(
         "/billing/checkout",
@@ -1285,11 +1286,11 @@ def test_compare_plans_lists_only_upgrade_targets(app: Any, client: TestClient) 
     _login(client)
     _activate(app)
     dashboard = client.get("/dashboard")
-    compare_link = 'href="/dashboard?plans=1#plan-options">Compare plans</a>'
+    compare_link = 'href="/dashboard?plans=1#plan-options">Change plan</a>'
     assert compare_link in dashboard.text
     assert "Manage billing" in dashboard.text
     compare = client.get("/dashboard?plans=1")
-    assert "Compare plans" in compare.text
+    assert "Change plan" in compare.text
     assert "Hide plans" in compare.text
     assert compare_link not in compare.text
     assert "Switch to Pro" in compare.text
@@ -1589,7 +1590,8 @@ def test_past_due_account_shows_payment_recovery(app: Any, client: TestClient) -
     assert "Update payment to restore access" in response.text
     assert "Manage billing" in response.text
     assert 'action="/billing/cancel"' in response.text
-    assert "Compare plans" not in response.text
+    assert "Change plan" not in response.text
+    assert "Upgrade plan" not in response.text
     assert "Choose a plan" not in response.text
     assert 'id="usage-title"' not in response.text
 
@@ -1707,7 +1709,7 @@ def _assert_cancellation_confirmation(confirmation: Any) -> None:
 def _assert_preview_canceled(app: Any, canceled: Any) -> None:
     assert "Preview plan canceled." in canceled.text
     assert "You&#39;re on the Free plan." in canceled.text
-    assert 'href="/dashboard?plans=1#plan-options">Compare plans</a>' in canceled.text
+    assert 'href="/dashboard?plans=1#plan-options">Upgrade plan</a>' in canceled.text
     assert "<strong>Free</strong>" in canceled.text
     assert "100 left" in canceled.text
     assert 'id="usage-title"' in canceled.text
@@ -1804,7 +1806,11 @@ def _assert_scheduled_ending(dashboard: str, end: Any) -> None:
     assert "Stripe is syncing" not in dashboard
     assert 'id="usage-title"' in dashboard
     assert "Manage billing" in dashboard
-    assert "Cancel plan" not in dashboard and "Compare plans" not in dashboard
+    assert (
+        "Cancel plan" not in dashboard
+        and "Change plan" not in dashboard
+        and "Upgrade plan" not in dashboard
+    )
 
 
 def _assert_expired_plan(expired: str) -> None:
@@ -1858,7 +1864,7 @@ def _assert_deleted_subscription_dashboard(app: Any, client: TestClient) -> None
     ended = client.get("/dashboard").text
     assert "100 left" in ended
     assert "<strong>Free</strong>" in ended
-    assert "Manage billing" in ended and "Compare plans" in ended
+    assert "Manage billing" in ended and "Upgrade plan" in ended
     assert 'id="usage-title"' in ended
     _assert_ended_org_state(app)
 
@@ -2743,6 +2749,143 @@ def test_invoice_events_for_a_replaced_subscription_are_ignored(
         assert org.grace_until is None
 
 
+def test_stale_checkout_completion_cannot_replace_a_live_subscription(
+    app: Any, client: TestClient
+) -> None:
+    """An old completed checkout must not overwrite a newer live subscription."""
+    _login(client)
+    _activate(app, plan="starter")
+    org_id = _org_id(app)
+    app.state.billing.subscriptions["sub_new"] = SubscriptionSnapshot(
+        status="active",
+        price_id="price_pro",
+        current_period_end=datetime.now(UTC) + timedelta(days=30),
+        customer_id="cus_test",
+    )
+    assert _complete_checkout(client, org_id, "sub_new", "evt_new").status_code == 200
+    app.state.billing.subscriptions["sub_old"] = SubscriptionSnapshot(
+        status="canceled",
+        price_id="price_starter",
+        current_period_end=datetime.now(UTC) - timedelta(days=1),
+        customer_id="cus_test",
+    )
+
+    stale = _complete_checkout(client, org_id, "sub_old", "evt_old_checkout")
+    assert stale.status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        assert (org.plan, org.subscription_status) == ("pro", "active")
+        assert org.stripe_subscription_id == "sub_new"
+
+
+def test_checkout_replaces_a_closed_stored_subscription(
+    app: Any, client: TestClient
+) -> None:
+    """Re-purchasing after the stored subscription ended still adopts the new one."""
+    _login(client)
+    _activate(app, plan="starter")
+    org_id = _org_id(app)
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        org.stripe_subscription_id = "sub_old"
+        db.commit()
+    app.state.billing.subscriptions["sub_old"] = SubscriptionSnapshot(
+        status="canceled",
+        price_id="price_starter",
+        current_period_end=datetime.now(UTC) - timedelta(days=1),
+        customer_id="cus_test",
+    )
+    app.state.billing.subscriptions["sub_new"] = SubscriptionSnapshot(
+        status="active",
+        price_id="price_pro",
+        current_period_end=datetime.now(UTC) + timedelta(days=30),
+        customer_id="cus_test",
+    )
+
+    assert _complete_checkout(client, org_id, "sub_new", "evt_new").status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        assert (org.plan, org.subscription_status) == ("pro", "active")
+        assert org.stripe_subscription_id == "sub_new"
+
+
+def test_out_of_order_payment_failure_does_not_resurrect_unpaid_access(
+    app: Any, client: TestClient
+) -> None:
+    """A delayed invoice failure must not re-grant paid access after unpaid."""
+    _login(client)
+    _activate(app, plan="pro")
+    org_id = _org_id(app)
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        org.subscription_status = "unpaid"
+        org.stripe_subscription_id = "sub_unpaid"
+        org.grace_until = None
+        db.commit()
+    app.state.billing.subscriptions["sub_unpaid"] = SubscriptionSnapshot(
+        status="unpaid",
+        price_id="price_pro",
+        current_period_end=datetime.now(UTC) + timedelta(days=30),
+        customer_id="cus_test",
+    )
+
+    response = _post_event(
+        client,
+        _event(
+            "evt_late_failure",
+            "invoice.payment_failed",
+            {"customer": "cus_test", "subscription": "sub_unpaid"},
+        ),
+    )
+    assert response.status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        assert org.plan == "pro"
+        assert org.subscription_status == "unpaid"
+        assert org.grace_until is None
+
+
+def test_late_payment_failure_after_recovery_keeps_active_state(
+    app: Any, client: TestClient
+) -> None:
+    """A stale invoice failure must not re-arm grace on a recovered subscription."""
+    _login(client)
+    _activate(app, plan="pro")
+    org_id = _org_id(app)
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        org.stripe_subscription_id = "sub_live"
+        org.grace_until = None
+        db.commit()
+    app.state.billing.subscriptions["sub_live"] = SubscriptionSnapshot(
+        status="active",
+        price_id="price_pro",
+        current_period_end=datetime.now(UTC) + timedelta(days=30),
+        customer_id="cus_test",
+    )
+
+    response = _post_event(
+        client,
+        _event(
+            "evt_late_failure",
+            "invoice.payment_failed",
+            {"customer": "cus_test", "subscription": "sub_live"},
+        ),
+    )
+    assert response.status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        assert (org.plan, org.subscription_status) == ("pro", "active")
+        assert org.grace_until is None
+
+
 def test_webhook_reactivation_of_the_same_plan_resets_the_budget(
     app: Any, client: TestClient
 ) -> None:
@@ -3210,6 +3353,35 @@ def test_quota_display_after_plan_change_keeps_month_history(
     _assert_quota_after_plan_change(client.get("/dashboard").text, today)
 
 
+def test_expired_plan_counts_usage_on_the_cancellation_day(
+    app: Any, client: TestClient
+) -> None:
+    """Free-floor usage on the expiry date must count toward the Free quota."""
+    _login(client)
+    _activate(app, plan="pro")
+    token = _csrf(client)
+    client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
+    today = utcnow().date()
+    with app.state.db.session_factory() as db:
+        org = db.scalars(select(Organization)).one()
+        assert org is not None
+        key = db.scalars(select(ApiKey)).one()
+        org.cancel_at = utcnow() - timedelta(minutes=1)
+        org.plan_changed_at = utcnow() - timedelta(days=10)
+        org.usage_base = 0
+        db.add(
+            UsageDaily(
+                org_id=org.id,
+                api_key_id=key.id,
+                day=today,
+                requests=40,
+            )
+        )
+        db.commit()
+    dashboard = client.get("/dashboard").text
+    assert "60 left" in dashboard
+
+
 def test_grace_deadline_and_free_fallback_copy(app: Any, client: TestClient) -> None:
     _login(client)
     _activate(app, status="past_due")
@@ -3306,7 +3478,8 @@ def test_billing_return_pending_states_hide_duplicate_actions(
         "/dashboard", params={"billing": "plan-syncing", "target": "pro"}
     ).text
     assert "Stripe has not reported Pro as active yet." in pending
-    assert "Compare plans" not in pending
+    assert "Change plan" not in pending
+    assert "Upgrade plan" not in pending
     _assert_actions_absent(pending, _BILLING_ACTIONS)
 
     cancellation = client.get("/dashboard", params={"billing": "cancellation"}).text
@@ -3344,4 +3517,5 @@ def test_billing_return_confirmed_and_scheduled_states(
     assert ">Ending</span>" in scheduled
     assert "Your keys will continue at Free limits." in scheduled
     assert 'action="/billing/cancel"' not in scheduled
-    assert "Compare plans" not in scheduled
+    assert "Change plan" not in scheduled
+    assert "Upgrade plan" not in scheduled

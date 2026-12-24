@@ -12,6 +12,14 @@
 # BLITZID_WEB_LOCAL_BILLING=1 enables no-charge local plan switching. Test
 # Google credentials use the local consent screen; no real Google account is
 # required. Do not combine this file with docker-compose.yml or the Coolify file.
+#
+# Stripe sandbox (optional, profile "stripe"): put the test-mode secret key and
+# price IDs in .env, fetch the listener's signing secret once with
+#   docker compose -f docker-compose.dev.yml --profile stripe run --rm --no-deps -T stripe listen --print-secret
+# and set it as STRIPE_WEBHOOK_SECRET, then start with
+#   docker compose -f docker-compose.dev.yml --profile stripe up --build
+# Setting STRIPE_SECRET_KEY switches the website from local preview billing to
+# real Stripe Checkout, portal, and webhook handling.
 
 name: blitzid-dev
 
@@ -200,6 +208,27 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+
+  stripe:
+    image: stripe/stripe-cli:v1.57.0
+    container_name: blitzid-dev-stripe
+    hostname: stripe
+    profiles: ["stripe"]
+    environment:
+      STRIPE_API_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_DEVICE_NAME: ${STRIPE_DEVICE_NAME:-blitzid-dev}
+    command:
+      - listen
+      - --forward-to
+      - http://web:8080/webhooks/stripe
+      - --events
+      - checkout.session.completed,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,invoice.paid,invoice.payment_failed
+    depends_on:
+      web:
+        condition: service_healthy
+    restart: on-failure:3
+    healthcheck:
+      disable: true
 
   logs:
     image: alpine:3.20
