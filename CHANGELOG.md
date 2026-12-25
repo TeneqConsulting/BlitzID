@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-25
+
 ### Added
 
 - The development Compose stack now has an opt-in `stripe` profile that runs
@@ -89,10 +91,8 @@ All notable changes to this project will be documented in this file.
   customer chooses a different plan, and cancels orphaned subscriptions from
   malformed checkout completions. Invoice webhooks adopt the subscription id,
   ignore unrelated one-off invoices, and paused subscriptions serve Free
-  limits while keeping their paid plan for resume. `STRIPE_LEGACY_PRICE_MAP`
-  preserves grandfathered subscribers across price changes, and the launch
-  docs cover the production webhook events, signing secret, and portal
-  configuration.
+  limits while keeping their paid plan for resume. The launch docs cover the
+  production webhook events, signing secret, and portal configuration.
 - Oversized chunked request bodies are metered as `413` activity responses, and
   API lifespan startup now closes already-built resources when a later startup
   step fails.

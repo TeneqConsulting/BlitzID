@@ -20,7 +20,6 @@ from app.billing import (
     can_checkout,
     is_entitled,
     month_requests,
-    plan_for_price,
     stripe_configuration_problems,
 )
 from app.config import Settings
@@ -379,26 +378,6 @@ def test_stripe_find_open_checkout_reads_stripe_object_fields(
         StripeBilling(settings).find_open_checkout("cus_test", "org_1", "pro") is None
     )
     assert expired == ["cs_open"]
-
-
-def test_legacy_price_map_keeps_grandfathered_subscribers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    settings = replace(
-        _SETTINGS,
-        stripe_legacy_price_map=(("price_old_starter", "starter"),),
-    )
-    assert plan_for_price("price_starter", settings) == "starter"
-    assert plan_for_price("price_old_starter", settings) == "starter"
-    assert plan_for_price("price_unknown", settings) is None
-
-    monkeypatch.setenv("STRIPE_LEGACY_PRICE_MAP", '{"price_old_starter": "starter"}')
-    assert Settings.from_env().stripe_legacy_price_map == (
-        ("price_old_starter", "starter"),
-    )
-    monkeypatch.setenv("STRIPE_LEGACY_PRICE_MAP", "[]")
-    with pytest.raises(ValueError, match="must be a JSON object"):
-        Settings.from_env()
 
 
 def test_incomplete_stripe_configuration_fails_fast() -> None:

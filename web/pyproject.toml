@@ -1,6 +1,6 @@
 [project]
 name = "blitzid-web"
-version = "0.7.1"
+version = "0.7.2"
 description = "BlitzID public website: landing, login, docs, and API reference."
 readme = "README.md"
 requires-python = ">=3.12"

@@ -159,9 +159,6 @@ def plan_for_price(price_id: str | None, settings: Settings) -> str | None:
         return "pro"
     if price_id and price_id == settings.stripe_price_scale:
         return "scale"
-    for legacy_price_id, plan in settings.stripe_legacy_price_map:
-        if price_id and price_id == legacy_price_id:
-            return plan
     return None
 
 

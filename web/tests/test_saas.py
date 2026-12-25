@@ -1755,39 +1755,6 @@ def test_stripe_plan_change_confirms_a_matching_subscription_item(
     assert portal.call_count == 1
 
 
-def test_stripe_plan_change_accepts_a_legacy_price_for_current_plan(
-    app: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    item = {"id": "si_test", "price": {"id": "price_old_starter"}}
-    subscription = {
-        "id": "sub_test",
-        "status": "active",
-        "cancel_at": None,
-        "cancel_at_period_end": False,
-        "items": {"has_more": False, "data": [item]},
-    }
-    monkeypatch.setattr(stripe, "api_key", None)
-    monkeypatch.setattr(
-        stripe.Subscription,
-        "list",
-        Mock(return_value=SimpleNamespace(data=[subscription], has_more=False)),
-    )
-    portal = Mock(return_value={"url": "https://billing.stripe.com/confirm-plan"})
-    monkeypatch.setattr(stripe.billing_portal.Session, "create", portal)
-    settings = replace(
-        app.state.settings,
-        stripe_secret_key="sk_test_fake",
-        stripe_legacy_price_map=(("price_old_starter", "starter"),),
-    )
-
-    assert (
-        StripeBilling(settings).create_plan_change(
-            "cus_test", "starter", "pro", "https://app.test"
-        )
-        == "https://billing.stripe.com/confirm-plan"
-    )
-
-
 def test_past_due_account_shows_payment_recovery(
     app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:

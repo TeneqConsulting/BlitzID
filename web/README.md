@@ -148,10 +148,6 @@ The Stripe price IDs must match the published `PLANS` amounts ($20 Starter,
 $80 Pro, $300 Scale). When changing published prices, create new Stripe prices and
 update `STRIPE_PRICE_STARTER_MONTHLY`, `STRIPE_PRICE_PRO_MONTHLY`, and
 `STRIPE_PRICE_SCALE_MONTHLY`; the Customer Portal and plan switching read those IDs.
-Add every retired price ID to `STRIPE_LEGACY_PRICE_MAP` as a JSON object
-mapping price ID to plan (for example
-`{"price_old_starter":"starter","price_old_pro":"pro"}`) so grandfathered
-subscribers keep their plan and can still switch plans after the env changes.
 Leave pause disabled in the portal configuration.
 
 Stripe Checkout collects the billing address, optional company name, and
@@ -181,7 +177,6 @@ schema always matches the API release in the same build context.
 | `STRIPE_PRICE_STARTER_MONTHLY` | empty | $20/month price ID |
 | `STRIPE_PRICE_PRO_MONTHLY` | empty | $80/month price ID |
 | `STRIPE_PRICE_SCALE_MONTHLY` | empty | $300/month price ID |
-| `STRIPE_LEGACY_PRICE_MAP` | empty | JSON map of retired price IDs to plans (`{"price_old":"starter"}`); required to keep grandfathered subscribers active after a price change |
 | `ENVIRONMENT` | `production` in Coolify compose | `production` forces secure cookies; local `uv run` defaults to `development` |
 | `BLITZID_WEB_LOCAL_BILLING` | off | Enables no-charge plan activation in development |
 | `BLITZID_WEB_OPENAPI_PATH` | `app/static/openapi.json` | Bundled schema path |
