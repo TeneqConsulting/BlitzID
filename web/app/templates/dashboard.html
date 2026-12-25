@@ -288,12 +288,17 @@
               {% endif %}
             </article>
             {% endfor %}
+            <article class="plan-card" aria-labelledby="plan-enterprise">
+              <h3 id="plan-enterprise">Enterprise</h3>
+              <p class="app-metric"><strong>Custom</strong> pricing</p>
+              {{ plan_limits({"request_quota": none, "requests_per_minute": none, "max_keys": none}) }}
+              <div class="plan-card__action">
+                <a class="button button--secondary button--block" href="mailto:sales@teneq.co?subject=BlitzID%20Enterprise">Contact sales</a>
+              </div>
+            </article>
           </div>
-            <p class="app-note">Predictable monthly allowances include every hosted API analysis. Choose a plan by request volume, rate limit, and key count.</p>
-            {% if plan_name in ("pro", "scale") %}
-           <p class="app-note">Switching plans resets your quota, not your keys or history.</p>
-          {% elif comparing_plans %}
-          <p class="app-note">Need Enterprise? <a href="mailto:sales@teneq.co?subject=BlitzID%20Enterprise">Contact sales</a>.</p>
+          {% if plan_name in ("pro", "scale") %}
+          <p class="app-note">Switching plans resets your quota, not your keys or history.</p>
           {% endif %}
         </section>
         {% endif %}

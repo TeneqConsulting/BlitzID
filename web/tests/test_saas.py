@@ -1895,7 +1895,12 @@ def test_local_plan_switch_keeps_billing_period_and_existing_keys(
         period_end = db.scalars(select(Organization.current_period_end)).one()
 
     comparison = client.get("/dashboard?plans=1").text
-    assert "Predictable monthly allowances" in comparison
+    assert 'id="plan-enterprise"' in comparison
+    assert (
+        'href="mailto:sales@teneq.co?subject=BlitzID%20Enterprise">Contact sales</a>'
+        in comparison
+    )
+    assert "Predictable monthly allowances" not in comparison
     for target, expected_limits in (
         ("starter", ("2,500", "60", "1")),
         ("pro", ("12,500", "300", "5")),
