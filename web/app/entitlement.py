@@ -13,10 +13,10 @@ from typing import Final
 ACTIVE_STATUSES: Final = frozenset({"active", "trialing"})
 
 #: Statuses where the subscription grants no paid access: ended, unpaid,
-#: or still waiting for a first payment to settle. Self-serve
+#: paused, or still waiting for a first payment to settle. Self-serve
 #: organizations fall back to the Free plan instead of losing access.
 UNUSABLE_STATUSES: Final = frozenset(
-    {"canceled", "incomplete", "incomplete_expired", "unpaid"}
+    {"canceled", "incomplete", "incomplete_expired", "unpaid", "paused"}
 )
 
 #: Plans a subscription can govern; anything else is an unknown billing

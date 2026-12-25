@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,6 +10,31 @@ from pathlib import Path
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
 TEMPLATES_DIR = APP_DIR / "templates"
+
+
+def _stripe_legacy_price_map() -> tuple[tuple[str, str], ...]:
+    """Parse STRIPE_LEGACY_PRICE_MAP JSON mapping old price IDs to plans."""
+    raw = os.environ.get("STRIPE_LEGACY_PRICE_MAP", "").strip()
+    if not raw:
+        return ()
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("STRIPE_LEGACY_PRICE_MAP must be a JSON object") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("STRIPE_LEGACY_PRICE_MAP must be a JSON object")
+    pairs: list[tuple[str, str]] = []
+    for price_id, plan in parsed.items():
+        if (
+            not isinstance(price_id, str)
+            or not price_id
+            or plan not in {"starter", "pro", "scale"}
+        ):
+            raise ValueError(
+                "STRIPE_LEGACY_PRICE_MAP maps price IDs to starter, pro, or scale"
+            )
+        pairs.append((price_id, str(plan)))
+    return tuple(sorted(pairs))
 
 
 @dataclass(frozen=True)
@@ -31,6 +57,7 @@ class Settings:
     stripe_price_starter: str = ""
     stripe_price_pro: str = ""
     stripe_price_scale: str = ""
+    stripe_legacy_price_map: tuple[tuple[str, str], ...] = ()
     local_billing: bool = False
     secure_cookies: bool = False
 
@@ -64,6 +91,7 @@ class Settings:
             stripe_price_starter=os.environ.get("STRIPE_PRICE_STARTER_MONTHLY", ""),
             stripe_price_pro=os.environ.get("STRIPE_PRICE_PRO_MONTHLY", ""),
             stripe_price_scale=os.environ.get("STRIPE_PRICE_SCALE_MONTHLY", ""),
+            stripe_legacy_price_map=_stripe_legacy_price_map(),
             local_billing=os.environ.get("BLITZID_WEB_LOCAL_BILLING", "")
             .strip()
             .lower()

@@ -1393,7 +1393,16 @@ def test_cancel_plan_handles_stripe_portal_unavailability(
 def test_stripe_checkout_collects_company_invoice_details(
     app: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    create = Mock(return_value={"url": "https://checkout.stripe.com/session"})
+    create = Mock(
+        return_value=stripe.checkout.Session.construct_from(
+            {
+                "id": "cs_test",
+                "object": "checkout.session",
+                "url": "https://checkout.stripe.com/session",
+            },
+            "sk_test_fake",
+        )
+    )
     monkeypatch.setattr(stripe, "api_key", None)
     monkeypatch.setattr(stripe.checkout.Session, "create", create)
     billing = StripeBilling(
@@ -1423,18 +1432,34 @@ def test_stripe_checkout_collects_company_invoice_details(
     assert params["automatic_tax"] == {"enabled": True}
 
 
-def test_stripe_find_open_checkout_reuses_same_plan_and_blocks_other(
+def test_stripe_find_open_checkout_reuses_same_plan_and_replaces_other(
     app: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    open_session = {
-        "client_reference_id": "org_test",
-        "metadata": {"plan": "pro"},
-        "url": "https://checkout.test/open",
-    }
-    sessions = SimpleNamespace(data=[open_session], has_more=False)
+    sessions = stripe.ListObject.construct_from(
+        {
+            "object": "list",
+            "data": [
+                {
+                    "id": "cs_open",
+                    "object": "checkout.session",
+                    "client_reference_id": "org_test",
+                    "metadata": {"plan": "pro"},
+                    "url": "https://checkout.test/open",
+                }
+            ],
+            "has_more": False,
+        },
+        "sk_test_fake",
+    )
     list_sessions = Mock(return_value=sessions)
+    expired: list[str] = []
     monkeypatch.setattr(stripe, "api_key", None)
     monkeypatch.setattr(stripe.checkout.Session, "list", list_sessions)
+    monkeypatch.setattr(
+        StripeBilling,
+        "_expire_checkout",
+        lambda _self, session_id: expired.append(session_id),
+    )
     billing = StripeBilling(
         replace(app.state.settings, stripe_secret_key="sk_test_fake")
     )
@@ -1442,8 +1467,9 @@ def test_stripe_find_open_checkout_reuses_same_plan_and_blocks_other(
         billing.find_open_checkout("cus_test", "org_test", "pro")
         == "https://checkout.test/open"
     )
-    with pytest.raises(BillingError, match="Another checkout is already open"):
-        billing.find_open_checkout("cus_test", "org_test", "starter")
+    assert expired == []
+    assert billing.find_open_checkout("cus_test", "org_test", "starter") is None
+    assert expired == ["cs_open"]
 
 
 @pytest.mark.parametrize(
@@ -1580,6 +1606,39 @@ def test_stripe_plan_change_confirms_a_matching_subscription_item(
     with pytest.raises(BillingError, match="doesn't match the current plan"):
         billing.create_plan_change("cus_test", "starter", "pro", "https://app.test")
     assert portal.call_count == 1
+
+
+def test_stripe_plan_change_accepts_a_legacy_price_for_current_plan(
+    app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item = {"id": "si_test", "price": {"id": "price_old_starter"}}
+    subscription = {
+        "id": "sub_test",
+        "status": "active",
+        "cancel_at": None,
+        "cancel_at_period_end": False,
+        "items": {"has_more": False, "data": [item]},
+    }
+    monkeypatch.setattr(stripe, "api_key", None)
+    monkeypatch.setattr(
+        stripe.Subscription,
+        "list",
+        Mock(return_value=SimpleNamespace(data=[subscription], has_more=False)),
+    )
+    portal = Mock(return_value={"url": "https://billing.stripe.com/confirm-plan"})
+    monkeypatch.setattr(stripe.billing_portal.Session, "create", portal)
+    settings = replace(
+        app.state.settings,
+        stripe_secret_key="sk_test_fake",
+        stripe_legacy_price_map=(("price_old_starter", "starter"),),
+    )
+
+    assert (
+        StripeBilling(settings).create_plan_change(
+            "cus_test", "starter", "pro", "https://app.test"
+        )
+        == "https://billing.stripe.com/confirm-plan"
+    )
 
 
 def test_past_due_account_shows_payment_recovery(app: Any, client: TestClient) -> None:
@@ -1950,10 +2009,16 @@ def test_webhook_subscription_and_invoice_updates(app: Any, client: TestClient) 
     assert "$80 / month" in dashboard and "12,500 left" in dashboard
     assert 'datetime="2027-01-01"' in dashboard
 
+    app.state.billing.subscriptions["sub_test"] = SubscriptionSnapshot(
+        status="past_due",
+        price_id="price_pro",
+        current_period_end=datetime(2027, 1, 1, tzinfo=UTC),
+        customer_id="cus_test",
+    )
     failed = _event(
         "evt_3",
         "invoice.payment_failed",
-        {"customer": "cus_test"},
+        {"customer": "cus_test", "subscription": "sub_test"},
     )
     client.post(
         "/webhooks/stripe",
@@ -1964,7 +2029,17 @@ def test_webhook_subscription_and_invoice_updates(app: Any, client: TestClient) 
         org = db.get(Organization, org_id)
         assert org is not None and org.grace_until is not None
 
-    paid = _event("evt_4", "invoice.paid", {"customer": "cus_test"})
+    app.state.billing.subscriptions["sub_test"] = SubscriptionSnapshot(
+        status="active",
+        price_id="price_pro",
+        current_period_end=datetime(2027, 1, 1, tzinfo=UTC),
+        customer_id="cus_test",
+    )
+    paid = _event(
+        "evt_4",
+        "invoice.paid",
+        {"customer": "cus_test", "subscription": "sub_test"},
+    )
     client.post(
         "/webhooks/stripe",
         content=paid,
@@ -1973,6 +2048,7 @@ def test_webhook_subscription_and_invoice_updates(app: Any, client: TestClient) 
     with app.state.db.session_factory() as db:
         org = db.get(Organization, org_id)
         assert org is not None and org.grace_until is None
+        assert org.plan == "pro"
 
 
 def test_checkout_blocks_when_stripe_has_open_checkout_or_subscription(
@@ -2056,12 +2132,20 @@ def test_repeated_payment_failures_do_not_extend_grace(
 ) -> None:
     _login(client)
     _activate(app, plan="starter")
+    app.state.billing.subscriptions["sub_test"] = SubscriptionSnapshot(
+        status="past_due",
+        price_id="price_starter",
+        current_period_end=datetime(2027, 1, 1, tzinfo=UTC),
+        customer_id="cus_test",
+    )
 
     def post_failure(event_id: str) -> None:
         response = client.post(
             "/webhooks/stripe",
             content=_event(
-                event_id, "invoice.payment_failed", {"customer": "cus_test"}
+                event_id,
+                "invoice.payment_failed",
+                {"customer": "cus_test", "subscription": "sub_test"},
             ),
             headers={"stripe-signature": "test-signature"},
         )
@@ -2101,6 +2185,46 @@ def test_unknown_price_fails_closed(app: Any, client: TestClient) -> None:
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).one()
         assert org.plan == "none"
+
+
+def test_invoice_event_reads_nested_parent_subscription(
+    app: Any, client: TestClient
+) -> None:
+    """Newer Stripe API invoice payloads nest the subscription under parent."""
+    _login(client)
+    _activate(app, plan="pro")
+    org_id = _org_id(app)
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        org.stripe_subscription_id = "sub_parent"
+        org.grace_until = utcnow() + timedelta(days=2)
+        db.commit()
+    app.state.billing.subscriptions["sub_parent"] = SubscriptionSnapshot(
+        status="active",
+        price_id="price_pro",
+        current_period_end=datetime(2027, 1, 1, tzinfo=UTC),
+        customer_id="cus_test",
+    )
+    response = _post_event(
+        client,
+        _event(
+            "evt_parent_paid",
+            "invoice.paid",
+            {
+                "customer": "cus_test",
+                "parent": {
+                    "type": "subscription_details",
+                    "subscription_details": {"subscription": "sub_parent"},
+                },
+            },
+        ),
+    )
+    assert response.status_code == 200
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        assert org.grace_until is None
 
 
 def test_webhook_rejects_bad_signature(client: TestClient) -> None:
@@ -2810,6 +2934,56 @@ def test_checkout_replaces_a_closed_stored_subscription(
         assert org is not None
         assert (org.plan, org.subscription_status) == ("pro", "active")
         assert org.stripe_subscription_id == "sub_new"
+
+
+def test_checkout_completion_without_usable_org_cancels_orphaned_subscription(
+    app: Any, client: TestClient
+) -> None:
+    response = _post_event(
+        client,
+        _event(
+            "evt_bad_org",
+            "checkout.session.completed",
+            {
+                "customer": "cus_orphan",
+                "subscription": "sub_orphan",
+                "client_reference_id": "not-a-uuid",
+            },
+        ),
+    )
+    assert response.status_code == 200
+    assert app.state.billing.canceled_subscriptions == ["sub_orphan"]
+
+
+def test_paused_subscription_serves_free_floor_on_dashboard(
+    app: Any, client: TestClient
+) -> None:
+    _login(client)
+    _activate(app, plan="pro")
+    app.state.billing.subscriptions["sub_paused"] = SubscriptionSnapshot(
+        status="paused",
+        price_id="price_pro",
+        current_period_end=datetime(2027, 1, 1, tzinfo=UTC),
+        customer_id="cus_test",
+    )
+    assert (
+        _post_event(
+            client,
+            _subscription_event(
+                "evt_paused",
+                "customer.subscription.updated",
+                "sub_paused",
+                "paused",
+            ),
+        ).status_code
+        == 200
+    )
+    dashboard = client.get("/dashboard").text
+    assert 'status status--warning">paused</span>' in dashboard
+    assert "Your subscription is paused in Stripe" in dashboard
+    assert "100 left" in dashboard
+    assert "Manage billing" in dashboard
+    assert "Cancel plan" in dashboard
 
 
 def test_out_of_order_payment_failure_does_not_resurrect_unpaid_access(

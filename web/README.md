@@ -127,7 +127,8 @@ the API documentation.
 
 In Stripe's default Customer Portal configuration, enable **Switch plan** and
 add all three configured monthly prices. Configure proration and effective timing
-there. **Upgrade plan** (Free) or **Change plan** (paid) shows the available plans. Selecting **Switch to Scale**,
+there. Disable **Subscription pause**: paused subscriptions serve Free limits
+until resumed, and this product's flow is pause-free. **Upgrade plan** (Free) or **Change plan** (paid) shows the available plans. Selecting **Switch to Scale**,
 **Switch to Pro**, or **Switch to Starter** opens Stripe to confirm the change to the existing
 subscription. Existing keys and calendar-month history are retained; a new
 quota window starts when the new limits take effect. **Manage billing** opens the
@@ -147,6 +148,11 @@ The Stripe price IDs must match the published `PLANS` amounts ($20 Starter,
 $80 Pro, $300 Scale). When changing published prices, create new Stripe prices and
 update `STRIPE_PRICE_STARTER_MONTHLY`, `STRIPE_PRICE_PRO_MONTHLY`, and
 `STRIPE_PRICE_SCALE_MONTHLY`; the Customer Portal and plan switching read those IDs.
+Add every retired price ID to `STRIPE_LEGACY_PRICE_MAP` as a JSON object
+mapping price ID to plan (for example
+`{"price_old_starter":"starter","price_old_pro":"pro"}`) so grandfathered
+subscribers keep their plan and can still switch plans after the env changes.
+Leave pause disabled in the portal configuration.
 
 Stripe Checkout collects the billing address, optional company name, and
 optional VAT/tax ID where supported. Stripe generates subscription invoices.
@@ -175,6 +181,7 @@ schema always matches the API release in the same build context.
 | `STRIPE_PRICE_STARTER_MONTHLY` | empty | $20/month price ID |
 | `STRIPE_PRICE_PRO_MONTHLY` | empty | $80/month price ID |
 | `STRIPE_PRICE_SCALE_MONTHLY` | empty | $300/month price ID |
+| `STRIPE_LEGACY_PRICE_MAP` | empty | JSON map of retired price IDs to plans (`{"price_old":"starter"}`); required to keep grandfathered subscribers active after a price change |
 | `ENVIRONMENT` | `production` in Coolify compose | `production` forces secure cookies; local `uv run` defaults to `development` |
 | `BLITZID_WEB_LOCAL_BILLING` | off | Enables no-charge plan activation in development |
 | `BLITZID_WEB_OPENAPI_PATH` | `app/static/openapi.json` | Bundled schema path |
@@ -259,7 +266,9 @@ upgrading to the pinned downloader must add `BLITZID_MODELS_IMAGE_TAG`
 before their first deploy with this change. Keep existing
 database credentials, session secret, and volume names on upgrades. The hosted file always enforces API
 keys and keeps Langfuse tracing off. Configure at least one OAuth provider
-for sign-in, all four Stripe variables for paid billing, and the optional
+for sign-in, all five Stripe variables for paid billing (secret key, webhook
+signing secret, and the three price IDs; startup fails fast when billing is
+partially configured), and the optional
 `BLITZID_LLM_*` trio only for an approved hosted model endpoint. Verify
 the Stripe webhook and portal in test mode before enabling paid plans.
 Make both GHCR packages public or authenticate Coolify to GHCR.
@@ -301,8 +310,16 @@ labels). Keep `api.blitzid.io` routed to the separate `api`
 service. Set `ENVIRONMENT=production` and `APP_BASE_URL=https://blitzid.io` on
 the web service. Register `https://blitzid.io/auth/callback/google` and
 `https://blitzid.io/auth/callback/github` in the respective OAuth apps, and use
-`https://blitzid.io/webhooks/stripe` for the web's Stripe endpoint. Set Stripe's
-default Customer Portal return link to `https://blitzid.io/dashboard` as well.
+`https://blitzid.io/webhooks/stripe` for the web's Stripe endpoint. In the
+Stripe Dashboard (live mode), subscribe that endpoint to
+`checkout.session.completed`, `customer.subscription.created`,
+`customer.subscription.updated`, `customer.subscription.deleted`,
+`invoice.paid`, and `invoice.payment_failed`, then put **that endpoint's**
+signing secret in `STRIPE_WEBHOOK_SECRET` (the CLI listener secret in a local
+`.env` will not verify Dashboard webhooks). Configure the live Customer Portal
+with the three live prices, plan switching, cancellation at period end,
+subscription pause disabled, customer updates/invoice history, and return link
+`https://blitzid.io/dashboard`.
 
 The session cookie is host-only. HTML responses are `no-store` because the
 shared header shows the session's navigation and logout form; the one-time key

@@ -171,7 +171,7 @@
               {% if cancel_at %}
               <span class="status status--warning">{{ "Ended" if cancellation_ended else "Ending" }}</span>
               {% else %}
-              <span class="status{% if subscription_active %} status--on{% elif org.subscription_status in ('past_due', 'unpaid') %} status--warning{% endif %}">{{ org.subscription_status | replace("_", " ") }}</span>
+              <span class="status{% if subscription_active %} status--on{% elif org.subscription_status in ('past_due', 'unpaid', 'paused') %} status--warning{% endif %}">{{ org.subscription_status | replace("_", " ") }}</span>
               {% endif %}
             </div>
             <p class="app-metric">
@@ -198,6 +198,10 @@
             {% elif org.subscription_status == "unpaid" and not cancellation_ended %}
             <p class="app-note app-note--warning">
                Payment is overdue. Your keys use Free limits until you update your payment method.
+            </p>
+            {% elif org.subscription_status == "paused" and not cancellation_ended %}
+            <p class="app-note app-note--warning">
+               Your subscription is paused in Stripe. Your keys use Free limits until you resume billing in Manage billing.
             </p>
             {% elif not entitled and not cancel_at %}
             <p class="app-note">

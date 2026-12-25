@@ -126,9 +126,9 @@ def _as_utc(value: Any) -> datetime | None:
 _RENEWAL_BUFFER = timedelta(hours=1)
 
 #: Statuses where the subscription grants no paid access: ended, unpaid,
-#: or still waiting for a first payment to settle.
+#: paused, or still waiting for a first payment to settle.
 _UNUSABLE_STATUSES = frozenset(
-    {"canceled", "incomplete", "incomplete_expired", "unpaid"}
+    {"canceled", "incomplete", "incomplete_expired", "unpaid", "paused"}
 )
 
 

@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from app import auth
-from app.billing import BillingGateway, BillingUnavailable, NullBilling, StripeBilling
+from app.billing import BillingGateway, NullBilling, StripeBilling
 from app.body_limit import BodySizeLimitMiddleware
 from app.cache import KeyCache
 from app.config import STATIC_DIR, Settings
@@ -89,13 +89,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.db = database
 
     app.state.oauth_providers = auth.build_providers(resolved)
-    billing: BillingGateway
-    try:
-        billing = (
-            StripeBilling(resolved) if resolved.stripe_secret_key else NullBilling()
-        )
-    except BillingUnavailable:
-        billing = NullBilling()
+    billing: BillingGateway = (
+        StripeBilling(resolved) if resolved.stripe_secret_key else NullBilling()
+    )
     app.state.billing = billing
 
     try:

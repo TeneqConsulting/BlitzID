@@ -25,20 +25,29 @@ def _assert_landing_hero(text: str) -> None:
     assert 'href="/privacy">Privacy</a>' in text
 
 
-def _assert_landing_pricing(text: str) -> None:
-    assert "$0 <span>/ month</span>" in text
-    assert "100 requests / month" in text
-    assert "1 active API key" in text
-    assert "$20 <span>/ month</span>" in text
-    assert "2,500 requests / month" in text
-    assert "60 requests / minute" in text
-    assert "$80 <span>/ month</span>" in text
-    assert "12,500 requests / month" in text
-    assert "300 requests / minute" in text
-    assert "$300 <span>/ month</span>" in text
-    assert "50,000 requests / month" in text
-    assert "600 requests / minute" in text
-    assert "10 active API keys" in text
+def _assert_plan_card(
+    text: str,
+    price: str,
+    requests: str,
+    rate: str | None = None,
+    keys: str | None = None,
+) -> None:
+    assert f"{price} <span>/ month</span>" in text
+    assert f"{requests} requests / month" in text
+    if rate is not None:
+        assert f"{rate} requests / minute" in text
+    if keys is not None:
+        assert f"{keys} active API key" in text
+
+
+def _assert_landing_prices(text: str) -> None:
+    _assert_plan_card(text, "$0", "100", keys="1")
+    _assert_plan_card(text, "$20", "2,500", rate="60")
+    _assert_plan_card(text, "$80", "12,500", rate="300")
+    _assert_plan_card(text, "$300", "50,000", rate="600", keys="10")
+
+
+def _assert_landing_pricing_copy(text: str) -> None:
     assert "All API analyses included" not in text
     assert text.count("All API analyses</li>") == 4
     assert "Hosted dashboard and API docs" not in text
@@ -46,9 +55,17 @@ def _assert_landing_pricing(text: str) -> None:
     assert "Email support" in text
     assert "Scheduled calls support" in text
     assert "Private Discord support" in text
+
+
+def _assert_landing_pricing_positioning(text: str) -> None:
+    flat = " ".join(text.split())
     assert "Efficient inference with predictable pricing" in text
-    assert "All plans include every analysis" in " ".join(text.split())
+    assert "All plans include every analysis" in flat
     assert "Need a custom Enterprise plan?" in text
+    assert "free requests/month, no card required" in flat
+
+
+def _assert_landing_pricing_links(text: str) -> None:
     assert (
         'class="button button--primary button--lg" '
         'href="mailto:sales@teneq.co?subject=BlitzID%20Enterprise">Contact sales</a>'
@@ -59,10 +76,16 @@ def _assert_landing_pricing(text: str) -> None:
     assert "Unlimited volume" not in text
     assert "SSO/SAML" not in text
     assert "Priority email support" not in text
-    assert "free requests/month, no card required" in " ".join(text.split())
     assert "/login?plan=starter" in text
     assert "/login?plan=pro" in text
     assert "/login?plan=scale" in text
+
+
+def _assert_landing_pricing(text: str) -> None:
+    _assert_landing_prices(text)
+    _assert_landing_pricing_copy(text)
+    _assert_landing_pricing_positioning(text)
+    _assert_landing_pricing_links(text)
 
 
 def _assert_landing_data_claims(flat: str, text: str) -> None:
@@ -108,18 +131,26 @@ def _assert_landing_retention(text: str) -> None:
     assert 'href="mailto:sales@teneq.co?subject=BlitzID%20Enterprise"' in text
 
 
-def _assert_landing_footer(text: str) -> None:
-    footer = text.split('<footer class="site-footer">', 1)[1]
+def _assert_footer_navigation(footer: str) -> None:
     assert footer.lstrip().startswith('<div class="container footer-grid">')
     assert "mailto:" not in footer
     assert 'href="/docs">Docs</a>' in footer
     assert 'href="/#pricing">Pricing</a>' in footer
     assert 'href="https://github.com/TeneqConsulting/BlitzID"' in footer
     assert '<svg viewBox="0 0 16 16"' in footer
+
+
+def _assert_footer_legal(footer: str) -> None:
     assert "Changelog" not in footer
     assert "© <span data-year>2026</span> Teneq Consulting LLC" in footer
     assert "All rights reserved" not in footer
     assert "trademark" not in footer
+
+
+def _assert_landing_footer(text: str) -> None:
+    footer = text.split('<footer class="site-footer">', 1)[1]
+    _assert_footer_navigation(footer)
+    _assert_footer_legal(footer)
 
 
 def test_landing_renders(client: TestClient) -> None:

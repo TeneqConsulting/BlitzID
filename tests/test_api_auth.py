@@ -763,7 +763,15 @@ def test_web_entitlement_matches_api_enforcement() -> None:
     # value in either mirror diverges here.
     cells = product(
         ("free", "starter", "pro", "enterprise", "none"),
-        ("active", "trialing", "past_due", "canceled", "unpaid", "incomplete"),
+        (
+            "active",
+            "trialing",
+            "past_due",
+            "canceled",
+            "unpaid",
+            "incomplete",
+            "paused",
+        ),
         (None, now - timedelta(days=1), now + timedelta(days=1)),
         (None, now - timedelta(days=1), now + timedelta(days=1)),
         (

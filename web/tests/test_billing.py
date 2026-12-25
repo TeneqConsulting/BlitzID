@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
+import stripe
 from sqlalchemy.orm import Session
 
 from app.billing import (
+    BillingUnavailable,
+    StripeBilling,
     SubscriptionSnapshot,
     apply_subscription,
     assign_plan,
     is_entitled,
     month_requests,
+    plan_for_price,
+    stripe_configuration_problems,
 )
 from app.config import Settings
 from app.db import Database
@@ -28,6 +34,7 @@ _SETTINGS = Settings(
     stripe_price_starter="price_starter",
     stripe_price_pro="price_pro",
     stripe_price_scale="price_scale",
+    stripe_webhook_secret="whsec_test",
 )
 
 
@@ -261,6 +268,122 @@ def test_budget_used_subtracts_the_plan_change_baseline() -> None:
     # A plan taken effect in an earlier month budgets the whole month.
     old = datetime(2026, 6, 1, tzinfo=UTC)
     assert budget_used(80, 25, 55, old, old.date(), now) == 80
+
+
+def test_stripe_create_checkout_reads_url_from_stripe_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stripe SDK resources are not dicts; billing must not call .get() on them."""
+    monkeypatch.setattr(stripe, "api_key", stripe.api_key)
+    settings = replace(_SETTINGS, stripe_secret_key="sk_test_billing")
+    session = stripe.checkout.Session.construct_from(
+        {
+            "id": "cs_test_checkout",
+            "url": "https://checkout.stripe.com/c/pay/cs_test_checkout",
+        },
+        "sk_test_billing",
+    )
+    monkeypatch.setattr(stripe.checkout.Session, "create", lambda **_: session)
+
+    url = StripeBilling(settings).create_checkout(
+        "cus_test",
+        "starter",
+        "org_1",
+        "https://blitzid.test/ok",
+        "https://blitzid.test/no",
+    )
+
+    assert url == "https://checkout.stripe.com/c/pay/cs_test_checkout"
+
+
+def test_stripe_find_open_checkout_reads_stripe_object_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Open checkout discovery must use StripeObject-safe field access."""
+    monkeypatch.setattr(stripe, "api_key", stripe.api_key)
+    settings = replace(_SETTINGS, stripe_secret_key="sk_test_billing")
+    sessions = stripe.ListObject.construct_from(
+        {
+            "object": "list",
+            "has_more": False,
+            "data": [
+                {
+                    "id": "cs_open",
+                    "client_reference_id": "org_1",
+                    "metadata": {"plan": "starter"},
+                    "url": "https://checkout.stripe.com/c/pay/cs_open",
+                }
+            ],
+        },
+        "sk_test_billing",
+    )
+    monkeypatch.setattr(stripe.checkout.Session, "list", lambda **_: sessions)
+
+    url = StripeBilling(settings).find_open_checkout("cus_test", "org_1", "starter")
+
+    assert url == "https://checkout.stripe.com/c/pay/cs_open"
+
+    expired: list[str] = []
+    monkeypatch.setattr(
+        StripeBilling,
+        "_expire_checkout",
+        lambda _self, session_id: expired.append(session_id),
+    )
+    assert (
+        StripeBilling(settings).find_open_checkout("cus_test", "org_1", "pro") is None
+    )
+    assert expired == ["cs_open"]
+
+
+def test_legacy_price_map_keeps_grandfathered_subscribers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = replace(
+        _SETTINGS,
+        stripe_legacy_price_map=(("price_old_starter", "starter"),),
+    )
+    assert plan_for_price("price_starter", settings) == "starter"
+    assert plan_for_price("price_old_starter", settings) == "starter"
+    assert plan_for_price("price_unknown", settings) is None
+
+    monkeypatch.setenv("STRIPE_LEGACY_PRICE_MAP", '{"price_old_starter": "starter"}')
+    assert Settings.from_env().stripe_legacy_price_map == (
+        ("price_old_starter", "starter"),
+    )
+    monkeypatch.setenv("STRIPE_LEGACY_PRICE_MAP", "[]")
+    with pytest.raises(ValueError, match="must be a JSON object"):
+        Settings.from_env()
+
+
+def test_incomplete_stripe_configuration_fails_fast() -> None:
+    settings = replace(_SETTINGS, stripe_secret_key="sk_test_billing")
+    assert stripe_configuration_problems(settings) == []
+    broken = replace(settings, stripe_webhook_secret="", stripe_price_pro="")
+    assert stripe_configuration_problems(broken) == [
+        "STRIPE_WEBHOOK_SECRET",
+        "STRIPE_PRICE_PRO_MONTHLY",
+    ]
+    with pytest.raises(BillingUnavailable, match="STRIPE_WEBHOOK_SECRET"):
+        StripeBilling(broken)
+
+
+def test_paused_subscription_serves_free_floor_and_keeps_plan(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = _org(db, plan="pro", subscription_status="active")
+    now = datetime(2026, 12, 25, tzinfo=UTC)
+    _frozen_clock(monkeypatch, now)
+    apply_subscription(db, org, _snapshot("paused", "price_pro"), _SETTINGS)
+    assert (org.plan, org.subscription_status) == ("pro", "paused")
+    assert org.grace_until is None
+    assert (
+        effective_plan(org.plan, org.subscription_status, org.cancel_at, now) == "free"
+    )
+    assert is_entitled(org) is True
+    # Resuming reopens a fresh paid budget even for the same plan name.
+    apply_subscription(db, org, _snapshot("active", "price_pro"), _SETTINGS)
+    assert (org.plan, org.subscription_status) == ("pro", "active")
+    assert org.plan_changed_at == now
 
 
 def test_canceled_subscription_anchors_free_budget_at_cancel_at(

@@ -41,6 +41,16 @@ All notable changes to this project will be documented in this file.
   claims back to Redis for immediate pickup, and `/v1/health` can fail on
   missing required engines via `BLITZID_API_HEALTH_REQUIRE_ENGINES` (enabled
   for the core engines in the Coolify stack).
+- Stripe billing now reads SDK `StripeObject` resources via safe field
+  access, fails fast when the secret key is set without the webhook secret
+  and all three price IDs, replaces an abandoned Checkout session when the
+  customer chooses a different plan, and cancels orphaned subscriptions from
+  malformed checkout completions. Invoice webhooks adopt the subscription id,
+  ignore unrelated one-off invoices, and paused subscriptions serve Free
+  limits while keeping their paid plan for resume. `STRIPE_LEGACY_PRICE_MAP`
+  preserves grandfathered subscribers across price changes, and the launch
+  docs cover the production webhook events, signing secret, and portal
+  configuration.
 
 ## [0.7.1] - 2026-12-24
 

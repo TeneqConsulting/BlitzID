@@ -49,12 +49,15 @@ def _assert_privacy_identity(text: str) -> None:
     assert "Delete account" in text
 
 
-def _assert_privacy_processing(text: str) -> None:
+def _assert_privacy_processing_copy(text: str) -> None:
     assert "Requesty" not in text
     assert "EU-based model providers" in text
     assert "about 14 days" in text
     assert "racial" not in text.lower()
     assert "up to 15 minutes" in text
+
+
+def _assert_privacy_retention(text: str) -> None:
     assert "Retention and destruction schedule" in text
     assert "deleted after 7 days" in text
     assert "Tamper signals" in text
@@ -62,19 +65,30 @@ def _assert_privacy_processing(text: str) -> None:
     assert "do not send document images" in text
 
 
-def _assert_terms_pricing(text: str) -> None:
+def _assert_privacy_processing(text: str) -> None:
+    _assert_privacy_processing_copy(text)
+    _assert_privacy_retention(text)
+
+
+def _assert_terms_plan(
+    text: str, name: str, price: str, requests: str, rate: str
+) -> None:
+    assert f"{name} — ${price}/month" in text
+    assert f"{requests} requests per month" in text
+    assert f"{rate} requests per minute" in text
+
+
+def _assert_terms_plan_prices(text: str) -> None:
     assert "Free — $0/month" in text
     assert "100 requests per month" in text
+    _assert_terms_plan(text, "Starter", "20", "2,500", "60")
+    _assert_terms_plan(text, "Pro", "80", "12,500", "300")
+    _assert_terms_plan(text, "Scale", "300", "50,000", "600")
+
+
+def _assert_terms_pricing(text: str) -> None:
+    _assert_terms_plan_prices(text)
     assert "no free tier" not in text.lower()
-    assert "Starter — $20/month" in text
-    assert "2,500 requests per month" in text
-    assert "60 requests per minute" in text
-    assert "Pro — $80/month" in text
-    assert "12,500 requests per month" in text
-    assert "300 requests per minute" in text
-    assert "Scale — $300/month" in text
-    assert "50,000 requests per month" in text
-    assert "600 requests per minute" in text
     assert "Every hosted plan includes all API analyses" in text
     assert "Scale includes" in text
     assert "private Discord support channel" in text
