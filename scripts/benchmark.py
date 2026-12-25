@@ -39,10 +39,13 @@ from blitzid import (
     FaceVerifier,
     LivenessAction,
     MRZRecord,
+    OCRText,
+    RapidOCRReader,
     StructuredOCR,
     analyze_forensics,
     cross_check,
     document_photo,
+    printed_lines,
     verify_action,
 )
 
@@ -279,6 +282,57 @@ def _benchmark_ocr(
             runs,
         ),
     ]
+
+
+def _structured_read(
+    reader: RapidOCRReader,
+    cropper: DocumentCropper,
+    image: np.ndarray,
+    *,
+    crop_first: bool,
+) -> list[OCRText]:
+    """Read printed-zone OCR lines as the structured section does."""
+    if not crop_first:
+        return printed_lines(reader.read(image))
+    crop, report = cropper.crop_classical(image)
+    usable = (
+        report.quad is not None
+        and report.checks.get("document_found") == "pass"
+        and report.verdict in {"pass", "warn"}
+    )
+    if usable and crop is not None:
+        return printed_lines(reader.read(crop))
+    return printed_lines(reader.read(image))
+
+
+def _benchmark_structured_reading(
+    license_image: Path,
+    passport_image: Path,
+    runs: int,
+) -> list[tuple[str, str, float, float]]:
+    """Benchmark crop-first structured-path reading vs full-page OCR."""
+    reader = RapidOCRReader(log_level=logging.WARNING)
+    cropper = DocumentCropper(deep_fallback=False, log_level=logging.WARNING)
+    rows: list[tuple[str, str, float, float]] = []
+    for image in (license_image, passport_image):
+        loaded = cv2.imread(str(image))
+        if loaded is None:
+            raise SystemExit(f"cannot read benchmark image: {image}")
+        for crop_first in (True, False):
+            mode = "crop-first" if crop_first else "full page"
+
+            def read(page: np.ndarray = loaded, use_crop: bool = crop_first) -> None:
+                _structured_read(reader, cropper, page, crop_first=use_crop)
+
+            rows.append(
+                _benchmark_reading(
+                    "RapidOCRReader",
+                    read,
+                    runs,
+                    label=f"structured path {mode} ({image.name})",
+                )
+            )
+    return rows
 
 
 def _benchmark_end_to_end(
@@ -651,6 +705,13 @@ def main(argv: Iterable[str] | None = None) -> None:
             args.mrz_image,
             args.passport_image,
             args.license_image,
+            args.runs,
+        )
+    )
+    rows.extend(
+        _benchmark_structured_reading(
+            args.license_image,
+            args.passport_image,
             args.runs,
         )
     )

@@ -1,0 +1,1033 @@
+{
+ "images/nl_td1_id_specimen.jpg": {
+  "mrz": {
+   "birth_date": "650310",
+   "document_code": "I<",
+   "document_number": "SPECI2014",
+   "expiry_date": "240309",
+   "given_names": "WILLEKE LISELOTTE",
+   "issuer": "NLD",
+   "mrz_type": "TD1",
+   "nationality": "NLD",
+   "optional_data1": "999999990<<<<<8",
+   "optional_data2": "<<<<<<<<<<<",
+   "sex": "F",
+   "surname": "DE BRUIJN"
+  },
+  "ocr": [
+   {
+    "bbox": [
+     353,
+     357,
+     82,
+     17
+    ],
+    "confidence": 0.99998,
+    "text": "999999990"
+   },
+   {
+    "bbox": [
+     20,
+     359,
+     70,
+     17
+    ],
+    "confidence": 0.99996,
+    "text": "Specimen"
+   },
+   {
+    "bbox": [
+     176,
+     267,
+     88,
+     20
+    ],
+    "confidence": 0.99995,
+    "text": "SPECIMEN"
+   },
+   {
+    "bbox": [
+     234,
+     152,
+     89,
+     16
+    ],
+    "confidence": 0.99984,
+    "text": "Nederlandse"
+   },
+   {
+    "bbox": [
+     148,
+     401,
+     153,
+     23
+    ],
+    "confidence": 0.99967,
+    "text": "SPECIME"
+   },
+   {
+    "bbox": [
+     176,
+     95,
+     76,
+     19
+    ],
+    "confidence": 0.99928,
+    "text": "De Bruijn"
+   },
+   {
+    "bbox": [
+     22,
+     568,
+     439,
+     23
+    ],
+    "confidence": 0.99922,
+    "text": "DE<BRUIJN<<WILLEKE<LISELOTTE<<"
+   },
+   {
+    "bbox": [
+     176,
+     178,
+     143,
+     18
+    ],
+    "confidence": 0.9987,
+    "text": "10 MAA/MAR 1965"
+   },
+   {
+    "bbox": [
+     177,
+     233,
+     149,
+     19
+    ],
+    "confidence": 0.9984,
+    "text": "09 MAA/MAR 2024"
+   },
+   {
+    "bbox": [
+     360,
+     28,
+     128,
+     14
+    ],
+    "confidence": 0.99795,
+    "text": "ROYAUME DES PAYS-BAS"
+   },
+   {
+    "bbox": [
+     23,
+     543,
+     438,
+     23
+    ],
+    "confidence": 0.99768,
+    "text": "6503101F2403096NLD<<<<<<<<<<<8"
+   },
+   {
+    "bbox": [
+     176,
+     41,
+     81,
+     15
+    ],
+    "confidence": 0.99765,
+    "text": "IDENTITY CARD"
+   },
+   {
+    "bbox": [
+     177,
+     151,
+     30,
+     18
+    ],
+    "confidence": 0.99731,
+    "text": "V/F"
+   },
+   {
+    "bbox": [
+     177,
+     122,
+     116,
+     18
+    ],
+    "confidence": 0.99698,
+    "text": "Willeke Liselotte"
+   },
+   {
+    "bbox": [
+     358,
+     65,
+     90,
+     22
+    ],
+    "confidence": 0.99512,
+    "text": "SPECI2014"
+   },
+   {
+    "bbox": [
+     177,
+     206,
+     132,
+     17
+    ],
+    "confidence": 0.99337,
+    "text": "09 MAA/MAR 2014"
+   },
+   {
+    "bbox": [
+     22,
+     518,
+     439,
+     24
+    ],
+    "confidence": 0.9933,
+    "text": "I<NLDSPECI20142999999990<<<<<8"
+   },
+   {
+    "bbox": [
+     360,
+     41,
+     96,
+     13
+    ],
+    "confidence": 0.99208,
+    "text": "CARTE D'IDENTITE"
+   },
+   {
+    "bbox": [
+     214,
+     12,
+     274,
+     17
+    ],
+    "confidence": 0.98922,
+    "text": "KONINKRIJK DER NEDERLANDEN"
+   },
+   {
+    "bbox": [
+     54,
+     30,
+     118,
+     17
+    ],
+    "confidence": 0.98895,
+    "text": "TITEITSKAART"
+   },
+   {
+    "bbox": [
+     291,
+     402,
+     30,
+     20
+    ],
+    "confidence": 0.98622,
+    "text": "N"
+   },
+   {
+    "bbox": [
+     352,
+     384,
+     56,
+     19
+    ],
+    "confidence": 0.98528,
+    "text": "1,75 m"
+   },
+   {
+    "bbox": [
+     19,
+     384,
+     163,
+     19
+    ],
+    "confidence": 0.97526,
+    "text": "Burg. van Stad en Dorp"
+   },
+   {
+    "bbox": [
+     176,
+     29,
+     169,
+     14
+    ],
+    "confidence": 0.97132,
+    "text": "KINGDOM OF THE NETHEALANDS"
+   },
+   {
+    "bbox": [
+     353,
+     376,
+     54,
+     13
+    ],
+    "confidence": 0.93163,
+    "text": "lengte /height"
+   },
+   {
+    "bbox": [
+     361,
+     56,
+     117,
+     12
+    ],
+    "confidence": 0.89722,
+    "text": "documestnummor/decument no."
+   },
+   {
+    "bbox": [
+     18,
+     376,
+     72,
+     14
+    ],
+    "confidence": 0.88914,
+    "text": "instantie / authority"
+   },
+   {
+    "bbox": [
+     19,
+     323,
+     213,
+     13
+    ],
+    "confidence": 0.88738,
+    "text": "vervolg naam -voornamen /cantinus burname- given names"
+   },
+   {
+    "bbox": [
+     20,
+     263,
+     138,
+     31
+    ],
+    "confidence": 0.86469,
+    "text": "W.L. de Bruyn"
+   },
+   {
+    "bbox": [
+     18,
+     351,
+     108,
+     11
+    ],
+    "confidence": 0.84795,
+    "text": "gehoortepiaats/place of birth"
+   },
+   {
+    "bbox": [
+     177,
+     195,
+     113,
+     11
+    ],
+    "confidence": 0.83254,
+    "text": "datum van afgite/ dete of icsse"
+   },
+   {
+    "bbox": [
+     148,
+     421,
+     152,
+     15
+    ],
+    "confidence": 0.80383,
+    "text": "De houder is vepicte ner docutent zorgpuulig"
+   },
+   {
+    "bbox": [
+     177,
+     221,
+     90,
+     15
+    ],
+    "confidence": 0.80255,
+    "text": "gerdig tat rdate of expiry"
+   },
+   {
+    "bbox": [
+     177,
+     112,
+     89,
+     13
+    ],
+    "confidence": 0.78012,
+    "text": "ssornamen/given names"
+   },
+   {
+    "bbox": [
+     176,
+     139,
+     52,
+     13
+    ],
+    "confidence": 0.77985,
+    "text": "gestecht/sex"
+   },
+   {
+    "bbox": [
+     353,
+     350,
+     112,
+     11
+    ],
+    "confidence": 0.75644,
+    "text": "persconamummer/ personal no."
+   },
+   {
+    "bbox": [
+     147,
+     478,
+     227,
+     16
+    ],
+    "confidence": 0.75288,
+    "text": "\u00a9 Eigendon wan de Stat der leoetanden Auteursrecre vopib\u00e9noudien"
+   },
+   {
+    "bbox": [
+     302,
+     463,
+     26,
+     12
+    ],
+    "confidence": 0.74546,
+    "text": "given"
+   },
+   {
+    "bbox": [
+     101,
+     128,
+     22,
+     17
+    ],
+    "confidence": 0.74366,
+    "text": "9"
+   },
+   {
+    "bbox": [
+     147,
+     430,
+     153,
+     14
+    ],
+    "confidence": 0.6509,
+    "text": "  a   "
+   },
+   {
+    "bbox": [
+     177,
+     14,
+     25,
+     14
+    ],
+    "confidence": 0.64732,
+    "text": "HO"
+   },
+   {
+    "bbox": [
+     147,
+     446,
+     153,
+     15
+    ],
+    "confidence": 0.64564,
+    "text": "ongisg an s sataar En mwuar doumene"
+   },
+   {
+    "bbox": [
+     21,
+     237,
+     88,
+     11
+    ],
+    "confidence": 0.64002,
+    "text": "hanpiaksningcignature"
+   },
+   {
+    "bbox": [
+     148,
+     464,
+     103,
+     11
+    ],
+    "confidence": 0.62747,
+    "text": "fher eerdar vershekte doctumont"
+   },
+   {
+    "bbox": [
+     300,
+     429,
+     150,
+     14
+    ],
+    "confidence": 0.60067,
+    "text": "celng de v\u00e9eneang san de Nederiande des"
+   },
+   {
+    "bbox": [
+     233,
+     139,
+     88,
+     12
+    ],
+    "confidence": 0.58656,
+    "text": "nationalteisfnationatity"
+   },
+   {
+    "bbox": [
+     148,
+     455,
+     151,
+     13
+    ],
+    "confidence": 0.5813,
+    "text": "word in begine pas ulgewkt ne imievorig van"
+   },
+   {
+    "bbox": [
+     301,
+     443,
+     152,
+     16
+    ],
+    "confidence": 0.52712,
+    "text": " lpodig ogelk le mden an de auorel"
+   }
+  ]
+ },
+ "images/nys_driver_license_sample.webp": {
+  "mrz_error": "MRZError",
+  "ocr": [
+   {
+    "bbox": [
+     335,
+     201,
+     153,
+     36
+    ],
+    "confidence": 0.99997,
+    "text": "MOTORIST"
+   },
+   {
+    "bbox": [
+     338,
+     234,
+     135,
+     33
+    ],
+    "confidence": 0.99996,
+    "text": "MORGAN"
+   },
+   {
+    "bbox": [
+     668,
+     158,
+     55,
+     31
+    ],
+    "confidence": 0.99994,
+    "text": "Class"
+   },
+   {
+    "bbox": [
+     723,
+     161,
+     23,
+     25
+    ],
+    "confidence": 0.99993,
+    "text": "D"
+   },
+   {
+    "bbox": [
+     332,
+     497,
+     102,
+     31
+    ],
+    "confidence": 0.99992,
+    "text": "ENONE"
+   },
+   {
+    "bbox": [
+     296,
+     100,
+     388,
+     38
+    ],
+    "confidence": 0.99978,
+    "text": "DRIVERLICENSE"
+   },
+   {
+    "bbox": [
+     752,
+     56,
+     55,
+     29
+    ],
+    "confidence": 0.99976,
+    "text": "USA"
+   },
+   {
+    "bbox": [
+     865,
+     393,
+     36,
+     96
+    ],
+    "confidence": 0.99965,
+    "text": "CT3190"
+   },
+   {
+    "bbox": [
+     340,
+     274,
+     276,
+     26
+    ],
+    "confidence": 0.99589,
+    "text": "2345 ANYWHERE STREET"
+   },
+   {
+    "bbox": [
+     337,
+     393,
+     213,
+     31
+    ],
+    "confidence": 0.99579,
+    "text": "DOB 10/31/1990"
+   },
+   {
+    "bbox": [
+     51,
+     461,
+     288,
+     69
+    ],
+    "confidence": 0.99435,
+    "text": "MorganMotorist"
+   },
+   {
+    "bbox": [
+     56,
+     120,
+     186,
+     20
+    ],
+    "confidence": 0.99377,
+    "text": "Commissioner of Motor Vehicles"
+   },
+   {
+    "bbox": [
+     426,
+     505,
+     134,
+     33
+    ],
+    "confidence": 0.98947,
+    "text": "EXCELSIOR"
+   },
+   {
+    "bbox": [
+     117,
+     585,
+     12,
+     13
+    ],
+    "confidence": 0.98932,
+    "text": "E"
+   },
+   {
+    "bbox": [
+     216,
+     42,
+     545,
+     69
+    ],
+    "confidence": 0.98681,
+    "text": "NEWYORK STATE"
+   },
+   {
+    "bbox": [
+     335,
+     462,
+     236,
+     34
+    ],
+    "confidence": 0.98679,
+    "text": "Expires 10/31/2029"
+   },
+   {
+    "bbox": [
+     339,
+     298,
+     215,
+     26
+    ],
+    "confidence": 0.98233,
+    "text": "ALBANY, NY 12222"
+   },
+   {
+    "bbox": [
+     336,
+     562,
+     318,
+     29
+    ],
+    "confidence": 0.97207,
+    "text": "SexX Height 5'-08\" Eyes BRO"
+   },
+   {
+    "bbox": [
+     337,
+     429,
+     230,
+     32
+    ],
+    "confidence": 0.97056,
+    "text": "Issued 05/27/2022"
+   },
+   {
+    "bbox": [
+     334,
+     155,
+     243,
+     39
+    ],
+    "confidence": 0.95558,
+    "text": "D123 456 789"
+   },
+   {
+    "bbox": [
+     333,
+     529,
+     99,
+     30
+    ],
+    "confidence": 0.91815,
+    "text": "R NONE"
+   }
+  ]
+ },
+ "images/td3_passport_specimen.jpg": {
+  "mrz": {
+   "birth_date": "740812",
+   "document_code": "P<",
+   "document_number": "L898902C3",
+   "expiry_date": "120415",
+   "given_names": "ANNA MARIA",
+   "issuer": "UTO",
+   "mrz_type": "TD3",
+   "nationality": "UTO",
+   "optional_data1": "ZE184226B<<<<<",
+   "optional_data2": "",
+   "sex": "F",
+   "surname": "ERIKSSON"
+  },
+  "ocr": [
+   {
+    "bbox": [
+     98,
+     58,
+     77,
+     20
+    ],
+    "confidence": 0.99998,
+    "text": "Passport/"
+   },
+   {
+    "bbox": [
+     96,
+     78,
+     82,
+     20
+    ],
+    "confidence": 0.99997,
+    "text": "Passeport"
+   },
+   {
+    "bbox": [
+     488,
+     82,
+     79,
+     16
+    ],
+    "confidence": 0.99995,
+    "text": "L898902C3"
+   },
+   {
+    "bbox": [
+     233,
+     101,
+     61,
+     14
+    ],
+    "confidence": 0.99994,
+    "text": "Name/Nom"
+   },
+   {
+    "bbox": [
+     376,
+     240,
+     59,
+     16
+    ],
+    "confidence": 0.99994,
+    "text": "ZENITH"
+   },
+   {
+    "bbox": [
+     231,
+     24,
+     108,
+     29
+    ],
+    "confidence": 0.99992,
+    "text": "UTOPIA"
+   },
+   {
+    "bbox": [
+     240,
+     179,
+     70,
+     16
+    ],
+    "confidence": 0.99988,
+    "text": "UTOPIAN"
+   },
+   {
+    "bbox": [
+     240,
+     273,
+     106,
+     16
+    ],
+    "confidence": 0.99976,
+    "text": "16 APR/AVR 07"
+   },
+   {
+    "bbox": [
+     238,
+     240,
+     16,
+     16
+    ],
+    "confidence": 0.99882,
+    "text": "F"
+   },
+   {
+    "bbox": [
+     53,
+     370,
+     553,
+     17
+    ],
+    "confidence": 0.9976,
+    "text": "L898902C36UT07408122F1204159ZE184226B<<<<<10"
+   },
+   {
+    "bbox": [
+     468,
+     273,
+     139,
+     16
+    ],
+    "confidence": 0.99708,
+    "text": "PASSPORT OFFICE"
+   },
+   {
+    "bbox": [
+     240,
+     304,
+     107,
+     16
+    ],
+    "confidence": 0.9963,
+    "text": "15 APR/AVR 12"
+   },
+   {
+    "bbox": [
+     233,
+     228,
+     53,
+     14
+    ],
+    "confidence": 0.99445,
+    "text": "Sex/ Sexe"
+   },
+   {
+    "bbox": [
+     234,
+     292,
+     154,
+     15
+    ],
+    "confidence": 0.99264,
+    "text": "Date of expiry/ Date d'expiration"
+   },
+   {
+    "bbox": [
+     242,
+     148,
+     269,
+     16
+    ],
+    "confidence": 0.98921,
+    "text": "Director General-MINISTRY OF HEALTH"
+   },
+   {
+    "bbox": [
+     467,
+     192,
+     131,
+     14
+    ],
+    "confidence": 0.98886,
+    "text": "Personal No/ N\u00b0 personnel"
+   },
+   {
+    "bbox": [
+     323,
+     66,
+     308,
+     16
+    ],
+    "confidence": 0.98838,
+    "text": "Country code/ Code du pays Passport Number/ N\u00b0 de passeport"
+   },
+   {
+    "bbox": [
+     234,
+     258,
+     158,
+     14
+    ],
+    "confidence": 0.98821,
+    "text": "Date of issue/ Date de d\u00e9livrance"
+   },
+   {
+    "bbox": [
+     235,
+     196,
+     155,
+     14
+    ],
+    "confidence": 0.98676,
+    "text": "Date of Birth/ Date de naissance"
+   },
+   {
+    "bbox": [
+     240,
+     116,
+     176,
+     15
+    ],
+    "confidence": 0.9837,
+    "text": "ERIKSSON,ANNA MARIA"
+   },
+   {
+    "bbox": [
+     233,
+     132,
+     109,
+     15
+    ],
+    "confidence": 0.98061,
+    "text": "Profession/ Profession"
+   },
+   {
+    "bbox": [
+     461,
+     258,
+     86,
+     14
+    ],
+    "confidence": 0.97877,
+    "text": "Authority/ Autonit\u00e9"
+   },
+   {
+    "bbox": [
+     240,
+     210,
+     119,
+     16
+    ],
+    "confidence": 0.97726,
+    "text": "12 AUG/AOUT 74"
+   },
+   {
+    "bbox": [
+     233,
+     164,
+     110,
+     15
+    ],
+    "confidence": 0.97575,
+    "text": "Nationality/ Nationalit\u00e9"
+   },
+   {
+    "bbox": [
+     365,
+     227,
+     153,
+     15
+    ],
+    "confidence": 0.96958,
+    "text": "Place of birth/ Lieu de naissance"
+   },
+   {
+    "bbox": [
+     53,
+     340,
+     554,
+     18
+    ],
+    "confidence": 0.96476,
+    "text": "P<UT0ERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<"
+   },
+   {
+    "bbox": [
+     480,
+     208,
+     95,
+     16
+    ],
+    "confidence": 0.96225,
+    "text": "Z E 184226 B"
+   },
+   {
+    "bbox": [
+     233,
+     66,
+     56,
+     17
+    ],
+    "confidence": 0.95743,
+    "text": "Type/ Type"
+   },
+   {
+    "bbox": [
+     239,
+     82,
+     16,
+     17
+    ],
+    "confidence": 0.92377,
+    "text": "P"
+   },
+   {
+    "bbox": [
+     339,
+     81,
+     36,
+     19
+    ],
+    "confidence": 0.83353,
+    "text": "UTO"
+   }
+  ]
+ }
+}

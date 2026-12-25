@@ -223,6 +223,48 @@ class TestDeepCropFallback:
             cropper.crop(noise)
 
 
+class TestClassicalOnlyCrop:
+    def test_matches_crop_when_deep_fallback_disabled(
+        self, synthetic_document: Callable[..., np.ndarray]
+    ) -> None:
+        img = synthetic_document()
+        classical_crop, classical_report = DocumentCropper(
+            deep_fallback=False
+        ).crop_classical(img)
+        crop, report = DocumentCropper(deep_fallback=False).crop(img)
+        assert classical_crop is not None
+        assert report.verdict == "pass"
+        assert np.array_equal(classical_crop, crop)
+        assert classical_report == report
+
+    def test_never_invokes_deep_detector(self) -> None:
+        noise = (
+            np.random.default_rng(9).integers(0, 255, (820, 1240, 3)).astype(np.uint8)
+        )
+        detector = _StubCornerDetector([(100, 100), (800, 100), (800, 541), (100, 541)])
+        crop, report = DocumentCropper(deep_detector=detector).crop_classical(noise)
+        assert detector.calls == 0
+        assert crop is None
+        assert report.quad is None
+        assert report.verdict == "reject"
+
+    def test_reports_failing_quality_without_discarding_crop(
+        self, synthetic_document: Callable[..., np.ndarray]
+    ) -> None:
+        crop, report = DocumentCropper(deep_fallback=False).crop_classical(
+            synthetic_document(width=520, height=330)
+        )
+        assert crop is not None
+        assert report.checks["resolution"] == "fail"
+        assert report.verdict == "reject"
+
+    def test_invalid_side_raises(
+        self, synthetic_document: Callable[..., np.ndarray]
+    ) -> None:
+        with pytest.raises(BlitzIDError, match="side"):
+            DocumentCropper().crop_classical(synthetic_document(), side="left")
+
+
 class TestQualityChecks:
     def test_id3_aspect_ratio_uses_standard_dimensions(self) -> None:
         crop = np.zeros((1000, 1200, 3), dtype=np.uint8)

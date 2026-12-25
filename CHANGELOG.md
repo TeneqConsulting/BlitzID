@@ -15,9 +15,39 @@ All notable changes to this project will be documented in this file.
   device so the signing secret survives restarts.
 - `docs/openapi.json` now ships as the generated API contract snapshot
   (`uv run python scripts/export_openapi.py` refreshes it).
+- `DocumentCropper.crop_classical(image_input, side="unknown")`: classical-only
+  document localization, warp, and `QualityReport`; never invokes the
+  DocAligner fallback or loads model weights.
+- `RapidOCRReader` gains `det_limit_side_len` (default `736`) and
+  `det_limit_type` (default `"min"`), with API env knobs
+  `BLITZID_OCR_DET_LIMIT_SIDE_LEN` and `BLITZID_OCR_DET_LIMIT_TYPE`. Setting
+  `max` with `960` or `640` caps the detection long side on large photos — a
+  CPU speed lever per PaddleOCR benchmarks, opt-in with no default change.
+- On-demand `.github/workflows/benchmark.yml` workflow (`workflow_dispatch`
+  only) runs the benchmark suite and uploads the markdown table as an
+  artifact.
 
 ### Changed
 
+- Docker Compose stacks now default `BLITZID_OCR_USE_ANGLE_CLASSIFIER` to `0`
+  (direct runs still default to `1`), skipping the 180-degree text-direction
+  classifier: measured on one machine ~8-10% faster full-page OCR, with
+  upright ID photos unaffected.
+- The `/v1/analyze` pipeline now runs independent section branches
+  (face/attributes/antispoof; OCR/MRZ/structured/consistency; barcode;
+  forensics) concurrently on a pool bounded to at most four threads with the
+  same per-section error isolation. `structured` and `consistency` reads that
+  do not share an `ocr` section's full-page pass try a quality-gated
+  classical document crop first and OCR the cropped document, falling back to
+  full-page OCR when no acceptable quad is found; committed specimen readings
+  are unchanged (pinned by `tests/fixtures/golden_reading_baseline.json`).
+  Measured on one machine (not a guarantee): end-to-end p95 dropped from 334
+  to 221 ms (TD1) and 353 to 193 ms (TD3), OCR license strip 164 to 130 ms,
+  MRZ medians 15-21% lower, end-to-end medians about unchanged.
+- API startup OCR warm-up now runs synthetic reads at four representative
+  canvas shapes (small landscape, canonical ID crop, MRZ bottom strip,
+  full-page portrait) so OpenVINO compiles each shape's inference graphs at
+  startup instead of charging them to the first requests.
 - The dashboard plan action now reads **Upgrade plan** on the Free plan and
   **Change plan** on paid plans.
 - Postgres and Redis are pinned to exact patch versions and digests in the

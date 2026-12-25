@@ -44,9 +44,11 @@ __all__ = ["OCRText", "RapidOCRReader"]
 OCREngine = Literal["auto", "onnxruntime", "openvino"]
 OCRModelType = Literal["small", "medium"]
 OCRPrecision = Literal["f32", "bf16"]
+OCRDetLimitType = Literal["min", "max"]
 _ENGINES = frozenset({"auto", "onnxruntime", "openvino"})
 _MODEL_TYPES = frozenset({"small", "medium"})
 _PRECISIONS = frozenset({"f32", "bf16"})
+_DET_LIMIT_TYPES = frozenset({"min", "max"})
 
 #: blitzid-pinned digests for every RapidOCR ONNX file a reader may
 #: download (values from RapidOCR 3.10.1's own manifest, verified
@@ -226,6 +228,30 @@ def _mean_confidence(texts: list[OCRText]) -> float:
     return float(np.mean([record.confidence for record in texts]))
 
 
+def _validate_det_limit(
+    det_limit_side_len: int, det_limit_type: OCRDetLimitType
+) -> None:
+    """Validate the opt-in PP-OCR detection scaling options.
+
+    Raises:
+        BlitzIDError: If *det_limit_side_len* is not a positive integer or
+            *det_limit_type* is not ``"min"`` or ``"max"``.
+    """
+    if (
+        not isinstance(det_limit_side_len, int)
+        or isinstance(det_limit_side_len, bool)
+        or det_limit_side_len <= 0
+    ):
+        raise BlitzIDError(
+            f"det_limit_side_len must be a positive integer, got {det_limit_side_len!r}"
+        )
+    if det_limit_type not in _DET_LIMIT_TYPES:
+        raise BlitzIDError(
+            "det_limit_type must be one of "
+            f"{sorted(_DET_LIMIT_TYPES)}, got {det_limit_type!r}"
+        )
+
+
 class RapidOCRReader:
     """OCR text reader backed by RapidOCR on CPU.
 
@@ -254,6 +280,14 @@ class RapidOCRReader:
             ~30% but only on CPUs with native AVX-512-BF16 (Sapphire
             Rapids or newer) — emulated bf16 on older CPUs can be
             slower, so benchmark before enabling.
+        det_limit_side_len: PP-OCR detection scaling limit in pixels
+            (default 736). Opt-in knob, not changed from RapidOCR's
+            default; pass e.g. 960 with ``det_limit_type="max"`` to
+            downscale large photos instead of upscaling small ones.
+        det_limit_type: Detection scaling mode, ``"min"`` (default:
+            scale so the shorter side reaches *det_limit_side_len*) or
+            ``"max"`` (scale so the longer side fits it). ``"max"``
+            with 960/640 can be faster on CPU for large photos.
         fallback_model_type: Retry a weak read with this engine and
             return the stronger result (default ``"medium"``). ``None``
             disables escalation for a hard latency bound. A fallback
@@ -274,6 +308,8 @@ class RapidOCRReader:
         model_type: OCRModelType = "small",
         use_angle_classifier: bool = True,
         inference_precision: OCRPrecision = "f32",
+        det_limit_side_len: int = 736,
+        det_limit_type: OCRDetLimitType = "min",
         fallback_model_type: OCRModelType | None = "medium",
     ) -> None:
         if engine not in _ENGINES:
@@ -289,6 +325,7 @@ class RapidOCRReader:
                 "inference_precision must be one of "
                 f"{sorted(_PRECISIONS)}, got {inference_precision!r}"
             )
+        _validate_det_limit(det_limit_side_len, det_limit_type)
         if fallback_model_type is not None and fallback_model_type not in _MODEL_TYPES:
             raise BlitzIDError(
                 "fallback_model_type must be one of "
@@ -303,6 +340,8 @@ class RapidOCRReader:
 
         self.use_angle_classifier = use_angle_classifier
         self.inference_precision = inference_precision
+        self.det_limit_side_len = det_limit_side_len
+        self.det_limit_type = det_limit_type
         self.fallback_model_type: OCRModelType | None = fallback_model_type
         if fallback_model_type == model_type:
             self.fallback_model_type = None
@@ -450,6 +489,8 @@ class RapidOCRReader:
         params: dict[str, object] = {
             "Global.model_root_dir": str(self.model_dir),
             "Det.model_type": selected_model,
+            "Det.limit_side_len": self.det_limit_side_len,
+            "Det.limit_type": self.det_limit_type,
             "Rec.model_type": selected_model,
             "Global.use_cls": self.use_angle_classifier,
         }

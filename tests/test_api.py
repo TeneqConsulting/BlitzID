@@ -11,12 +11,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import logging
 import os
 import time
 import uuid
 from collections import deque
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import date
 from importlib.metadata import version
 from pathlib import Path
@@ -39,11 +41,13 @@ from blitzid import (
     FaceAttributes,
     FaceDetectorDNN,
     FaceVerificationError,
+    ImageError,
     ModelError,
     MRZError,
     MRZReader,
     MRZRecord,
     OCRText,
+    QualityReport,
     RapidOCRReader,
     StructuredOCR,
     VerificationResult,
@@ -56,8 +60,8 @@ import redis
 from fastapi.testclient import TestClient
 
 from blitzid._models import default_intra_op_threads
-from blitzid.api._analyze import Engines
-from blitzid.api._app import _warm_ocr_engine, create_app
+from blitzid.api._analyze import Engines, _run_sections, run_job
+from blitzid.api._app import _WARMUP_SHAPES, _warm_ocr_engine, create_app
 from blitzid.api._config import ApiConfig
 from blitzid.api._jobs import (
     CLAIM_PREFIX,
@@ -264,6 +268,7 @@ class _StubMRZReader:
         self.calls = 0
         self.read_calls = 0
         self.parse_calls = 0
+        self.parse_images: list[Any] = []
 
     def _result(self) -> MRZRecord:
         self.calls += 1
@@ -277,6 +282,7 @@ class _StubMRZReader:
 
     def parse(self, lines: Any, img: Any = None) -> MRZRecord:
         self.parse_calls += 1
+        self.parse_images.append(img)
         return self._result()
 
 
@@ -361,6 +367,64 @@ class _StubStructuredReader:
         if isinstance(self._record, Exception):
             raise self._record
         return self._record
+
+
+class _StubCropper:
+    """DocumentCropper classical-pass stand-in returning a fixed result."""
+
+    def __init__(
+        self, result: tuple[np.ndarray | None, QualityReport] | Exception
+    ) -> None:
+        self._result = result
+        self.calls = 0
+
+    def crop_classical(
+        self, image_input: Any, side: str = "unknown"
+    ) -> tuple[np.ndarray | None, QualityReport]:
+        self.calls += 1
+        if isinstance(self._result, Exception):
+            raise self._result
+        return self._result
+
+
+class _RecordingOCRReader(_StubOCRReader):
+    """OCR stub recording the image it was asked to read."""
+
+    def __init__(self, texts: list[OCRText] | Exception) -> None:
+        super().__init__(texts)
+        self.inputs: list[np.ndarray] = []
+
+    def read(self, image_input: Any) -> list[OCRText]:
+        self.inputs.append(image_input)
+        return super().read(image_input)
+
+
+class _RecordingRealOCRReader(RapidOCRReader):
+    """Real RapidOCR reader recording the text lines of each read."""
+
+    def __init__(self, log_level: int) -> None:
+        super().__init__(log_level=log_level)
+        self.reads: list[list[OCRText]] = []
+
+    def read(self, image_input: Any) -> list[OCRText]:
+        lines = super().read(image_input)
+        self.reads.append(lines)
+        return lines
+
+
+class _RecordingMRZReader(MRZReader):
+    """Real MRZ reader recording the error class name on failure."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.error_type: str | None = None
+
+    def parse(self, lines: Any, img: Any = None) -> MRZRecord:
+        try:
+            return super().parse(lines, img=img)
+        except MRZError as exc:
+            self.error_type = type(exc).__name__
+            raise
 
 
 def _face() -> Face:
@@ -540,6 +604,38 @@ def _stub_engines(
     )
 
 
+def _quality_report(
+    verdict: str = "pass",
+    *,
+    quad: tuple[tuple[int, int], ...] | None = (
+        (0, 0),
+        (140, 0),
+        (140, 90),
+        (0, 90),
+    ),
+    **checks: str,
+) -> QualityReport:
+    """Build a QualityReport with passing checks unless overridden."""
+    quality_checks: dict[str, Any] = {
+        "document_found": "pass",
+        "aspect_ratio": "pass",
+        "resolution": "pass",
+        "sharpness": "pass",
+        "brightness": "pass",
+        "face_present": "n/a",
+    }
+    quality_checks.update(checks)
+    return QualityReport(
+        quad=quad,
+        width=140 if quad is not None else 0,
+        height=90 if quad is not None else 0,
+        side="unknown",
+        face_found=None,
+        checks=quality_checks,
+        verdict=verdict,
+    )
+
+
 class _BrokenStore(MemoryJobStore):
     """Store fake simulating an unreachable Redis."""
 
@@ -563,6 +659,49 @@ def _image_bytes(img: np.ndarray, ext: str = ".png") -> bytes:
 
 def _tiny_image_bytes() -> bytes:
     return _image_bytes(np.zeros((60, 80, 3), dtype=np.uint8))
+
+
+def _without_timing(section: dict[str, Any]) -> dict[str, Any]:
+    """Drop the non-deterministic processing_time_ms from a section body."""
+    return {key: value for key, value in section.items() if key != "processing_time_ms"}
+
+
+def _assert_face_sections(body: dict[str, Any]) -> None:
+    """Assert the face-branch sections carry the stub results."""
+    assert body["face"]["faces"][0]["bbox"] == [10, 10, 60, 60]
+    assert body["attributes"]["faces"][0]["age"] == "30-39"
+    assert body["attributes"]["faces"][0]["gender"] == "Male"
+    assert body["antispoof"]["faces"][0]["live_score"] == pytest.approx(0.93)
+
+
+def _assert_reading_sections(body: dict[str, Any]) -> None:
+    """Assert the OCR-branch sections carry the stub results."""
+    assert body["ocr"]["lines"] == [
+        {"bbox": [0, 0, 20, 8], "text": "ID", "confidence": pytest.approx(0.91)}
+    ]
+    assert body["mrz"]["record"]["surname"] == "SPECIMEN"
+    assert body["barcode"]["record"]["license_number"] == "123456789"
+    assert body["structured"]["record"]["fields"][0]["value"] == "SPECIMEN"
+    assert body["consistency"]["consistent"] is True
+
+
+def _assert_full_analyze_sections(body: dict[str, Any]) -> None:
+    """Assert the stub-backed full analyze result is populated exactly."""
+    _assert_face_sections(body)
+    _assert_reading_sections(body)
+    assert (body["forensics"]["width"], body["forensics"]["height"]) == (80, 60)
+    for section in (
+        "face",
+        "attributes",
+        "antispoof",
+        "ocr",
+        "mrz",
+        "barcode",
+        "structured",
+        "consistency",
+        "forensics",
+    ):
+        assert "error" not in body[section]
 
 
 class _RecordingAuth:
@@ -1652,6 +1791,126 @@ class TestStructuredJob:
             assert _submit(client, types="structured").status_code == 400
 
 
+class TestCropFirstReading:
+    PLANE = np.full((200, 320, 3), 120, dtype=np.uint8)
+    CROP = np.full((90, 140, 3), 120, dtype=np.uint8)
+
+    @pytest.mark.parametrize(
+        "report",
+        [_quality_report("pass"), _quality_report("warn", resolution="warn")],
+        ids=["pass", "warn"],
+    )
+    def test_reading_uses_accepted_crop_once(self, report: QualityReport) -> None:
+        engines = _stub_engines(
+            structured=_consistent_record(), barcode=_consistent_barcode()
+        )
+        ocr = _RecordingOCRReader([_ocr_text()])
+        cropper = _StubCropper((self.CROP, report))
+        engines.ocr_reader = ocr
+        engines.cropper = cropper
+        sections = _run_sections(self.PLANE, ["structured", "consistency"], engines)
+        assert cropper.calls == 1
+        assert ocr.calls == 1
+        assert len(ocr.inputs) == 1
+        assert ocr.inputs[0].shape == self.CROP.shape
+        assert sections["structured"]["record"]["fields"][0]["value"] == "SPECIMEN"
+        assert sections["consistency"]["consistent"] is True
+
+    @pytest.mark.parametrize(
+        "result",
+        [
+            (CROP, _quality_report("reject", resolution="fail")),
+            (
+                None,
+                _quality_report(
+                    "reject", quad=None, document_found="fail", resolution="n/a"
+                ),
+            ),
+            ImageError("crop failed"),
+        ],
+        ids=["rejected", "no-quad", "error"],
+    )
+    def test_reading_falls_back_to_full_page(
+        self, result: tuple[np.ndarray | None, QualityReport] | Exception
+    ) -> None:
+        engines = _stub_engines()
+        ocr = _RecordingOCRReader([_ocr_text()])
+        cropper = _StubCropper(result)
+        engines.ocr_reader = ocr
+        engines.cropper = cropper
+        sections = _run_sections(self.PLANE, ["structured"], engines)
+        assert sections["structured"]["record"]["fields"][0]["value"] == "MUSTERMANN"
+        assert cropper.calls == 1
+        assert ocr.calls == 1
+        assert len(ocr.inputs) == 1
+        assert ocr.inputs[0].shape == self.PLANE.shape
+
+    def test_missing_cropper_falls_back_to_full_page(self) -> None:
+        engines = _stub_engines()
+        ocr = _RecordingOCRReader([_ocr_text()])
+        engines.ocr_reader = ocr
+        engines.cropper = None
+        sections = _run_sections(self.PLANE, ["structured"], engines)
+        assert sections["structured"]["record"]["fields"][0]["value"] == "MUSTERMANN"
+        assert ocr.calls == 1
+        assert ocr.inputs[0].shape == self.PLANE.shape
+
+    def test_mrz_parse_receives_the_crop_image(self) -> None:
+        engines = _stub_engines()
+        ocr = _RecordingOCRReader([_ocr_text()])
+        engines.ocr_reader = ocr
+        engines.cropper = _StubCropper((self.CROP, _quality_report("pass")))
+        sections = _run_sections(self.PLANE, ["structured", "mrz"], engines)
+        assert engines.cropper.calls == 1
+        assert ocr.calls == 1
+        assert ocr.inputs[0].shape == self.CROP.shape
+        assert engines.mrz_reader.parse_images == [self.CROP]
+        assert sections["mrz"]["record"]["surname"] == "SPECIMEN"
+
+    def test_mrz_parse_receives_the_original_when_crop_unusable(self) -> None:
+        engines = _stub_engines()
+        ocr = _RecordingOCRReader([_ocr_text()])
+        engines.ocr_reader = ocr
+        engines.cropper = _StubCropper(
+            (
+                None,
+                _quality_report(
+                    "reject", quad=None, document_found="fail", resolution="n/a"
+                ),
+            )
+        )
+        _run_sections(self.PLANE, ["structured", "mrz"], engines)
+        assert engines.cropper.calls == 1
+        assert ocr.calls == 1
+        assert ocr.inputs[0].shape == self.PLANE.shape
+        assert engines.mrz_reader.parse_images == [self.PLANE]
+
+    def test_crop_failure_logs_only_exception_type(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        engines = _stub_engines()
+        engines.cropper = _StubCropper(ImageError("sensitive document text"))
+        with caplog.at_level(logging.WARNING, logger="blitzid.api._analyze"):
+            _run_sections(self.PLANE, ["structured"], engines)
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("ImageError" in message for message in messages)
+        assert all("sensitive document text" not in message for message in messages)
+
+    def test_ocr_section_shares_full_page_pass(self) -> None:
+        engines = _stub_engines(
+            structured=_consistent_record(), barcode=_consistent_barcode()
+        )
+        ocr = _RecordingOCRReader([_ocr_text()])
+        cropper = _StubCropper((self.CROP, _quality_report("pass")))
+        engines.ocr_reader = ocr
+        engines.cropper = cropper
+        sections = _run_sections(self.PLANE, ["ocr", "structured"], engines)
+        assert ocr.calls == 1
+        assert ocr.inputs[0].shape == self.PLANE.shape
+        assert sections["ocr"]["lines"][0]["text"] == "ID"
+        assert sections["structured"]["record"]["document_type"] == "id"
+
+
 class TestBarcodeJob:
     def test_barcode_section_returns_record(self) -> None:
         engines = _stub_engines()
@@ -2070,6 +2329,7 @@ class TestConsistencyJob:
             response = _submit(client, types=types)
             body = _poll_done(client, response.json()["job_id"])
         assert body["status"] == "done"
+        _assert_full_analyze_sections(body)
         assert engines.detector.calls == 1
         assert engines.ocr_reader.calls == 1
         assert engines.mrz_reader.calls == 1
@@ -2127,6 +2387,27 @@ class TestConsistencyJob:
         _warm_ocr_engine(reader)
         assert reader.calls == 1
 
+    def test_ocr_warmup_runs_every_shape(self) -> None:
+        reader = _RecordingOCRReader([_ocr_text()])
+        _warm_ocr_engine(reader, _WARMUP_SHAPES)
+        assert [image.shape[:2] for image in reader.inputs] == list(_WARMUP_SHAPES)
+
+    def test_ocr_warmup_failure_on_one_shape_continues(self) -> None:
+        failing_shape = _WARMUP_SHAPES[1]
+
+        class _FlakyReader(_RecordingOCRReader):
+            def read(self, image_input: Any) -> list[OCRText]:
+                if image_input.shape[:2] == failing_shape:
+                    self.inputs.append(image_input)
+                    self.calls += 1
+                    raise ModelError("warm-up failed")
+                return super().read(image_input)
+
+        reader = _FlakyReader([_ocr_text()])
+        _warm_ocr_engine(reader, _WARMUP_SHAPES)
+        assert [image.shape[:2] for image in reader.inputs] == list(_WARMUP_SHAPES)
+        assert reader.calls == len(_WARMUP_SHAPES)
+
     def test_mismatch_flips_consistent(self) -> None:
         record = StructuredOCR(
             document_type="id",
@@ -2161,6 +2442,60 @@ class TestConsistencyJob:
         )
         with _client(store=MemoryJobStore(), engines=engines) as client:
             assert _submit(client, types="consistency").status_code == 400
+
+
+class TestParallelSectionBranches:
+    TYPES = (
+        "face",
+        "attributes",
+        "antispoof",
+        "ocr",
+        "mrz",
+        "barcode",
+        "structured",
+        "consistency",
+        "forensics",
+    )
+
+    def test_parallel_result_matches_single_type_results(self) -> None:
+        img = np.zeros((60, 80, 3), dtype=np.uint8)
+        engines = _stub_engines(
+            structured=_consistent_record(), barcode=_consistent_barcode()
+        )
+        combined = _run_sections(img, list(self.TYPES), engines)
+        for section_type in self.TYPES:
+            single_engines = _stub_engines(
+                structured=_consistent_record(), barcode=_consistent_barcode()
+            )
+            single = _run_sections(img, [section_type], single_engines)[section_type]
+            assert _without_timing(combined[section_type]) == _without_timing(single)
+
+    def test_face_branch_failure_does_not_affect_structured(self) -> None:
+        engines = _stub_engines(
+            faces=ModelError("face engine broke"), structured=_structured_record()
+        )
+        result = run_job(
+            _tiny_image_bytes(),
+            ["face", "attributes", "antispoof", "structured"],
+            engines,
+        )
+        assert result["state"] == "done"
+        for section_type in ("face", "attributes", "antispoof"):
+            assert result[section_type]["error"] == "face engine broke"
+        assert result["structured"]["record"]["fields"][0]["value"] == "MUSTERMANN"
+
+    def test_structured_failure_does_not_affect_face(self) -> None:
+        engines = _stub_engines(structured=ModelError("LLM broke"))
+        result = run_job(
+            _tiny_image_bytes(),
+            ["structured", "face", "attributes", "antispoof"],
+            engines,
+        )
+        assert result["state"] == "done"
+        assert result["structured"]["error"] == "LLM broke"
+        assert result["face"]["faces"][0]["bbox"] == [10, 10, 60, 60]
+        assert result["attributes"]["faces"][0]["age"] == "30-39"
+        assert result["antispoof"]["faces"][0]["live_score"] == pytest.approx(0.93)
 
 
 class TestForensicsJob:
@@ -2904,6 +3239,8 @@ class TestRedisJobStore:
 
 
 _INTEGRATION = bool(os.environ.get("BLITZID_OCR_INTEGRATION"))
+_GOLDEN_FIXTURE = Path(__file__).parent / "fixtures" / "golden_reading_baseline.json"
+_GOLDEN_BASELINE: dict[str, dict[str, Any]] = json.loads(_GOLDEN_FIXTURE.read_text())
 
 
 class TestRealEngines:
@@ -2936,6 +3273,45 @@ class TestRealEngines:
             assert record["mrz_type"] == "TD1"
             assert record["surname"] == "DE BRUIJN"
             assert record["given_names"] == "WILLEKE LISELOTTE"
+
+
+class TestGoldenReadingBaseline:
+    """Golden specimen readings, gated behind BLITZID_OCR_INTEGRATION=1."""
+
+    @pytest.mark.skipif(
+        not _INTEGRATION, reason="set BLITZID_OCR_INTEGRATION=1 to download models"
+    )
+    @pytest.mark.parametrize(
+        "relative",
+        sorted(_GOLDEN_BASELINE),
+        ids=[Path(relative).name for relative in sorted(_GOLDEN_BASELINE)],
+    )
+    def test_specimen_reading_matches_golden_baseline(self, relative: str) -> None:
+        self._assert_specimen_matches(relative, _GOLDEN_BASELINE[relative])
+
+    def _assert_specimen_matches(self, relative: str, expected: dict[str, Any]) -> None:
+        ocr_reader = _RecordingRealOCRReader(log_level=40)
+        mrz_reader = _RecordingMRZReader(reader=ocr_reader, log_level=40)
+        engines = Engines(
+            detector=None,
+            ocr_reader=ocr_reader,
+            mrz_reader=mrz_reader,
+            structured_reader=_StubStructuredReader(_structured_record()),
+        )
+        image = cv2.imread(str(Path(__file__).parent.parent / relative))
+        assert image is not None
+        sections = _run_sections(image, ["structured", "mrz"], engines)
+        observed_lines = json.loads(
+            json.dumps([asdict(line) for line in ocr_reader.reads[-1]])
+        )
+        assert observed_lines == expected["ocr"]
+        assert sections["structured"]["record"]["document_type"] == "id"
+        if "mrz" in expected:
+            assert sections["mrz"]["record"] == expected["mrz"]
+            assert mrz_reader.error_type is None
+        else:
+            assert "error" in sections["mrz"]
+            assert mrz_reader.error_type == expected["mrz_error"]
 
 
 class TestResponseHardening:
@@ -3186,9 +3562,13 @@ class TestOcrConfig:
     def test_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("BLITZID_OCR_ENGINE", raising=False)
         monkeypatch.delenv("BLITZID_OCR_MODEL_TYPE", raising=False)
+        monkeypatch.delenv("BLITZID_OCR_DET_LIMIT_SIDE_LEN", raising=False)
+        monkeypatch.delenv("BLITZID_OCR_DET_LIMIT_TYPE", raising=False)
         config = ApiConfig.from_env()
         assert config.ocr_engine == "auto"
         assert config.ocr_model_type == "small"
+        assert config.ocr_det_limit_side_len == 736
+        assert config.ocr_det_limit_type == "min"
 
     def test_env_overrides_and_invalid_values(
         self, monkeypatch: pytest.MonkeyPatch
@@ -3204,4 +3584,16 @@ class TestOcrConfig:
         monkeypatch.setenv("BLITZID_OCR_ENGINE", "auto")
         monkeypatch.setenv("BLITZID_OCR_MODEL_TYPE", "large")
         with pytest.raises(ValueError, match="BLITZID_OCR_MODEL_TYPE"):
+            ApiConfig.from_env()
+
+    def test_det_limit_env_overrides_and_invalid_type(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("BLITZID_OCR_DET_LIMIT_SIDE_LEN", "960")
+        monkeypatch.setenv("BLITZID_OCR_DET_LIMIT_TYPE", "MAX")
+        config = ApiConfig.from_env()
+        assert config.ocr_det_limit_side_len == 960
+        assert config.ocr_det_limit_type == "max"
+        monkeypatch.setenv("BLITZID_OCR_DET_LIMIT_TYPE", "longest")
+        with pytest.raises(ValueError, match="BLITZID_OCR_DET_LIMIT_TYPE"):
             ApiConfig.from_env()

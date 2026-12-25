@@ -1,18 +1,23 @@
 """Analysis dispatch for /analyze jobs: decode, run, build sections.
 
-Sections of one job share a small memo, so detection, OCR, and the LLM
-each run at most once per image no matter how many types are requested:
-``attributes`` and ``antispoof`` classify the ``face`` section's
-detections, and ``mrz`` parses the ``ocr`` section's text lines. An MRZ
-job that requests no full-OCR section uses :meth:`MRZReader.read`, which
-runs the bottom-zone fast path and falls back to the full image only
-when the zone holds no valid MRZ.
+Sections of one job share a small thread-safe memo, so detection, OCR,
+and the LLM each run at most once per image no matter how many types are
+requested: ``attributes`` and ``antispoof`` classify the ``face``
+section's detections, and ``mrz`` parses the ``ocr`` section's text
+lines. Structured and consistency reads try a quality-gated classical
+document crop before falling back to full-page OCR. Independent section
+branches (face, text reading, barcode, forensics) run concurrently on a
+bounded thread pool. An MRZ job that requests no full-OCR section uses
+:meth:`MRZReader.read`, which runs the bottom-zone fast path and falls
+back to the full image only when the zone holds no valid MRZ.
 """
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from threading import Lock
 from types import MappingProxyType
@@ -31,6 +36,7 @@ from blitzid.face.detector import FaceDetectorDNN
 from blitzid.face.verifier import FaceVerifier
 from blitzid.reading.barcode import BarcodeReader, BarcodeRecord
 from blitzid.reading.consistency import cross_check, document_photo
+from blitzid.reading.document import DocumentCropper, QualityReport
 from blitzid.reading.forensics import analyze_forensics
 from blitzid.reading.mrz import MRZReader, MRZRecord, printed_lines
 from blitzid.reading.ocr import OCRText, RapidOCRReader
@@ -39,6 +45,27 @@ from blitzid.reading.structurize import StructuredOCR, StructuredOCRReader
 FACE_CROP_PADDING = 0.2
 #: Section types that need every OCR line, not just the MRZ code strip.
 _FULL_OCR_TYPES = frozenset({"ocr", "structured", "consistency"})
+#: Section groups that can run concurrently without sharing mutable work.
+_SECTION_BRANCHES: tuple[tuple[str, ...], ...] = (
+    ("face", "attributes", "antispoof"),
+    ("ocr", "mrz", "structured", "consistency"),
+    ("barcode",),
+    ("forensics",),
+)
+_MAX_BRANCH_WORKERS = len(_SECTION_BRANCHES)
+_BRANCH_INDEX: Mapping[str, int] = MappingProxyType(
+    {
+        analysis_type: index
+        for index, branch in enumerate(_SECTION_BRANCHES)
+        for analysis_type in branch
+    }
+)
+_LOG = logging.getLogger(__name__)
+
+
+def _classical_cropper() -> DocumentCropper:
+    """Build the model-free classical cropper used for reading pre-crops."""
+    return DocumentCropper(deep_fallback=False, log_level=logging.WARNING)
 
 
 @dataclass
@@ -51,10 +78,15 @@ class Engines:
     verification, and document-crop paths), ``verifier_lock`` the SFace
     recognizer's OpenCV DNN network, ``ocr_lock`` the RapidOCR pipeline
     (its one text pass per job feeds the OCR, MRZ, and structured
-    sections), and ``structured_lock`` the LLM reader. The FastFace and
-    MiniFASNet passes are plain onnxruntime sessions, which are
-    thread-safe, so they run outside any lock, and the zxing-cpp barcode
-    decode is a stateless per-call function.
+    sections; the MRZ reader's OCR-backed passes, including
+    ``MRZReader.parse`` over shared lines, also run under it), and
+    ``structured_lock`` the LLM reader. The FastFace and MiniFASNet
+    passes are plain onnxruntime sessions, which are thread-safe, so
+    they run outside any lock, and the zxing-cpp barcode decode is a
+    stateless per-call function. ``cropper`` defaults to a classical-only
+    :class:`DocumentCropper` (no DocAligner fallback, no model weights);
+    pass None to disable crop-first reading. Its classical pass is
+    model-free and safe to call concurrently.
     Fields are None when an engine is unavailable (missing ``ocr`` or
     missing zxing-cpp, missing weights, missing LLM configuration).
     """
@@ -67,6 +99,7 @@ class Engines:
     structured_reader: StructuredOCRReader | None = None
     attribute_reader: FaceAttributeReader | None = None
     antispoof_reader: AntiSpoofReader | None = None
+    cropper: DocumentCropper | None = field(default_factory=_classical_cropper)
     detector_lock: Lock = field(default_factory=Lock)
     verifier_lock: Lock = field(default_factory=Lock)
     ocr_lock: Lock = field(default_factory=Lock)
@@ -148,24 +181,34 @@ def _run_sections(
 ) -> dict[str, Any]:
     """Build one image's sections, one entry per requested type.
 
-    *encoded* carries the upload bytes for metadata hints; PDF pages
-    have no per-page encoded source.
+    Independent section branches run concurrently on a bounded thread
+    pool; each section still captures its own ``BlitzIDError`` and the
+    result keeps the requested type order. *encoded* carries the upload
+    bytes for metadata hints; PDF pages have no per-page encoded source.
     """
-    memo: dict[str, Any] = {
-        "encoded_image": encoded,
-        "full_ocr_required": any(
-            analysis_type in _FULL_OCR_TYPES for analysis_type in types
+    ordered = list(dict.fromkeys(types))
+    memo = _JobMemo(
+        encoded_image=encoded,
+        full_ocr_required=any(
+            analysis_type in _FULL_OCR_TYPES for analysis_type in ordered
         ),
-    }
-    sections: dict[str, Any] = {}
-    for analysis_type in dict.fromkeys(types):
-        _check_deadline(deadline)
-        sections[analysis_type] = _run_section(analysis_type, img, engines, memo)
-    return sections
+        full_page_ocr="ocr" in ordered,
+    )
+    groups: list[list[str]] = [[] for _ in _SECTION_BRANCHES]
+    for analysis_type in ordered:
+        groups[_BRANCH_INDEX[analysis_type]].append(analysis_type)
+    active = [group for group in groups if group]
+    if len(active) <= 1:
+        sections: dict[str, Any] = (
+            _run_branch(active[0], img, engines, memo, deadline) if active else {}
+        )
+    else:
+        sections = _run_branches(active, img, engines, memo, deadline)
+    return {analysis_type: sections[analysis_type] for analysis_type in ordered}
 
 
 def _run_section(
-    analysis_type: str, img: np.ndarray, engines: Engines, memo: dict[str, Any]
+    analysis_type: str, img: np.ndarray, engines: Engines, memo: _JobMemo
 ) -> dict[str, Any]:
     """Run one analysis, capturing BlitzIDError as a section error."""
     start = time.perf_counter()
@@ -177,17 +220,121 @@ def _run_section(
     return body
 
 
-def _memoized[T](memo: dict[str, Any], key: str, load: Callable[[], T]) -> T:
-    """Compute one shared per-job value or failure at most once."""
-    if key not in memo:
+def _run_branch(
+    types: list[str],
+    img: np.ndarray,
+    engines: Engines,
+    memo: _JobMemo,
+    deadline: float | None,
+) -> dict[str, dict[str, Any]]:
+    """Run one branch's sections sequentially, preserving section errors."""
+    sections: dict[str, dict[str, Any]] = {}
+    for analysis_type in types:
+        _check_deadline(deadline)
+        sections[analysis_type] = _run_section(analysis_type, img, engines, memo)
+    return sections
+
+
+def _run_branches(
+    groups: list[list[str]],
+    img: np.ndarray,
+    engines: Engines,
+    memo: _JobMemo,
+    deadline: float | None,
+) -> dict[str, dict[str, Any]]:
+    """Run section branches concurrently on a bounded thread pool."""
+    sections: dict[str, dict[str, Any]] = {}
+    errors: list[Exception] = []
+    with ThreadPoolExecutor(
+        max_workers=min(len(groups), _MAX_BRANCH_WORKERS),
+        thread_name_prefix="blitzid-analysis",
+    ) as executor:
+        futures = [
+            executor.submit(_run_branch, group, img, engines, memo, deadline)
+            for group in groups
+        ]
+        for future in futures:
+            try:
+                sections.update(future.result())
+            except Exception as error:
+                errors.append(error)
+    if errors:
+        raise errors[0]
+    return sections
+
+
+class _JobMemo:
+    """Thread-safe per-job cache with single-flight shared loads.
+
+    Concurrent branches share detection, crop, OCR, and LLM results; each
+    key's loader runs at most once and a ``BlitzIDError`` is cached and
+    re-raised to later callers. Other failures propagate unchanged. The
+    value store is deliberately heterogeneous (``dict[str, Any]``): each
+    key carries its own payload type, with type safety at ``resolve[T]``.
+    """
+
+    def __init__(self, **initial: Any) -> None:
+        self._lock = Lock()
+        self._values: dict[str, Any] = dict(initial)
+        self._pending: dict[str, Future[object]] = {}
+
+    def get(self, key: str, default: Any = None) -> Any:
+        """Return an already-stored value or *default*."""
+        with self._lock:
+            return self._values.get(key, default)
+
+    def resolve[T](self, key: str, load: Callable[[], T]) -> T:
+        """Return the shared value for *key*, computing it once.
+
+        Waiters re-raise a failed owner's outcome; a cached
+        ``BlitzIDError`` is re-raised on later calls too.
+        """
+        with self._lock:
+            if key in self._values:
+                return cast(T, self._unwrap(key))
+            pending = self._pending.get(key)
+            if pending is None:
+                pending = Future()
+                self._pending[key] = pending
+                owner = True
+            else:
+                owner = False
+        if owner:
+            return self._load(key, load, pending)
+        result = pending.result()
+        if isinstance(result, BaseException):
+            raise result
+        return cast(T, result)
+
+    def _load[T](self, key: str, load: Callable[[], T], pending: Future[object]) -> T:
+        """Run the owning load for *key* and publish its outcome.
+
+        ``BaseException`` is caught, published to the pending future so
+        single-flight waiters unblock and see the failure instead of
+        hanging, then re-raised to the owner; only ``BlitzIDError`` is
+        cached for later callers.
+        """
         try:
-            memo[key] = load()
-        except BlitzIDError as error:
-            memo[key] = error
-    value = memo[key]
-    if isinstance(value, BlitzIDError):
-        raise value
-    return cast(T, value)
+            value = load()
+        except BaseException as exc:
+            with self._lock:
+                if isinstance(exc, BlitzIDError):
+                    self._values[key] = exc
+                self._pending.pop(key, None)
+            pending.set_result(exc)
+            raise
+        with self._lock:
+            self._values[key] = value
+            self._pending.pop(key, None)
+        pending.set_result(value)
+        return value
+
+    def _unwrap(self, key: str) -> object:
+        """Return a cached value, re-raising a cached failure."""
+        value: object = self._values[key]
+        if isinstance(value, BaseException):
+            raise value
+        return value
 
 
 def _face_item(img: np.ndarray, face: Face) -> dict[str, Any]:
@@ -201,7 +348,7 @@ def _face_item(img: np.ndarray, face: Face) -> dict[str, Any]:
     }
 
 
-def _read_faces(img: np.ndarray, engines: Engines, memo: dict[str, Any]) -> list[Face]:
+def _read_faces(img: np.ndarray, engines: Engines, memo: _JobMemo) -> list[Face]:
     """Detect the image's faces (shared between sections)."""
     detector = engines.detector
     if detector is None:
@@ -211,12 +358,73 @@ def _read_faces(img: np.ndarray, engines: Engines, memo: dict[str, Any]) -> list
         with engines.detector_lock:
             return detector.detect_face_landmarks(img)
 
-    return _memoized(memo, "faces", _load)
+    return memo.resolve("faces", _load)
 
 
-def _read_texts(
-    img: np.ndarray, engines: Engines, memo: dict[str, Any]
-) -> list[OCRText]:
+def _crop_usable(crop: np.ndarray | None, report: QualityReport) -> bool:
+    """Accept a crop only when it has a quad and no failing check."""
+    return (
+        crop is not None
+        and report.quad is not None
+        and report.checks.get("document_found") == "pass"
+        and report.verdict in {"pass", "warn"}
+    )
+
+
+def _read_document_crop(
+    img: np.ndarray, engines: Engines, memo: _JobMemo
+) -> np.ndarray | None:
+    """Run the classical crop once per job; None when no usable crop."""
+
+    def _load() -> np.ndarray | None:
+        cropper = engines.cropper
+        if cropper is None:
+            return None
+        try:
+            crop, report = cropper.crop_classical(img)
+        except BlitzIDError as exc:
+            _LOG.warning(
+                "classical document crop failed (%s); falling back to full-page OCR",
+                type(exc).__name__,
+            )
+            return None
+        return crop if _crop_usable(crop, report) else None
+
+    return memo.resolve("document_crop", _load)
+
+
+def _read_reading_texts(
+    img: np.ndarray, engines: Engines, memo: _JobMemo
+) -> tuple[list[OCRText], np.ndarray]:
+    """Read text lines for the structured and consistency sections.
+
+    Uses a quality-gated classical document crop when available and
+    falls back to full-page OCR; an ``ocr`` section's full-page pass is
+    shared directly instead of cropping.
+
+    Returns:
+        The OCR lines and the image they were read from, so downstream
+        parsing uses the crop's coordinate space when the lines came
+        from a crop and the original frame otherwise.
+    """
+    reader = engines.ocr_reader
+    if reader is None:
+        raise ModelError("ocr analysis requires the initialized RapidOCR engine")
+
+    if memo.get("full_page_ocr", False):
+        return _read_texts(img, engines, memo), img
+
+    def _load() -> tuple[list[OCRText], np.ndarray]:
+        crop = _read_document_crop(img, engines, memo)
+        if crop is None:
+            return _read_texts(img, engines, memo), img
+        with engines.ocr_lock:
+            return reader.read(crop), crop
+
+    return memo.resolve("reading_texts", _load)
+
+
+def _read_texts(img: np.ndarray, engines: Engines, memo: _JobMemo) -> list[OCRText]:
     """Read the image's text lines (shared between sections)."""
     reader = engines.ocr_reader
     if reader is None:
@@ -226,11 +434,11 @@ def _read_texts(
         with engines.ocr_lock:
             return reader.read(img)
 
-    return _memoized(memo, "texts", _load)
+    return memo.resolve("texts", _load)
 
 
 def _read_attributes(
-    img: np.ndarray, engines: Engines, memo: dict[str, Any]
+    img: np.ndarray, engines: Engines, memo: _JobMemo
 ) -> list[FaceAttributes]:
     """Predict attributes for the image's faces (shared between sections)."""
     reader = engines.attribute_reader
@@ -242,10 +450,10 @@ def _read_attributes(
     def _load() -> list[FaceAttributes]:
         return reader.read_faces(img, _read_faces(img, engines, memo))
 
-    return _memoized(memo, "attributes", _load)
+    return memo.resolve("attributes", _load)
 
 
-def _read_mrz(img: np.ndarray, engines: Engines, memo: dict[str, Any]) -> MRZRecord:
+def _read_mrz(img: np.ndarray, engines: Engines, memo: _JobMemo) -> MRZRecord:
     """Parse the MRZ, reusing shared OCR only when full OCR is needed."""
     reader = engines.mrz_reader
     if reader is None:
@@ -253,15 +461,16 @@ def _read_mrz(img: np.ndarray, engines: Engines, memo: dict[str, Any]) -> MRZRec
 
     def _load() -> MRZRecord:
         if memo.get("full_ocr_required", False):
-            return reader.parse(_read_texts(img, engines, memo), img=img)
-        return reader.read(img)
+            texts, source = _read_reading_texts(img, engines, memo)
+            with engines.ocr_lock:
+                return reader.parse(texts, img=source)
+        with engines.ocr_lock:
+            return reader.read(img)
 
-    return _memoized(memo, "mrz", _load)
+    return memo.resolve("mrz", _load)
 
 
-def _read_barcode(
-    img: np.ndarray, engines: Engines, memo: dict[str, Any]
-) -> BarcodeRecord:
+def _read_barcode(img: np.ndarray, engines: Engines, memo: _JobMemo) -> BarcodeRecord:
     """Decode the PDF417/AAMVA record (shared between sections)."""
     reader = engines.barcode_reader
     if reader is None:
@@ -270,11 +479,11 @@ def _read_barcode(
     def _load() -> BarcodeRecord:
         return reader.read(img)
 
-    return _memoized(memo, "barcode", _load)
+    return memo.resolve("barcode", _load)
 
 
 def _read_structured(
-    img: np.ndarray, engines: Engines, memo: dict[str, Any]
+    img: np.ndarray, engines: Engines, memo: _JobMemo
 ) -> StructuredOCR:
     """Read text lines, then rebuild a typed record via the LLM."""
     reader = engines.structured_reader
@@ -285,32 +494,28 @@ def _read_structured(
         )
 
     def _load() -> StructuredOCR:
-        texts = printed_lines(_read_texts(img, engines, memo))
+        texts, _source = _read_reading_texts(img, engines, memo)
         with engines.structured_lock:
-            return reader.read(texts)
+            return reader.read(printed_lines(texts))
 
-    return _memoized(memo, "structured", _load)
+    return memo.resolve("structured", _load)
 
 
-def _run_face(
-    img: np.ndarray, engines: Engines, memo: dict[str, Any]
-) -> dict[str, Any]:
+def _run_face(img: np.ndarray, engines: Engines, memo: _JobMemo) -> dict[str, Any]:
     """Build the face section."""
     faces = _read_faces(img, engines, memo)
     return {"faces": [_face_item(img, face) for face in faces]}
 
 
 def _run_attributes(
-    img: np.ndarray, engines: Engines, memo: dict[str, Any]
+    img: np.ndarray, engines: Engines, memo: _JobMemo
 ) -> dict[str, Any]:
     """Build the attributes section (age group and gender per face)."""
     attributes = _read_attributes(img, engines, memo)
     return {"faces": [asdict(item) for item in attributes]}
 
 
-def _run_antispoof(
-    img: np.ndarray, engines: Engines, memo: dict[str, Any]
-) -> dict[str, Any]:
+def _run_antispoof(img: np.ndarray, engines: Engines, memo: _JobMemo) -> dict[str, Any]:
     """Build the antispoof section (live/paper/screen scores per face)."""
     reader = engines.antispoof_reader
     if reader is None:
@@ -321,7 +526,7 @@ def _run_antispoof(
     return {"faces": [asdict(item) for item in scores]}
 
 
-def _run_ocr(img: np.ndarray, engines: Engines, memo: dict[str, Any]) -> dict[str, Any]:
+def _run_ocr(img: np.ndarray, engines: Engines, memo: _JobMemo) -> dict[str, Any]:
     """Build the ocr section."""
     texts = _read_texts(img, engines, memo)
     return {
@@ -336,35 +541,31 @@ def _run_ocr(img: np.ndarray, engines: Engines, memo: dict[str, Any]) -> dict[st
     }
 
 
-def _run_mrz(img: np.ndarray, engines: Engines, memo: dict[str, Any]) -> dict[str, Any]:
+def _run_mrz(img: np.ndarray, engines: Engines, memo: _JobMemo) -> dict[str, Any]:
     """Build the mrz section."""
     return {"record": asdict(_read_mrz(img, engines, memo))}
 
 
-def _run_barcode(
-    img: np.ndarray, engines: Engines, memo: dict[str, Any]
-) -> dict[str, Any]:
+def _run_barcode(img: np.ndarray, engines: Engines, memo: _JobMemo) -> dict[str, Any]:
     """Build the barcode section."""
     return {"record": _read_barcode(img, engines, memo).to_dict()}
 
 
 def _run_structured(
-    img: np.ndarray, engines: Engines, memo: dict[str, Any]
+    img: np.ndarray, engines: Engines, memo: _JobMemo
 ) -> dict[str, Any]:
     """Build the structured section."""
     return {"record": _read_structured(img, engines, memo).model_dump(mode="json")}
 
 
-def _run_forensics(
-    img: np.ndarray, engines: Engines, memo: dict[str, Any]
-) -> dict[str, Any]:
+def _run_forensics(img: np.ndarray, engines: Engines, memo: _JobMemo) -> dict[str, Any]:
     """Build the advisory classical tamper-signal section."""
     report = analyze_forensics(img, encoded_bytes=memo.get("encoded_image"))
     return asdict(report)
 
 
 def _run_consistency(
-    img: np.ndarray, engines: Engines, memo: dict[str, Any]
+    img: np.ndarray, engines: Engines, memo: _JobMemo
 ) -> dict[str, Any]:
     """Cross-check the printed fields and photo against the document data.
 
@@ -394,7 +595,7 @@ def _run_consistency(
 
 
 def _read_code_copies(
-    img: np.ndarray, engines: Engines, memo: dict[str, Any]
+    img: np.ndarray, engines: Engines, memo: _JobMemo
 ) -> tuple[MRZRecord | None, BarcodeRecord | None]:
     """Read the MRZ and barcode copies, failing when neither is readable.
 
@@ -423,7 +624,7 @@ def _read_code_copies(
 
 
 _SECTION_RUNNERS: Mapping[
-    str, Callable[[np.ndarray, Engines, dict[str, Any]], dict[str, Any]]
+    str, Callable[[np.ndarray, Engines, _JobMemo], dict[str, Any]]
 ] = MappingProxyType(
     {
         "face": _run_face,

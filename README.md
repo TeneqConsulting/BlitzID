@@ -906,6 +906,7 @@ Defined in [`reading/document.py`](src/blitzid/reading/document.py). Document lo
 | Method | Description |
 |---|---|
 | `crop(image_input, side="unknown")` | Returns `(crop, QualityReport)`; crop is None when no document was found |
+| `crop_classical(image_input, side="unknown")` | Classical-only fast pass: returns `(crop, QualityReport)` without invoking the DocAligner fallback or loading model weights; crop is None when no plausible quad was found |
 
 **Constructor:** `detector`, `detector_lock`, and `log_level` as before;
 `deep_fallback=True` enables the DocAligner fallback, `model_dir` and

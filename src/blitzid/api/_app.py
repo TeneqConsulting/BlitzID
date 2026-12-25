@@ -204,30 +204,61 @@ _AUTH_RESPONSES: Mapping[int | str, dict[str, Any]] = MappingProxyType(
 _JOB_ID_RE = re.compile(r"[0-9a-f]{32}")
 
 
-def _warm_ocr_engine(ocr_reader: RapidOCRReader) -> None:
-    """Run one synthetic text read so model compilation happens at startup.
+#: Synthetic canvas shapes (height, width) warmed at startup: the small
+#: landscape canvas, a canonical ID crop (856x540), a wide bottom-zone
+#: MRZ strip (40% of a 1280x960 capture), and a tall full-page portrait
+#: (A4 at ~150 dpi). OpenVINO compiles CPU graphs per input shape.
+_WARMUP_SHAPES: tuple[tuple[int, int], ...] = (
+    (160, 480),
+    (540, 856),
+    (384, 1280),
+    (1754, 1240),
+)
 
-    OpenVINO compiles its CPU graphs on the first inference, not at
-    reader construction; without a warm-up the first OCR job pays that
-    one-time cost. A failure is logged without its text and leaves the
-    engine in place for normal per-request error reporting.
-    """
-    canvas = np.full((160, 480, 3), 255, dtype=np.uint8)
-    for text, baseline in (("WARMUP 123", 60), ("SPECIMEN 456", 120)):
+
+def _synthetic_ocr_canvas(height: int, width: int) -> np.ndarray:
+    """Draw a white synthetic canvas with two black text lines."""
+    canvas = np.full((height, width, 3), 255, dtype=np.uint8)
+    scale = max(1.0, min(height, width) / 250.0)
+    thickness = max(2, round(scale * 2))
+    for text, fraction in (("WARMUP 123", 0.35), ("SPECIMEN 456", 0.70)):
         cv2.putText(
             canvas,
             text,
-            (16, baseline),
+            (16, max(20, round(height * fraction))),
             cv2.FONT_HERSHEY_SIMPLEX,
-            1.0,
+            scale,
             (0, 0, 0),
-            2,
+            thickness,
             cv2.LINE_AA,
         )
-    try:
-        ocr_reader.read(canvas)
-    except BlitzIDError as e:
-        _LOG.warning("ocr warm-up failed: %s", type(e).__name__)
+    return canvas
+
+
+def _warm_ocr_engine(
+    ocr_reader: RapidOCRReader,
+    shapes: tuple[tuple[int, int], ...] = ((160, 480),),
+) -> None:
+    """Run one synthetic text read per shape so compilation happens at startup.
+
+    OpenVINO compiles its CPU graphs per input shape on the first
+    inference, not at reader construction; without a warm-up the first
+    OCR job pays that one-time cost for each shape it uses. Startup
+    passes the small, canonical-crop, MRZ-strip, and full-page shapes.
+    A failure on one shape is logged without its text, the remaining
+    shapes still run, and the engine stays in place for normal
+    per-request error reporting.
+    """
+    for height, width in shapes:
+        try:
+            ocr_reader.read(_synthetic_ocr_canvas(height, width))
+        except BlitzIDError as e:
+            _LOG.warning(
+                "ocr warm-up failed for %dx%d: %s",
+                height,
+                width,
+                type(e).__name__,
+            )
 
 
 def _build_engines(config: ApiConfig) -> Engines:
@@ -266,6 +297,8 @@ def _build_engines(config: ApiConfig) -> Engines:
             model_type=config.ocr_model_type,
             use_angle_classifier=config.ocr_use_angle_classifier,
             inference_precision=config.ocr_inference_precision,
+            det_limit_side_len=config.ocr_det_limit_side_len,
+            det_limit_type=config.ocr_det_limit_type,
             fallback_model_type=(
                 None
                 if config.ocr_fallback_model_type == "none"
@@ -273,7 +306,7 @@ def _build_engines(config: ApiConfig) -> Engines:
             ),
         )
         mrz_reader = MRZReader(reader=ocr_reader, log_level=logging.WARNING)
-        _warm_ocr_engine(ocr_reader)
+        _warm_ocr_engine(ocr_reader, _WARMUP_SHAPES)
     except BlitzIDError as e:
         _LOG.warning("ocr/mrz engines unavailable: %s", e)
     barcode_reader = None

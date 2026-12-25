@@ -40,6 +40,7 @@ disabled with ``deep_fallback=False``.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -435,9 +436,10 @@ class DocumentCropper:
         deep_detector: Optional corner detector injected for tests or a
             custom model. Used only when *deep_fallback* is True.
 
-    The cropper is safe for concurrent :meth:`crop` calls: the face
-    detector is serialized by *detector_lock* when supplied, and the
-    DocAligner detector is created once under an internal lock.
+    The cropper is safe for concurrent :meth:`crop` and
+    :meth:`crop_classical` calls: the face detector is serialized by
+    *detector_lock* when supplied, and the DocAligner detector is created
+    once under an internal lock.
     """
 
     def __init__(
@@ -484,10 +486,47 @@ class DocumentCropper:
                 weights are missing, cannot be loaded, or inference
                 fails.
         """
+        return self._crop_with(image_input, side, self._locate_document)
+
+    def crop_classical(
+        self, image_input: ImageInput, side: str = "unknown"
+    ) -> tuple[np.ndarray | None, QualityReport]:
+        """Detect and warp the document using only the classical fast pass.
+
+        Unlike :meth:`crop`, never invokes the DocAligner fallback, so
+        no model weights are loaded or used. Callers that apply their
+        own quality gate get the same ``(crop, report)`` contract.
+
+        Args:
+            image_input: Path, NumPy array (BGR), or PIL Image.
+            side: Document side — ``"front"``, ``"back"``, or
+                ``"unknown"`` (default).
+
+        Returns:
+            ``(crop, report)`` — the perspective-corrected BGR crop
+            (None when no plausible quad was found) and its
+            :class:`QualityReport`.
+
+        Raises:
+            ImageError: If the image cannot be loaded or is invalid.
+            BlitzIDError: If *side* is not a known side.
+        """
+        return self._crop_with(image_input, side, self._locate_classical)
+
+    def _crop_with(
+        self,
+        image_input: ImageInput,
+        side: str,
+        locate: Callable[
+            [np.ndarray],
+            tuple[tuple[tuple[int, int], ...] | None, np.ndarray | None],
+        ],
+    ) -> tuple[np.ndarray | None, QualityReport]:
+        """Load, locate via *locate*, and quality-check one document crop."""
         if side not in _SIDES:
             raise BlitzIDError(f"side must be one of {sorted(_SIDES)}, got {side!r}")
         img = load_image(image_input, self.logger)
-        quad, crop = self._locate_document(img)
+        quad, crop = locate(img)
         if quad is None or crop is None:
             self.logger.info("No document quad found")
             return None, _no_document_report(side)
@@ -508,13 +547,22 @@ class DocumentCropper:
         model_dir = self._model_dir or default_model_dir(create=False)
         return (model_dir / DOCALIGNER_MODEL_FILENAME).exists()
 
+    def _locate_classical(
+        self, img: np.ndarray
+    ) -> tuple[tuple[tuple[int, int], ...] | None, np.ndarray | None]:
+        """Find a plausible document quad with the classical pass only."""
+        quad = _detect_document_quad(img)
+        if quad is not None and _check_quad_aspect(quad) != "fail":
+            return quad, _warp_quad(img, quad)
+        return None, None
+
     def _locate_document(
         self, img: np.ndarray
     ) -> tuple[tuple[tuple[int, int], ...] | None, np.ndarray | None]:
         """Find a plausible document quad, using DocAligner when needed."""
-        quad = _detect_document_quad(img)
-        if quad is not None and _check_quad_aspect(quad) != "fail":
-            return quad, _warp_quad(img, quad)
+        quad, crop = self._locate_classical(img)
+        if quad is not None and crop is not None:
+            return quad, crop
         if self._deep_fallback and _has_document_evidence(img):
             deep = self._deep_quad(img)
             if deep is not None:

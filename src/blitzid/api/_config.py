@@ -9,10 +9,12 @@ from typing import Literal, cast
 OCREngine = Literal["auto", "onnxruntime", "openvino"]
 OCRModelType = Literal["small", "medium"]
 OCRPrecision = Literal["f32", "bf16"]
+OCRDetLimitType = Literal["min", "max"]
 _OCRRFALLBACK_TYPES = frozenset({"small", "medium", "none"})
 _OCR_ENGINES = frozenset({"auto", "onnxruntime", "openvino"})
 _OCR_MODEL_TYPES = frozenset({"small", "medium"})
 _OCR_PRECISIONS = frozenset({"f32", "bf16"})
+_OCR_DET_LIMIT_TYPES = frozenset({"min", "max"})
 
 
 def _env_choice(name: str, default: str, allowed: frozenset[str]) -> str:
@@ -79,6 +81,8 @@ class ApiConfig:
     ocr_fallback_model_type: str = "medium"
     ocr_use_angle_classifier: bool = True
     ocr_inference_precision: OCRPrecision = "f32"
+    ocr_det_limit_side_len: int = 736
+    ocr_det_limit_type: OCRDetLimitType = "min"
 
     @classmethod
     def from_env(cls) -> ApiConfig:
@@ -87,6 +91,10 @@ class ApiConfig:
         ``BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE`` overrides the
         shared per-minute cap on cache-miss key lookups — raise it for
         tenant counts whose legitimate misses no longer fit the default.
+        ``BLITZID_OCR_DET_LIMIT_SIDE_LEN`` (default 736) and
+        ``BLITZID_OCR_DET_LIMIT_TYPE`` (``"min"`` default or ``"max"``)
+        tune PP-OCR detection scaling; ``"max"`` with a larger side limit
+        can speed up CPU OCR on large photos.
         """
         return cls(
             redis_url=os.environ.get(
@@ -145,5 +153,13 @@ class ApiConfig:
             ocr_inference_precision=cast(
                 OCRPrecision,
                 _env_choice("BLITZID_OCR_PRECISION", "f32", _OCR_PRECISIONS),
+            ),
+            ocr_det_limit_side_len=max(
+                1,
+                int(os.environ.get("BLITZID_OCR_DET_LIMIT_SIDE_LEN", "736")),
+            ),
+            ocr_det_limit_type=cast(
+                OCRDetLimitType,
+                _env_choice("BLITZID_OCR_DET_LIMIT_TYPE", "min", _OCR_DET_LIMIT_TYPES),
             ),
         )

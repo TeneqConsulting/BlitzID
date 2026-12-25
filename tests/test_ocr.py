@@ -176,11 +176,45 @@ class TestEngineSelection:
         assert captured["Cls.engine_type"] is EngineType.OPENVINO
         assert captured["EngineConfig.openvino.inference_precision_hint"] == "bf16"
 
+    def test_det_limit_defaults_reach_the_engine(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        captured: dict[str, object] = {}
+        _install_fake_rapidocr(monkeypatch, captured)
+        RapidOCRReader(model_dir=tmp_path, engine="onnxruntime")
+        assert captured["Det.limit_side_len"] == 736
+        assert captured["Det.limit_type"] == "min"
+
+    @pytest.mark.parametrize("engine", ["onnxruntime", "openvino"])
+    def test_det_limit_knobs_reach_the_engine(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        engine: Any,
+    ) -> None:
+        captured: dict[str, object] = {}
+        _install_fake_rapidocr(monkeypatch, captured)
+        if engine == "openvino":
+            monkeypatch.setattr("blitzid.reading.ocr._openvino_available", lambda: True)
+        RapidOCRReader(
+            model_dir=tmp_path,
+            engine=engine,
+            det_limit_side_len=960,
+            det_limit_type="max",
+        )
+        assert captured["Det.limit_side_len"] == 960
+        assert captured["Det.limit_type"] == "max"
+
     @pytest.mark.parametrize(
         ("kwargs", "match"),
         [
             ({"inference_precision": "int8"}, "inference_precision"),
             ({"fallback_model_type": "tiny"}, "fallback_model_type"),
+            ({"det_limit_side_len": 0}, "det_limit_side_len"),
+            ({"det_limit_side_len": -1}, "det_limit_side_len"),
+            ({"det_limit_side_len": "960"}, "det_limit_side_len"),
+            ({"det_limit_side_len": True}, "det_limit_side_len"),
+            ({"det_limit_type": "longest"}, "det_limit_type"),
         ],
     )
     def test_invalid_new_options_raise(

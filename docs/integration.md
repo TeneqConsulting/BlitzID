@@ -158,8 +158,10 @@ for the Coolify settings and the required release tag.
 | `BLITZID_OCR_ENGINE` | no (`auto`) | `auto` uses OpenVINO (core dependency); `onnxruntime` or `openvino` force a backend |
 | `BLITZID_OCR_MODEL_TYPE` | no (`small`) | PP-OCRv6 model size: `small` (fast) or `medium` (slower, slightly more accurate; pre-fetch with the `models` service) |
 | `BLITZID_OCR_FALLBACK_MODEL_TYPE` | no (`medium`) | model size used when a read is too weak: `medium`, `small`, or `none` to disable; pre-fetch with the `models` service |
-| `BLITZID_OCR_USE_ANGLE_CLASSIFIER` | no (`1`) | set `0` to skip the text-angle classifier |
-| `BLITZID_OCR_PRECISION` | no (`f32`) | inference precision: `f32` or `f16` |
+| `BLITZID_OCR_USE_ANGLE_CLASSIFIER` | no (`1` direct, `0` in Compose stacks) | 180-degree text-angle classifier; set `0` for upright inputs (measured ~8-10% faster full-page OCR) |
+| `BLITZID_OCR_DET_LIMIT_SIDE_LEN` | no (`736`) | text-detector input side limit in pixels; `960` with `max` is a large-photo CPU speed lever |
+| `BLITZID_OCR_DET_LIMIT_TYPE` | no (`min`) | detector side-limit mode: `min` or `max`; `max` caps the long side for large photos (opt-in per PaddleOCR benchmarks; defaults unchanged) |
+| `BLITZID_OCR_PRECISION` | no (`f32`) | inference precision: `f32` or `bf16` |
 
 The API returns model inference, not certified ground truth. Validate
 outputs against your own acceptance thresholds; the caller decides how

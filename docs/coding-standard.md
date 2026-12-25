@@ -296,7 +296,8 @@ Checklist:
     copy-move, ELA, JPEG-grid, metadata signals).
   - Document: `DocumentCropper.crop()` → `(crop, QualityReport)`; a
     classical pass for the fast path, with DocAligner FastViT-T8 as the
-    default fallback when no plausible quad is found.
+    default fallback when no plausible quad is found. `crop_classical()`
+    is the classical-only entry point (never invokes the fallback).
   - Utilities: `crop_with_padding`.
 - The API package is a transport layer, not a domain: analysis and
   selection rules live in the `face`/`reading` packages and are imported
