@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- The Coolify compose no longer sets its own Caddy `header` label; Coolify
+  generates that directive per application, and the merged argument/block
+  forms previously discarded the `api.blitzid.io` site configuration.
 - Model downloads retry transient network failures three times with backoff
   before surfacing an error, so a flaky CDN response no longer fails a
   request or a CI run.

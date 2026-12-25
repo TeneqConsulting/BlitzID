@@ -130,7 +130,6 @@ services:
     labels:
       caddy_ingress_network: ${BLITZID_PROXY_NETWORK:-coolify}
       caddy_0: ${BLITZID_WEB_DOMAIN:?Set BLITZID_WEB_DOMAIN in Coolify Environment (e.g. https://blitzid.io)}
-      caddy_0.header: -Server
       caddy_0.reverse_proxy: "{{upstreams 8080}}"
       caddy_0.reverse_proxy.health_uri: /healthz
       caddy_0.reverse_proxy.health_interval: 10s
@@ -228,7 +227,6 @@ services:
     labels:
       caddy_ingress_network: ${BLITZID_PROXY_NETWORK:-coolify}
       caddy_0: ${BLITZID_API_DOMAIN:?Set BLITZID_API_DOMAIN in Coolify Environment (e.g. https://api.blitzid.io)}
-      caddy_0.header: -Server
       caddy_0.reverse_proxy: "{{upstreams 8000}}"
       caddy_0.reverse_proxy.health_uri: /v1/health
       caddy_0.reverse_proxy.health_interval: 10s
