@@ -38,6 +38,14 @@ jobs:
       - uses: astral-sh/setup-uv@v8.1.0
         with:
           python-version: ${{ matrix.python-version }}
+      # Model weights are digest-verified on every use, so a stale cache
+      # self-heals; caching avoids re-downloading per matrix job and run.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/blitzid/models
+          key: model-weights-${{ runner.os }}-v1
+          restore-keys: |
+            model-weights-${{ runner.os }}-
       # OCR, structured extraction, and barcode decoding are core
       # dependencies and always installed.
       - run: uv sync --extra dev

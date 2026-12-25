@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import time
 import urllib.parse
 import urllib.request
 import uuid
@@ -31,6 +32,10 @@ from blitzid.face._yunet import (
 )
 
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
+#: Attempts for transient download failures before giving up.
+_DOWNLOAD_ATTEMPTS = 3
+#: Base seconds between download retries (multiplied by attempt number).
+_DOWNLOAD_RETRY_DELAY_SECONDS = 2.0
 #: Hard cap on a downloaded model; model weights are well below this.
 MAX_MODEL_BYTES = 512 * 1024 * 1024
 #: Default intra-op thread cap for in-house ONNX sessions. Beyond this,
@@ -268,7 +273,7 @@ class ModelManager:
             )
 
         self.logger.info("%s not found. Downloading...", self.filename)
-        self._download_model()
+        self._download_with_retries()
 
     def load_session(
         self,
@@ -295,6 +300,30 @@ class ModelManager:
             raise ModelError(
                 f"Failed to load model {self.model_path.name} ({type(e).__name__})"
             ) from e
+
+    def _download_with_retries(self) -> None:
+        """Download the model, retrying transient failures.
+
+        Network hiccups and flaky CDNs must not fail a whole request or
+        test run: retry with linear backoff before surfacing the error.
+
+        Raises:
+            ModelError: If every attempt fails.
+        """
+        for attempt in range(1, _DOWNLOAD_ATTEMPTS + 1):
+            try:
+                self._download_model()
+                return
+            except ModelError:
+                if attempt == _DOWNLOAD_ATTEMPTS:
+                    raise
+                self.logger.warning(
+                    "Download attempt %d/%d for %s failed; retrying",
+                    attempt,
+                    _DOWNLOAD_ATTEMPTS,
+                    self.filename,
+                )
+                time.sleep(_DOWNLOAD_RETRY_DELAY_SECONDS * attempt)
 
     def _download_model(self) -> None:
         """Download the model file.

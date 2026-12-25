@@ -150,6 +150,35 @@ class TestModelManager:
         assert list(tmp_path.glob("*.tmp")) == []
         assert not mgr.model_path.exists()
 
+    def test_download_retries_transient_failures(self, tmp_path: Path) -> None:
+        """A transient failure retries and the next attempt succeeds."""
+        mgr = ModelManager(tmp_path, logger, allow_downloads=True, sha256="")
+        with (
+            patch.object(
+                mgr,
+                "_download_model",
+                side_effect=[ModelError("transient"), None],
+            ) as mock_download,
+            patch("blitzid._models.time.sleep") as mock_sleep,
+        ):
+            mgr.ensure_model_exists()
+        assert mock_download.call_count == 2
+        mock_sleep.assert_called_once()
+
+    def test_download_retries_are_exhausted(self, tmp_path: Path) -> None:
+        """Persistent failures raise after the configured attempts."""
+        mgr = ModelManager(tmp_path, logger, allow_downloads=True, sha256="")
+        with (
+            patch.object(
+                mgr, "_download_model", side_effect=ModelError("down")
+            ) as mock_download,
+            patch("blitzid._models.time.sleep") as mock_sleep,
+            pytest.raises(ModelError, match="down"),
+        ):
+            mgr.ensure_model_exists()
+        assert mock_download.call_count == 3
+        assert mock_sleep.call_count == 2
+
     def test_unsupported_url_scheme_rejected(self, tmp_path: Path) -> None:
         mgr = ModelManager(tmp_path, logger, url="file:///tmp/model.onnx")
         with pytest.raises(ModelError, match="Unsupported URL scheme"):

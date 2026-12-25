@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Model downloads retry transient network failures three times with backoff
+  before surfacing an error, so a flaky CDN response no longer fails a
+  request or a CI run.
+
 ## [0.7.2] - 2026-12-25
 
 ### Added
