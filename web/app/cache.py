@@ -24,25 +24,47 @@ class KeyCache:
 
     def __init__(self, client: redis.Redis | None) -> None:
         self._client = client
-        self._local_reveals: dict[str, tuple[float, str]] = {}
+        self._local_reveals: dict[str, tuple[float, str, str]] = {}
 
-    def register_prefix(self, prefix: str) -> None:
-        """Record a live key prefix for the API's unknown-prefix filter."""
+    def register_prefix(self, prefix: str) -> bool:
+        """Record a live key prefix for the API's unknown-prefix filter.
+
+        Returns whether the registration succeeded; ``True`` without a
+        client (nothing to protect against) and ``False`` on a Redis
+        error, which callers must treat as "key not yet usable".
+        """
         if self._client is None:
-            return
+            return True
         try:
             self._client.sadd(KNOWN_PREFIXES_KEY, prefix)
         except redis.RedisError as exc:
             _LOG.warning("key prefix registration failed: %s", exc)
+            return False
+        return True
 
-    def unregister_prefix(self, prefix: str) -> None:
-        """Drop a prefix from the live-key filter (revoked/deleted keys)."""
+    def unregister_prefix(self, prefix: str) -> bool:
+        """Drop a prefix from the live-key filter (revoked/deleted keys).
+
+        Returns whether the removal succeeded; ``False`` on a Redis
+        error leaves the stale prefix registered until the next sync.
+        """
         if self._client is None:
-            return
+            return True
         try:
             self._client.srem(KNOWN_PREFIXES_KEY, prefix)
         except redis.RedisError as exc:
             _LOG.warning("key prefix unregistration failed: %s", exc)
+            return False
+        return True
+
+    def ping(self) -> bool:
+        """Return whether Redis responds to a health check."""
+        if self._client is None:
+            return False
+        try:
+            return bool(self._client.ping())
+        except redis.RedisError:
+            return False
 
     def invalidate_key(self, org_id: str, prefix: str) -> None:
         if self._client is None:
@@ -69,22 +91,56 @@ class KeyCache:
         """Store a one-time key reveal payload and return its URL token."""
         token = secrets.token_urlsafe(24)
         serialized = json.dumps(payload)
+        raw_org = payload.get("org_id")
+        org_id = raw_org if isinstance(raw_org, str) and raw_org else ""
         if self._client is not None:
             try:
-                self._client.setex(f"keyreveal:{token}", ttl, serialized)
+                pipe = self._client.pipeline(transaction=True)
+                pipe.setex(f"keyreveal:{token}", ttl, serialized)
+                if org_id:
+                    pipe.sadd(f"orgreveals:{org_id}", token)
+                    pipe.expire(f"orgreveals:{org_id}", ttl)
+                pipe.execute()
                 return token
             except redis.RedisError as exc:
                 _LOG.warning("key reveal store failed: %s", type(exc).__name__)
+        self._prune_local_reveals()
+        now = time.monotonic()
+        self._local_reveals[token] = (now + ttl, serialized, org_id)
+        return token
+
+    def _prune_local_reveals(self) -> None:
         now = time.monotonic()
         self._local_reveals = {
             key: value for key, value in self._local_reveals.items() if value[0] > now
         }
-        self._local_reveals[token] = (now + ttl, serialized)
-        return token
+
+    def delete_org_reveals(self, org_id: str) -> None:
+        """Best-effort delete pending key reveals for one organization."""
+        self._prune_local_reveals()
+        self._local_reveals = {
+            token: value
+            for token, value in self._local_reveals.items()
+            if value[2] != org_id
+        }
+        if self._client is None:
+            return
+        index_key = f"orgreveals:{org_id}"
+        try:
+            raw = self._client.smembers(index_key)
+            tokens = [
+                item.decode() if isinstance(item, bytes) else str(item) for item in raw
+            ]
+            if tokens:
+                self._client.delete(*(f"keyreveal:{token}" for token in tokens))
+            self._client.delete(index_key)
+        except redis.RedisError as exc:
+            _LOG.warning("key reveal cleanup failed: %s", type(exc).__name__)
 
     def _pop_local_reveal(self, token: str) -> str | None:
+        self._prune_local_reveals()
         local = self._local_reveals.pop(token, None)
-        if local is None or local[0] <= time.monotonic():
+        if local is None:
             return None
         return local[1]
 

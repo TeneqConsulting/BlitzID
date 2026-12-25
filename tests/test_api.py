@@ -565,6 +565,32 @@ def _tiny_image_bytes() -> bytes:
     return _image_bytes(np.zeros((60, 80, 3), dtype=np.uint8))
 
 
+class _RecordingAuth:
+    """Auth stub recording its close on a shared list."""
+
+    def __init__(self, closed: list[str]) -> None:
+        self._closed = closed
+
+    def close(self) -> None:
+        self._closed.append("auth")
+
+
+class _RecordingActivity:
+    """Activity sink stub recording its close on a shared list."""
+
+    def __init__(self, closed: list[str]) -> None:
+        self._closed = closed
+
+    def close(self) -> None:
+        self._closed.append("activity")
+
+    def record_request(self, *_args: Any, **_kwargs: Any) -> None:
+        pass
+
+    def record_analysis(self, *_args: Any, **_kwargs: Any) -> None:
+        pass
+
+
 def _challenge_store() -> ChallengeStore:
     """A fakeredis-backed challenge store (no Redis server)."""
     return ChallengeStore(fakeredis.FakeRedis(decode_responses=True))
@@ -1415,9 +1441,42 @@ class TestOpenAPI:
         upload = schemas["AnalyzeUpload"]
         assert upload["properties"]["image"]["description"]
         assert upload["properties"]["types"]["examples"] == [["ocr", "mrz"]]
+        assert set(upload["required"]) == {"image", "types"}
         assert {"400", "413", "422", "503"} <= set(
             schema["paths"]["/v1/analyze"]["post"]["responses"]
         )
+
+    def test_protected_operations_document_auth_and_limit_responses(self) -> None:
+        with _client(store=MemoryJobStore()) as client:
+            schema = client.get("/openapi.json").json()
+        paths = schema["paths"]
+        operations = [
+            paths["/v1/analyze"]["post"],
+            paths["/v1/jobs/{job_id}"]["get"],
+            paths["/v1/crop"]["post"],
+            paths["/v1/verify"]["post"],
+            paths["/v1/liveness/challenge"]["post"],
+            paths["/v1/liveness/session"]["post"],
+        ]
+        for operation in operations:
+            responses = operation["responses"]
+            assert {"401", "403", "429"} <= set(responses)
+            for code in ("401", "403", "429"):
+                schema_ref = responses[code]["content"]["application/json"]["schema"]
+                assert schema_ref["$ref"] == "#/components/schemas/ErrorResponse"
+            assert "Retry-After" in responses["429"]["headers"]
+        error = schema["components"]["schemas"]["ErrorResponse"]
+        assert set(error["properties"]) == {"error"}
+
+    def test_health_status_description_matches_degraded_conditions(self) -> None:
+        with _client(store=MemoryJobStore()) as client:
+            schema = client.get("/openapi.json").json()
+        description = schema["components"]["schemas"]["HealthResponse"]["properties"][
+            "status"
+        ]["description"].lower()
+        assert "redis" in description
+        assert "auth" in description
+        assert "required engine" in description
 
 
 class TestCrop:
@@ -1823,6 +1882,16 @@ class TestLiveness:
         assert consuming.consume(challenge_id) == action
         assert issuing.consume(challenge_id) is None
         assert consuming.consume(challenge_id) is None
+
+    def test_from_url_configures_socket_timeouts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        factory = Mock(return_value=fakeredis.FakeRedis(decode_responses=True))
+        monkeypatch.setattr(redis.Redis, "from_url", factory)
+        ChallengeStore.from_url("redis://localhost:6379/0")
+        options = factory.call_args.kwargs
+        assert options["socket_timeout"] == 5
+        assert options["socket_connect_timeout"] == 5
 
 
 class TestAntiSpoofJob:
@@ -2454,6 +2523,31 @@ class TestRedisJobStore:
         assert snapshot.result == {"state": "done"}
         assert store.get("a").status == "gone"
 
+    def test_result_committed_during_poll_is_claimed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = self._store()
+        self._submit(store, "a")
+        claimed = store.claim()
+        assert claimed is not None
+        original = store._claim_result
+        probes: list[int] = []
+
+        def racing_probe(job_id: str, org: str | None) -> dict[str, Any] | None:
+            probes.append(1)
+            result = original(job_id, org)
+            if result is None and len(probes) == 1:
+                # Worker finishes between the probe and the status read.
+                store.write_result(job_id, claimed.token, {"state": "done"})
+                return None
+            return result
+
+        monkeypatch.setattr(store, "_claim_result", racing_probe)
+        snapshot = store.get("a")
+        assert snapshot.status == "done"
+        assert snapshot.result == {"state": "done"}
+        assert len(probes) == 2
+
     def test_concurrent_result_reads_have_one_winner(self) -> None:
         store = self._store()
         self._submit(store, "a")
@@ -2530,6 +2624,16 @@ class TestRedisJobStore:
 
     def test_unknown_id_missing(self) -> None:
         assert self._store().get("nope").status == "missing"
+
+    def test_from_url_configures_socket_timeouts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        factory = Mock(return_value=fakeredis.FakeStrictRedis())
+        monkeypatch.setattr(redis.Redis, "from_url", factory)
+        RedisJobStore.from_url("redis://localhost:6379/0", 900, 50, 120)
+        options = factory.call_args.kwargs
+        assert options["socket_timeout"] == 5
+        assert options["socket_connect_timeout"] == 5
 
     def test_idle_read_prunes_expired_submission_registry(
         self, monkeypatch: pytest.MonkeyPatch
@@ -2835,6 +2939,33 @@ class TestRealEngines:
 
 
 class TestResponseHardening:
+    @pytest.fixture
+    def closed_resources(self) -> list[str]:
+        return []
+
+    @pytest.fixture
+    def recording_auth(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        closed_resources: list[str],
+    ) -> None:
+        monkeypatch.setattr(
+            "blitzid.api._app.build_api_auth",
+            lambda *_args, **_kwargs: _RecordingAuth(closed_resources),
+        )
+        monkeypatch.setenv("BLITZID_API_AUTH_REQUIRED", "1")
+
+    @pytest.fixture
+    def recording_activity(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        closed_resources: list[str],
+    ) -> None:
+        monkeypatch.setattr(
+            "blitzid.api._app.build_activity_sink",
+            lambda _url: _RecordingActivity(closed_resources),
+        )
+
     def test_responses_are_no_store_and_nosniff(self) -> None:
         with _client(store=MemoryJobStore()) as client:
             responses = [
@@ -2891,7 +3022,7 @@ class TestResponseHardening:
     ) -> None:
         before = cv2.getNumThreads()
 
-        def fail_start(self: Any) -> None:
+        def fail_start(self: Workers) -> None:
             raise RuntimeError("worker start failed")
 
         monkeypatch.setattr("blitzid.api._app.Workers.start", fail_start)
@@ -2902,6 +3033,99 @@ class TestResponseHardening:
         ):
             pass
         assert cv2.getNumThreads() == before
+
+    def test_lifespan_cropper_failure_closes_api_auth(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        recording_auth: None,
+        closed_resources: list[str],
+    ) -> None:
+        def fail_cropper(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("cropper init failed")
+
+        monkeypatch.setattr("blitzid.api._app.DocumentCropper", fail_cropper)
+        with (
+            pytest.raises(RuntimeError, match="cropper init failed"),
+            _client(store=MemoryJobStore()),
+        ):
+            pass
+        assert closed_resources == ["auth"]
+
+    def test_lifespan_activity_failure_closes_api_auth(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        recording_auth: None,
+        closed_resources: list[str],
+    ) -> None:
+        def fail_activity(_url: str) -> Any:
+            raise RuntimeError("activity sink failed")
+
+        monkeypatch.setattr("blitzid.api._app.build_activity_sink", fail_activity)
+        with (
+            pytest.raises(RuntimeError, match="activity sink failed"),
+            _client(store=MemoryJobStore()),
+        ):
+            pass
+        assert closed_resources == ["auth"]
+
+    def test_lifespan_start_failure_closes_auth_and_activity(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        recording_auth: None,
+        recording_activity: None,
+        closed_resources: list[str],
+    ) -> None:
+        before = cv2.getNumThreads()
+
+        def fail_start(self: Workers) -> None:
+            raise RuntimeError("worker start failed")
+
+        monkeypatch.setattr("blitzid.api._app.Workers.start", fail_start)
+        with (
+            pytest.raises(RuntimeError, match="worker start failed"),
+            _client(store=MemoryJobStore()),
+        ):
+            pass
+        assert cv2.getNumThreads() == before
+        assert sorted(closed_resources) == ["activity", "auth"]
+
+    def test_lifespan_workers_failure_closes_auth_and_activity(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        recording_auth: None,
+        recording_activity: None,
+        closed_resources: list[str],
+    ) -> None:
+        def fail_workers(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("workers init failed")
+
+        monkeypatch.setattr("blitzid.api._app.Workers", fail_workers)
+        with (
+            pytest.raises(RuntimeError, match="workers init failed"),
+            _client(store=MemoryJobStore()),
+        ):
+            pass
+        assert sorted(closed_resources) == ["activity", "auth"]
+
+    def test_lifespan_partial_start_stops_started_threads(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        created: list[Workers] = []
+
+        def partial_start(workers: Workers) -> None:
+            created.append(workers)
+            workers._threads[0].start()
+            raise RuntimeError("partial start failed")
+
+        monkeypatch.setattr("blitzid.api._app.Workers.start", partial_start)
+        monkeypatch.setenv("BLITZID_API_MAX_CONCURRENT_JOBS", "1")
+        with (
+            pytest.raises(RuntimeError, match="partial start failed"),
+            _client(store=MemoryJobStore()),
+        ):
+            pass
+        assert created
+        assert not created[0]._threads[0].is_alive()
 
     def test_malformed_job_id_is_404_without_a_store_lookup(self) -> None:
         class _RecordingStore(MemoryJobStore):

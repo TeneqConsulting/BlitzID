@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+)
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app import auth
+from app.db import Database
 from app.plans import PUBLIC_PLANS
 from app.templating import render_page
 
@@ -79,3 +87,21 @@ def healthz(request: Request) -> dict[str, str]:
         "version": settings.version,
         "environment": settings.environment,
     }
+
+
+def _database_ready(request: Request) -> bool:
+    database: Database = request.app.state.db
+    try:
+        with database.session_factory() as db:
+            db.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        return False
+    return True
+
+
+@router.get("/readyz")
+def readyz(request: Request) -> JSONResponse:
+    """Readiness: Postgres and Redis must both respond."""
+    if _database_ready(request) and request.app.state.key_cache.ping():
+        return JSONResponse({"status": "ok"})
+    return JSONResponse({"status": "unavailable"}, status_code=503)

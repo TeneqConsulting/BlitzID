@@ -44,6 +44,7 @@ from typing import Any, Literal, Protocol
 from starlette.concurrency import run_in_threadpool
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from blitzid.api._limits import _BodyTooLarge
 from blitzid.api._routes import ANALYTICS_EXCLUDED_ROUTES
 from blitzid.exceptions import BlitzIDError
 
@@ -412,6 +413,9 @@ class ActivityMiddleware:
 
         try:
             await self._app(scope, receive, send_wrapper)
+        except _BodyTooLarge:
+            await self._record(scope, 413)
+            raise
         except Exception:
             await self._record(scope, 500)
             raise

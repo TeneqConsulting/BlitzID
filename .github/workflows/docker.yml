@@ -58,7 +58,16 @@ jobs:
           BLITZID_IMAGE_TAG: ${{ github.ref_name }}
         run: |
           trap 'docker compose -f docker-compose.yml down -v' EXIT
-          docker compose -f docker-compose.yml up -d --no-build --wait
+          # `up --wait` can hang on the exited one-shot models service, so
+          # start normally (it blocks for models' completion) and poll the
+          # API health endpoint below.
+          docker compose -f docker-compose.yml up -d --no-build
+          for _ in $(seq 1 120); do
+            if curl -fsS --max-time 3 http://127.0.0.1:8000/v1/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
           BUILT=$(docker image inspect -f '{{.Id}}' ghcr.io/teneqconsulting/blitzid:$GITHUB_REF_NAME)
           RUNNING=$(docker compose -f docker-compose.yml images -q api)
           echo "built:   $BUILT"

@@ -81,7 +81,7 @@ Docker image already includes it.
 # populates the named blitzid_models volume before api starts, and api
 # mounts it read-write so BLITZID_API_CROP_ALLOW_DOWNLOADS=1 can fetch
 # missing crop weights.
-docker compose up -d --wait
+docker compose up -d
 
 # API + Redis only: populate the models volume first, then skip the logs
 # cleanup service.
@@ -122,7 +122,9 @@ metered, and only the queue and worker limits apply. API keys and monthly plan
 quotas exist only in the hosted dashboard stack, where users create keys from
 the dashboard. Hosted deployments enable
 `BLITZID_API_AUTH_REQUIRED=1` with the Postgres key store, then require
-`Authorization: Bearer <key>` on every route except `/v1/health`. Jobs bind
+`Authorization: Bearer <key>` on every `/v1` route except `/v1/health`; the
+built-in FastAPI docs routes (`/docs`, `/redoc`, `/openapi.json`) stay public.
+Jobs bind
 to the authenticated key's organization: another organization's key gets
 `404` for a job it does not own and never claims its result. Jobs queued
 before auth was enabled carry no owner and fail closed (`404`), so drain
@@ -152,9 +154,12 @@ for the Coolify settings and the required release tag.
 | `BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE` | no (1200) | shared per-minute cap on cache-miss API-key lookups |
 | `BLITZID_API_CROP_ALLOW_DOWNLOADS` | no (0) | allow `/v1/crop` to fetch the DocAligner fallback into the writable models volume at request time; off by default because Compose's `models` service pre-populates it, and a missing volume returns `503` |
 | `BLITZID_API_HEALTH_REQUIRE_ENGINES` | no (empty) | comma-separated model flags (`face`, `verify`, `attributes`, `antispoof`, `ocr`, `mrz`, `barcode`, `structured`) that must be available for `/v1/health` to return `200`; empty keeps missing engines at `200`, while the Coolify stack gates on the core engines |
-| `BLITZID_MODELS_DIR` | no (`/models`) | where the models volume is mounted read-write (populated by the Compose `models` service) |
+| `BLITZID_MODELS_DIR` | no (platformdirs user cache, e.g. `~/.cache/blitzid/models` on Linux) | where model weights live; Docker Compose mounts the models volume there and sets `/models` |
 | `BLITZID_OCR_ENGINE` | no (`auto`) | `auto` uses OpenVINO (core dependency); `onnxruntime` or `openvino` force a backend |
 | `BLITZID_OCR_MODEL_TYPE` | no (`small`) | PP-OCRv6 model size: `small` (fast) or `medium` (slower, slightly more accurate; pre-fetch with the `models` service) |
+| `BLITZID_OCR_FALLBACK_MODEL_TYPE` | no (`medium`) | model size used when a read is too weak: `medium`, `small`, or `none` to disable; pre-fetch with the `models` service |
+| `BLITZID_OCR_USE_ANGLE_CLASSIFIER` | no (`1`) | set `0` to skip the text-angle classifier |
+| `BLITZID_OCR_PRECISION` | no (`f32`) | inference precision: `f32` or `f16` |
 
 The API returns model inference, not certified ground truth. Validate
 outputs against your own acceptance thresholds; the caller decides how
@@ -170,7 +175,9 @@ would trust with that.
 `verify`, `attributes`, `antispoof`, `ocr`, `mrz`, `barcode`,
 `structured`. A `false` flag means that analysis returns `400` with the
 missing piece named. `forensics` has no model flag and needs no engine.
-`503` means the job store is down and the container cannot accept work.
+`503` means the service is unhealthy and cannot accept work: the job store
+is unreachable, the hosted auth backend is not ready, or an engine listed in
+`BLITZID_API_HEALTH_REQUIRE_ENGINES` is unavailable.
 
 On the hosted API the flags, job counts, and build revision are
 visible only with a valid API key (quota- and rate-free); anonymous

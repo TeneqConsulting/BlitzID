@@ -29,6 +29,7 @@ from app.billing import (
     is_entitled,
     local_billing_enabled,
 )
+from app.cache import KeyCache
 from app.db import get_db
 from app.entitlement import budget_since, budget_used, effective_plan
 from app.keys import (
@@ -95,6 +96,10 @@ _ERRORS = {
         "billing, or contact support."
     ),
     "inactive": "Revoked, expired, or already rotating keys cannot be rotated.",
+    "keycache": (
+        "Could not register the new API key right now. Nothing was changed — "
+        "try again in a moment."
+    ),
     "revoke": "Confirm key revocation from the API keys section.",
     "reveal": (
         "That one-time key display expired or was already viewed. "
@@ -617,9 +622,13 @@ def create_key(
         target_id=key.id,
         metadata={"name": key.name},
     )
-    db.commit()
     # The API's unknown-prefix filter must know this key is real.
-    request.app.state.key_cache.register_prefix(generated.prefix)
+    if not request.app.state.key_cache.register_prefix(generated.prefix):
+        db.rollback()
+        return RedirectResponse(
+            "/dashboard?error=keycache&at=keys#keys", status_code=303
+        )
+    db.commit()
     token = request.app.state.key_cache.store_reveal(
         {
             "org_id": str(ctx.org.id),
@@ -744,9 +753,13 @@ def rotate_key(
         target_id=new.id,
         metadata={"old_prefix": old.prefix, "new_prefix": new.prefix},
     )
+    if not request.app.state.key_cache.register_prefix(generated.prefix):
+        db.rollback()
+        return RedirectResponse(
+            "/dashboard?error=keycache&at=keys#keys", status_code=303
+        )
     db.commit()
     request.app.state.key_cache.invalidate_key(str(ctx.org.id), old.prefix)
-    request.app.state.key_cache.register_prefix(generated.prefix)
     token = request.app.state.key_cache.store_reveal(
         {
             "org_id": str(ctx.org.id),
@@ -836,6 +849,7 @@ def _account_export(db: Session, ctx: auth.SessionContext) -> dict[str, Any]:
         "identities": [
             {
                 "provider": identity.provider,
+                "provider_subject": identity.provider_subject,
                 "created_at": _iso(identity.created_at),
             }
             for identity in db.scalars(
@@ -954,11 +968,9 @@ def _plan_deletion(db: Session, user: User) -> tuple[set[uuid.UUID], str | None]
     return sole_org_ids, None
 
 
-def _delete_organization_data(request: Request, db: Session, org_id: uuid.UUID) -> None:
+def _delete_organization_data(db: Session, org_id: uuid.UUID) -> list[str]:
     """Remove one organization's keys, usage, audit rows, and the org."""
-    for key in db.scalars(select(ApiKey).where(ApiKey.org_id == org_id)):
-        request.app.state.key_cache.invalidate_key(str(org_id), key.prefix)
-        request.app.state.key_cache.unregister_prefix(key.prefix)
+    prefixes = list(db.scalars(select(ApiKey.prefix).where(ApiKey.org_id == org_id)))
     for model in (
         UsageDaily,
         UsageEndpointDaily,
@@ -972,6 +984,25 @@ def _delete_organization_data(request: Request, db: Session, org_id: uuid.UUID) 
     org = db.get(Organization, org_id)
     if org is not None:
         db.delete(org)
+    return prefixes
+
+
+def _delete_organizations(
+    db: Session, org_ids: set[uuid.UUID]
+) -> dict[uuid.UUID, list[str]]:
+    """Delete each organization and return the removed key prefixes per org."""
+    return {org_id: _delete_organization_data(db, org_id) for org_id in org_ids}
+
+
+def _cleanup_deleted_org_cache(
+    key_cache: KeyCache, deleted: dict[uuid.UUID, list[str]]
+) -> None:
+    """Best-effort clear cache and reveal entries after a committed deletion."""
+    for org_id, prefixes in deleted.items():
+        for prefix in prefixes:
+            key_cache.invalidate_key(str(org_id), prefix)
+            key_cache.unregister_prefix(prefix)
+        key_cache.delete_org_reveals(str(org_id))
 
 
 def _leave_shared_organization(db: Session, user: User, org_id: uuid.UUID) -> None:
@@ -1032,8 +1063,7 @@ def delete_account(
             return RedirectResponse(
                 "/dashboard?error=delete-stripe&at=account#account", status_code=303
             )
-    for org_id in sole_org_ids:
-        _delete_organization_data(request, db, org_id)
+    deleted = _delete_organizations(db, sole_org_ids)
     memberships = list(
         db.scalars(select(Membership).where(Membership.user_id == user.id))
     )
@@ -1044,5 +1074,6 @@ def delete_account(
     db.execute(delete(Identity).where(Identity.user_id == user.id))
     db.delete(user)
     db.commit()
+    _cleanup_deleted_org_cache(request.app.state.key_cache, deleted)
     request.session.clear()
     return RedirectResponse("/account-deleted", status_code=303)

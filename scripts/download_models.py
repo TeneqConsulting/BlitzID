@@ -8,8 +8,8 @@ Run examples::
 YuNet (face detection), SFace (face recognition), FastFace (age/gender
 attributes, both fp32 variants), MiniFASNetV2-SE (anti-spoofing), the
 dedicated MRZ recognizer, DocAligner (document-crop
-fallback), and RapidOCR text weights all download into the target
-directory (all are core dependencies).
+fallback), and RapidOCR text weights for the primary and fallback sizes
+all download into the target directory (all are core dependencies).
 """
 
 from __future__ import annotations
@@ -65,6 +65,15 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help=(
             "PP-OCRv6 model size to pre-fetch (default: "
             "BLITZID_OCR_MODEL_TYPE or small)."
+        ),
+    )
+    parser.add_argument(
+        "--ocr-fallback-model-type",
+        choices=("small", "medium", "none"),
+        default=None,
+        help=(
+            "PP-OCRv6 fallback size to pre-fetch alongside the primary "
+            '(default: BLITZID_OCR_FALLBACK_MODEL_TYPE or medium; "none" disables).'
         ),
     )
     return parser.parse_args(argv)
@@ -176,6 +185,23 @@ def _download_rapidocr(models_dir: Path, model_type: str) -> None:
     print(f"RapidOCR models ({model_type}): {target}")
 
 
+def _ocr_model_types(primary: str, fallback: str) -> tuple[str, ...]:
+    """Validate the OCR size settings and return the sizes to pre-fetch."""
+    if primary not in {"small", "medium"}:
+        raise SystemExit(
+            "BLITZID_OCR_MODEL_TYPE must be one of ['medium', 'small'], "
+            f"got {primary!r}"
+        )
+    if fallback not in {"small", "medium", "none"}:
+        raise SystemExit(
+            "BLITZID_OCR_FALLBACK_MODEL_TYPE must be one of "
+            f"['medium', 'none', 'small'], got {fallback!r}"
+        )
+    if fallback == "none" or fallback == primary:
+        return (primary,)
+    return (primary, fallback)
+
+
 def main(argv: Iterable[str] | None = None) -> None:
     """CLI entrypoint."""
     args = _parse_args(list(argv) if argv is not None else None)
@@ -184,18 +210,19 @@ def main(argv: Iterable[str] | None = None) -> None:
         args.ocr_model_type
         or os.environ.get("BLITZID_OCR_MODEL_TYPE", "small").strip().lower()
     )
-    if ocr_model_type not in {"small", "medium"}:
-        raise SystemExit(
-            "BLITZID_OCR_MODEL_TYPE must be one of ['medium', 'small'], "
-            f"got {ocr_model_type!r}"
-        )
+    ocr_fallback_model_type = (
+        args.ocr_fallback_model_type
+        or os.environ.get("BLITZID_OCR_FALLBACK_MODEL_TYPE", "medium").strip().lower()
+    )
+    ocr_model_types = _ocr_model_types(ocr_model_type, ocr_fallback_model_type)
     _download_yunet(args.models_dir)
     _download_sface(args.models_dir)
     _download_attributes(args.models_dir)
     _download_antispoof(args.models_dir)
     _download_mrz_recognizer(args.models_dir)
     _download_docaligner(args.models_dir)
-    _download_rapidocr(args.models_dir, ocr_model_type)
+    for model_type in ocr_model_types:
+        _download_rapidocr(args.models_dir, model_type)
 
 
 if __name__ == "__main__":

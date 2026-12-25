@@ -45,7 +45,7 @@ def _assert_privacy_identity(text: str) -> None:
     assert "<title>Privacy Notice | BlitzID</title>" in text
     assert "740 ILCS 14" in text
     assert "self-hosted" in text.lower()
-    assert "Export data" in text
+    assert "Download account data" in text
     assert "Delete account" in text
 
 

@@ -83,10 +83,13 @@ class Workers:
         self._stop.set()
         deadline = time.monotonic() + max(0.0, drain_seconds)
         for thread in self._threads:
+            if thread.ident is None:
+                continue
             remaining = deadline - time.monotonic()
             if remaining > 0:
                 thread.join(timeout=remaining)
-        self._sweeper.join(timeout=1.0)
+        if self._sweeper.ident is not None:
+            self._sweeper.join(timeout=1.0)
         with self._active_lock:
             abandoned = list(self._active.values())
         for claimed in abandoned:

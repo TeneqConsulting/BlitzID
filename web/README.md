@@ -173,7 +173,7 @@ schema always matches the API release in the same build context.
 | `DATABASE_URL` | `sqlite+pysqlite:///./web.db` | Postgres in production (`postgresql+psycopg://…`) |
 | `SESSION_SECRET` | random per process | Signs the session cookie; required in production (32+ chars, no placeholders) |
 | `APP_BASE_URL` | `http://localhost:18081` | OAuth redirect base and Stripe return URLs |
-| `REDIS_URL` | `redis://localhost:6379/0` | API-key cache invalidation |
+| `REDIS_URL` | `redis://localhost:6379/0` | API-key cache invalidation; Compose passes it to the API as `BLITZID_API_REDIS_URL` |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | empty | Enables Google OIDC |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | empty | Enables GitHub OAuth |
 | `STRIPE_SECRET_KEY` | empty | Enables checkout/portal |
@@ -235,7 +235,7 @@ Then set `BLITZID_IMAGE_TAG=v0.8.0` in Coolify and deploy. Leave
 `BLITZID_WEB_IMAGE_TAG` unset unless you intentionally pin it too, and leave
 `BLITZID_MODELS_IMAGE_TAG` pinned to the first release whose weights you need
 so the one-shot `models` service is not recreated on every app release; bump
-it and run the downloader manually (`docker compose -f docker-compose.coolify.yml run --rm models`) only when weights, the download script, or `BLITZID_OCR_MODEL_TYPE` change.
+it and run the downloader manually (`docker compose -f docker-compose.coolify.yml run --rm models`) only when weights, the download script, or the OCR model-type settings (`BLITZID_OCR_MODEL_TYPE`, `BLITZID_OCR_FALLBACK_MODEL_TYPE`) change.
 When deploying automatically from CI, pre-pull in a server step or accept the
 registry pull inside the deploy; keep the previous image locally for rollback.
 To trigger a Coolify deployment from CI, set the repository variable
@@ -297,7 +297,7 @@ so a rolling proxy will not route to a degraded container.
 cd web
 uv run ruff check app tests
 uv run ruff format --check app tests
-uv run mypy app
+uv run mypy .
 DATABASE_URL=sqlite+pysqlite:///./ci.db uv run alembic upgrade head
 DATABASE_URL=sqlite+pysqlite:///./ci.db uv run alembic check
 uv run pytest
@@ -329,3 +329,8 @@ API at runtime. API and website logs are written to rotating files in the
 shared `blitzid_logs` volume (`api.log`, `web.log`, plus start/model logs);
 a lightweight `logs` service deletes files older than 14 days and container
 runtime stdout logging is disabled for the stack.
+
+## Contacts
+
+User support: `support@teneq.co`. Enterprise and commercial inquiries:
+`sales@teneq.co`. Legal and DPA matters: `legal@teneq.co`.

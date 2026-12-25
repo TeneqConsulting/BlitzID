@@ -43,7 +43,15 @@ class ChallengeStore:
     @classmethod
     def from_url(cls, url: str, ttl_seconds: float = _CHALLENGE_TTL) -> ChallengeStore:
         """Build a store from a Redis URL (``redis://host:port/db``)."""
-        return cls(redis.Redis.from_url(url, decode_responses=True), ttl_seconds)
+        return cls(
+            redis.Redis.from_url(
+                url,
+                decode_responses=True,
+                socket_timeout=5,
+                socket_connect_timeout=5,
+            ),
+            ttl_seconds,
+        )
 
     def issue(self) -> tuple[str, LivenessAction]:
         """Issue a fresh challenge, returning its id and action.

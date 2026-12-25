@@ -22,17 +22,20 @@ _LOG = logging.getLogger(__name__)
 
 GRACE_PERIOD = timedelta(days=3)
 ACTIVE_SUBSCRIPTION_STATUSES = ACTIVE_STATUSES
+_CLOSED_SUBSCRIPTION_STATUSES = frozenset({"canceled", "incomplete_expired"})
+#: Statuses whose subscription is still open in Stripe but grants no paid
+#: access: unpaid, paused, or waiting for a first payment to settle.
+_OPEN_UNUSABLE_STATUSES = frozenset({"incomplete", "unpaid", "paused"})
 #: Statuses that must be recovered or canceled in Stripe before a new
-#: checkout may start; ``unpaid`` is included because the subscription is
-#: still open there even though the org is served at the Free floor.
-CHECKOUT_BLOCKING_STATUSES = ACTIVE_STATUSES | {"past_due", "unpaid", "paused"}
-_CLOSED_SUBSCRIPTION_STATUSES = frozenset(
-    {"canceled", "incomplete", "incomplete_expired"}
-)
+#: checkout may start; open subscriptions count even while the org is
+#: served at the Free floor.
+CHECKOUT_BLOCKING_STATUSES = ACTIVE_STATUSES | {"past_due"} | _OPEN_UNUSABLE_STATUSES
 #: Statuses where the subscription grants no paid access: ended, unpaid,
 #: paused, or still waiting for a first payment to settle. They return
 #: self-serve organizations to the free plan instead of locking them out.
-_UNUSABLE_SUBSCRIPTION_STATUSES = _CLOSED_SUBSCRIPTION_STATUSES | {"unpaid", "paused"}
+_UNUSABLE_SUBSCRIPTION_STATUSES = (
+    _CLOSED_SUBSCRIPTION_STATUSES | _OPEN_UNUSABLE_STATUSES
+)
 
 
 class BillingUnavailable(RuntimeError):
@@ -76,14 +79,26 @@ def is_entitled(org: Organization, now: datetime | None = None) -> bool:
     )
 
 
-def month_requests(db: Session, org_id: uuid.UUID, now: datetime) -> int:
-    """Metered requests this calendar month, across all of the org's plans."""
+def month_requests(
+    db: Session,
+    org_id: uuid.UUID,
+    now: datetime,
+    *,
+    include_day: bool = True,
+) -> int:
+    """Metered requests this calendar month, across all of the org's plans.
+
+    ``include_day=False`` excludes rows on *now*'s own day, for anchors
+    earlier in that day whose usage belongs to the new budget.
+    """
     month_start = now.date().replace(day=1)
+    end = now.date()
+    day_filter = UsageDaily.day <= end if include_day else UsageDaily.day < end
     total = db.scalar(
         select(func.coalesce(func.sum(UsageDaily.requests), 0)).where(
             UsageDaily.org_id == org_id,
             UsageDaily.day >= month_start,
-            UsageDaily.day <= now.date(),
+            day_filter,
         )
     )
     return int(total or 0)
@@ -91,9 +106,12 @@ def month_requests(db: Session, org_id: uuid.UUID, now: datetime) -> int:
 
 def _reopen_budget(db: Session, org: Organization, at: datetime | None = None) -> None:
     """Start a fresh quota window from the usage metered at *at*."""
-    anchor = at or datetime.now(UTC)
+    now = datetime.now(UTC)
+    anchor = aware_utc(at) or now
     org.plan_changed_at = anchor
-    org.usage_base = month_requests(db, org.id, anchor)
+    # Daily rows cannot separate requests before and after a past anchor;
+    # leave the anchor day in the new budget instead of folding it into base.
+    org.usage_base = month_requests(db, org.id, anchor, include_day=anchor >= now)
 
 
 def assign_plan(
@@ -121,7 +139,7 @@ def assign_plan(
 
 def can_checkout(org: Organization, now: datetime | None = None) -> bool:
     """Whether a new Stripe checkout may start for this organization."""
-    if org.subscription_status in {"unpaid", "paused"}:
+    if org.subscription_status in _OPEN_UNUSABLE_STATUSES:
         # The subscription is still open in Stripe; a new checkout would
         # collide with it. Recovery happens through the customer portal
         # (payment update, resume, or cancellation), never a second
@@ -148,16 +166,32 @@ def plan_for_price(price_id: str | None, settings: Settings) -> str | None:
 
 
 def stripe_configuration_problems(settings: Settings) -> list[str]:
-    """Return required Stripe environment names missing when billing is on."""
-    if not settings.stripe_secret_key:
+    """Return missing or duplicate Stripe settings; empty when billing is off."""
+    values = {
+        "STRIPE_SECRET_KEY": settings.stripe_secret_key.strip(),
+        "STRIPE_WEBHOOK_SECRET": settings.stripe_webhook_secret.strip(),
+        "STRIPE_PRICE_STARTER_MONTHLY": settings.stripe_price_starter.strip(),
+        "STRIPE_PRICE_PRO_MONTHLY": settings.stripe_price_pro.strip(),
+        "STRIPE_PRICE_SCALE_MONTHLY": settings.stripe_price_scale.strip(),
+    }
+    if not any(values.values()):
         return []
-    required = (
-        ("STRIPE_WEBHOOK_SECRET", settings.stripe_webhook_secret),
-        ("STRIPE_PRICE_STARTER_MONTHLY", settings.stripe_price_starter),
-        ("STRIPE_PRICE_PRO_MONTHLY", settings.stripe_price_pro),
-        ("STRIPE_PRICE_SCALE_MONTHLY", settings.stripe_price_scale),
-    )
-    return [name for name, value in required if not value]
+    problems = [name for name, value in values.items() if not value]
+    seen: dict[str, str] = {}
+    for name in (
+        "STRIPE_PRICE_STARTER_MONTHLY",
+        "STRIPE_PRICE_PRO_MONTHLY",
+        "STRIPE_PRICE_SCALE_MONTHLY",
+    ):
+        price = values[name]
+        if not price:
+            continue
+        previous = seen.get(price)
+        if previous is not None:
+            problems.append(f"{name} duplicates {previous}")
+        else:
+            seen[price] = name
+    return problems
 
 
 def price_for_plan(plan: str, settings: Settings) -> str:
@@ -307,12 +341,12 @@ class StripeBilling:
     """Thin Stripe SDK adapter."""
 
     def __init__(self, settings: Settings) -> None:
-        if not settings.stripe_secret_key:
+        if not settings.stripe_secret_key.strip():
             raise BillingUnavailable("STRIPE_SECRET_KEY is not set")
-        missing = stripe_configuration_problems(settings)
-        if missing:
+        problems = stripe_configuration_problems(settings)
+        if problems:
             raise BillingUnavailable(
-                "Stripe billing configuration is incomplete: " + ", ".join(missing)
+                "Stripe billing configuration is incomplete: " + ", ".join(problems)
             )
         stripe.api_key = settings.stripe_secret_key
         self._settings = settings
@@ -520,7 +554,12 @@ def downgrade_to_free(
     db: Session, org: Organization, *, at: datetime | None = None
 ) -> None:
     """Return an organization to the free plan after a subscription ends."""
-    assign_plan(db, org, FREE_PLAN, at=at)
+    if org.subscription_status in {"unpaid", "paused"}:
+        # Already serving at the Free floor with its budget anchored on
+        # entry; reopening would discard Free-floor usage accrued since then.
+        org.plan = FREE_PLAN
+    else:
+        assign_plan(db, org, FREE_PLAN, at=at)
     org.subscription_status = "free"
     org.current_period_end = None
     org.cancel_at = None
@@ -530,7 +569,7 @@ def downgrade_to_free(
 def _apply_unusable_subscription(
     db: Session, org: Organization, snapshot: SubscriptionSnapshot, now: datetime
 ) -> bool:
-    """Handle a closed, unpaid, or paused subscription; return whether handled."""
+    """Handle an unusable subscription; return whether it was handled."""
     if snapshot.status not in _UNUSABLE_SUBSCRIPTION_STATUSES:
         return False
     if org.plan == "enterprise":
@@ -546,10 +585,10 @@ def _apply_unusable_subscription(
         org.cancel_at = snapshot.cancel_at
         org.grace_until = None
         if reopening:
-            _reopen_budget(db, org, now)
+            _reopen_budget(db, org)
         return True
     cancel_at = aware_utc(org.cancel_at) or aware_utc(snapshot.cancel_at)
-    anchor = cancel_at if cancel_at is not None and cancel_at <= now else now
+    anchor = cancel_at if cancel_at is not None and cancel_at <= now else None
     downgrade_to_free(db, org, at=anchor)
     return True
 
@@ -591,10 +630,11 @@ def apply_subscription(
     org.subscription_status = snapshot.status
     org.current_period_end = snapshot.current_period_end
     org.cancel_at = snapshot.cancel_at
-    if plan is not None:
-        assign_plan(db, org, plan, force=reactivating)
-    elif org.plan != "enterprise":
-        _clear_unknown_plan(db, org, snapshot)
+    if org.plan != "enterprise":
+        if plan is not None:
+            assign_plan(db, org, plan, force=reactivating)
+        else:
+            _clear_unknown_plan(db, org, snapshot)
     _set_grace_deadline(org, snapshot.status, now)
 
 
@@ -640,7 +680,11 @@ def apply_event(
     return _apply_lifecycle_event(db, org, event, gateway, settings)
 
 
-def _cancel_orphaned_subscription(gateway: BillingGateway, obj: dict[str, Any]) -> None:
+def _cancel_orphaned_subscription(
+    gateway: BillingGateway,
+    obj: dict[str, Any],
+    context: str = "a deleted or unknown organization",
+) -> None:
     subscription_id = obj.get("subscription")
     if not subscription_id:
         return
@@ -648,13 +692,11 @@ def _cancel_orphaned_subscription(gateway: BillingGateway, obj: dict[str, Any]) 
         gateway.cancel_subscription(str(subscription_id))
     except (BillingUnavailable, BillingError, stripe.StripeError) as exc:
         _LOG.error(
-            "Could not cancel Stripe subscription %s for deleted or unknown "
-            "organization",
+            "Could not cancel Stripe subscription %s for %s",
             subscription_id,
+            context,
         )
-        raise BillingError(
-            "Could not cancel the subscription for a deleted organization"
-        ) from exc
+        raise BillingError(f"Could not cancel the subscription for {context}") from exc
 
 
 def _stored_subscription_is_current(
@@ -663,7 +705,7 @@ def _stored_subscription_is_current(
     """Whether an existing stored subscription still blocks replacement."""
     if snapshot.status in _CLOSED_SUBSCRIPTION_STATUSES:
         return False
-    if snapshot.status in {"unpaid", "paused"}:
+    if snapshot.status in _OPEN_UNUSABLE_STATUSES:
         return True
     cancel_at = aware_utc(snapshot.cancel_at)
     return not subscription_over(snapshot.status, cancel_at, now)
@@ -720,21 +762,53 @@ def _apply_checkout_completed(
         # leaving an orphaned subscription billable.
         _cancel_orphaned_subscription(gateway, obj)
         return None
+    new_id = _subscription_id(obj)
+    if new_id is not None and _stored_subscription_blocks_checkout(
+        org, new_id, gateway
+    ):
+        _discard_stale_checkout_subscription(org, obj, gateway, new_id)
+        return org
+    _attach_checkout_subscription(db, org, obj, gateway, settings)
+    return org
+
+
+def _subscription_id(obj: dict[str, Any]) -> str | None:
+    subscription_id = obj.get("subscription")
+    return str(subscription_id) if subscription_id else None
+
+
+def _discard_stale_checkout_subscription(
+    org: Organization,
+    obj: dict[str, Any],
+    gateway: BillingGateway,
+    new_id: str,
+) -> None:
+    """Cancel the checkout's subscription when a stored one already covers it."""
+    snapshot = gateway.fetch_subscription(new_id)
+    if snapshot is not None and snapshot.status not in _CLOSED_SUBSCRIPTION_STATUSES:
+        _cancel_orphaned_subscription(gateway, obj, context="a replaced checkout")
+
+
+def _attach_checkout_subscription(
+    db: Session,
+    org: Organization,
+    obj: dict[str, Any],
+    gateway: BillingGateway,
+    settings: Settings,
+) -> None:
+    """Adopt the checkout's subscription onto the organization."""
     customer = obj.get("customer")
     if customer:
         org.stripe_customer_id = str(customer)
-    subscription_id = obj.get("subscription")
-    if subscription_id:
-        new_id = str(subscription_id)
-        if _stored_subscription_blocks_checkout(org, new_id, gateway):
-            return org
-        org.stripe_subscription_id = new_id
-        snapshot = gateway.fetch_subscription(new_id)
-        if snapshot is not None:
-            apply_subscription(db, org, snapshot, settings)
-            if snapshot.customer_id:
-                org.stripe_customer_id = snapshot.customer_id
-    return org
+    new_id = _subscription_id(obj)
+    if new_id is None:
+        return
+    org.stripe_subscription_id = new_id
+    snapshot = gateway.fetch_subscription(new_id)
+    if snapshot is not None:
+        apply_subscription(db, org, snapshot, settings)
+        if snapshot.customer_id:
+            org.stripe_customer_id = snapshot.customer_id
 
 
 def _org_for_customer(db: Session, customer: object) -> Organization | None:

@@ -55,10 +55,16 @@ from blitzid._models import default_intra_op_threads
 from blitzid.api._activity import (
     ActivityMiddleware,
     ActivitySink,
+    PostgresActivitySink,
     build_activity_sink,
 )
 from blitzid.api._analyze import FACE_CROP_PADDING, Engines
-from blitzid.api._auth import SaasError, build_api_auth, require_api_key
+from blitzid.api._auth import (
+    PostgresApiAuth,
+    SaasError,
+    build_api_auth,
+    require_api_key,
+)
 from blitzid.api._config import ApiConfig, OCRModelType
 from blitzid.api._headers import PRIVACY_HEADERS, PrivacyHeadersMiddleware
 from blitzid.api._jobs import (
@@ -83,6 +89,7 @@ from blitzid.api._schemas import (
     ChallengeResponse,
     ComparedFace,
     CropResponse,
+    ErrorResponse,
     FaceRef,
     HealthResponse,
     JobCreated,
@@ -167,6 +174,31 @@ _UPLOAD_BODY_REFS: Mapping[str, str] = MappingProxyType(
         CROP_ROUTE: "CropUpload",
         VERIFY_ROUTE: "VerifyUpload",
         LIVENESS_SESSION_ROUTE: "LivenessFrames",
+    }
+)
+_AUTH_RESPONSES: Mapping[int | str, dict[str, Any]] = MappingProxyType(
+    {
+        401: {
+            "model": ErrorResponse,
+            "description": "Missing, invalid, revoked, or expired API key.",
+        },
+        403: {
+            "model": ErrorResponse,
+            "description": "An active plan is required.",
+        },
+        429: {
+            "model": ErrorResponse,
+            "description": (
+                "Rate limit, authentication limit, or monthly quota exceeded; "
+                "honor `Retry-After`."
+            ),
+            "headers": {
+                "Retry-After": {
+                    "description": "Seconds to wait before retrying.",
+                    "schema": {"type": "string"},
+                }
+            },
+        },
     }
 )
 _JOB_ID_RE = re.compile(r"[0-9a-f]{32}")
@@ -311,6 +343,29 @@ def _openapi_schema(app: FastAPI) -> dict[str, Any]:
     return schema
 
 
+def _close_lifespan_resources(
+    workers: Workers | None,
+    built_activity: PostgresActivitySink | None,
+    api_auth: PostgresApiAuth | None,
+    previous_cv_threads: int | None,
+) -> None:
+    """Release startup resources, logging cleanup failures."""
+    actions: list[Callable[[], None]] = []
+    if workers is not None:
+        actions.append(workers.stop)
+    if built_activity is not None:
+        actions.append(built_activity.close)
+    if api_auth is not None:
+        actions.append(api_auth.close)
+    if previous_cv_threads is not None:
+        actions.append(lambda: cv2.setNumThreads(previous_cv_threads))
+    for action in actions:
+        try:
+            action()
+        except Exception as e:
+            _LOG.warning("lifespan cleanup failed: %s", type(e).__name__)
+
+
 def create_app(
     store: RedisJobStore | None = None,
     engines: Engines | None = None,
@@ -357,17 +412,6 @@ def create_app(
             if challenges is not None
             else ChallengeStore.from_url(config.redis_url)
         )
-        app.state.cropper = DocumentCropper(
-            detector=app_engines.detector,
-            detector_lock=app_engines.detector_lock,
-            allow_downloads=config.crop_allow_downloads,
-        )
-        if not app.state.cropper.deep_available:
-            _LOG.warning(
-                "DocAligner crop fallback weights are missing; hard "
-                "/v1/crop requests will return 503 until the models cache "
-                "is populated"
-            )
         api_auth = (
             build_api_auth(
                 config.saas_database_url,
@@ -378,33 +422,39 @@ def create_app(
             else None
         )
         app.state.api_auth = api_auth
-        built_activity = (
-            build_activity_sink(config.saas_database_url)
-            if config.auth_required and activity is None
-            else None
-        )
-        app.state.activity = activity if activity is not None else built_activity
-        workers = Workers(job_store, app_engines, config, app.state.activity)
-        # OpenCV defaults to one thread per logical CPU, which oversubscribes
-        # large hosts and slows small DNN/resize kernels; pin a modest budget
-        # for the life of the app.
-        previous_cv_threads = cv2.getNumThreads()
-        cv2.setNumThreads(default_intra_op_threads(config.cv_threads))
-        started = False
+        built_activity: PostgresActivitySink | None = None
+        workers: Workers | None = None
+        previous_cv_threads: int | None = None
         try:
+            app.state.cropper = DocumentCropper(
+                detector=app_engines.detector,
+                detector_lock=app_engines.detector_lock,
+                allow_downloads=config.crop_allow_downloads,
+            )
+            if not app.state.cropper.deep_available:
+                _LOG.warning(
+                    "DocAligner crop fallback weights are missing; hard "
+                    "/v1/crop requests will return 503 until the models cache "
+                    "is populated"
+                )
+            built_activity = (
+                build_activity_sink(config.saas_database_url)
+                if config.auth_required and activity is None
+                else None
+            )
+            app.state.activity = activity if activity is not None else built_activity
+            workers = Workers(job_store, app_engines, config, app.state.activity)
+            # OpenCV defaults to one thread per logical CPU, which oversubscribes
+            # large hosts and slows small DNN/resize kernels; pin a modest budget
+            # for the life of the app.
+            previous_cv_threads = cv2.getNumThreads()
+            cv2.setNumThreads(default_intra_op_threads(config.cv_threads))
             workers.start()
-            started = True
             yield
         finally:
-            try:
-                if started:
-                    workers.stop()
-            finally:
-                if built_activity is not None:
-                    built_activity.close()
-                if api_auth is not None:
-                    api_auth.close()
-                cv2.setNumThreads(previous_cv_threads)
+            _close_lifespan_resources(
+                workers, built_activity, api_auth, previous_cv_threads
+            )
 
     app = FastAPI(
         title="BlitzID API",
@@ -653,6 +703,7 @@ def _register_routes(app: FastAPI) -> None:
             "`barcode`, `structured`, `consistency`, `forensics`."
         ),
         responses={
+            **_AUTH_RESPONSES,
             400: {
                 "description": (
                     "Rejected upload (undecodable or out of bounds) or an "
@@ -706,6 +757,7 @@ def _register_routes(app: FastAPI) -> None:
             "another organization reads as `404` without claiming its result."
         ),
         responses={
+            **_AUTH_RESPONSES,
             200: {
                 "model": JobResponse,
                 "description": "Pending status, the claimed result, or a failure.",
@@ -751,6 +803,7 @@ def _register_routes(app: FastAPI) -> None:
             "detected quad, and per-check verdicts."
         ),
         responses={
+            **_AUTH_RESPONSES,
             400: {"description": "Undecodable or out-of-bounds image."},
             413: {"description": "Upload exceeds the configured size cap."},
             415: {"description": "PDF upload; this endpoint accepts images only."},
@@ -804,6 +857,7 @@ def _register_routes(app: FastAPI) -> None:
             "pin a face with `x,y,w,h` and override the decision threshold."
         ),
         responses={
+            **_AUTH_RESPONSES,
             400: {"description": "Face verification engine unavailable."},
             413: {"description": "An upload exceeds the configured size cap."},
             415: {"description": "PDF upload; this endpoint accepts images only."},
@@ -875,6 +929,7 @@ def _register_routes(app: FastAPI) -> None:
             "perform while capturing the three frames."
         ),
         responses={
+            **_AUTH_RESPONSES,
             503: {
                 "description": (
                     "Challenge store unavailable (retry after `Retry-After`)."
@@ -885,7 +940,7 @@ def _register_routes(app: FastAPI) -> None:
                         "schema": {"type": "string"},
                     }
                 },
-            }
+            },
         },
     )
     def issue_liveness_challenge(request: Request) -> ChallengeResponse:
@@ -915,6 +970,7 @@ def _register_routes(app: FastAPI) -> None:
             "replayed id returns `410`."
         ),
         responses={
+            **_AUTH_RESPONSES,
             400: {"description": "Face engine unavailable."},
             410: {"description": "Challenge unknown, expired, or already used."},
             413: {"description": "A frame exceeds the configured size cap."},

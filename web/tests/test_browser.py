@@ -15,7 +15,7 @@ from collections.abc import Callable
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import fakeredis
 import httpx
@@ -617,8 +617,10 @@ def _assert_docs_layouts(browser: Browser, base: str, widths: tuple[int, ...]) -
 def _landing_layout_metrics(browser: Browser, base: str, width: int) -> dict[str, Any]:
     browser.set_window(width, 900)
     browser.navigate(f"{base}/")
-    return browser.execute(
-        """
+    return cast(
+        dict[str, Any],
+        browser.execute(
+            """
         const json = document.querySelector('.demo__json').getBoundingClientRect();
         const doc = document.querySelector('.demo__doc').getBoundingClientRect();
         const label = document.querySelector('.demo__label');
@@ -639,6 +641,7 @@ def _landing_layout_metrics(browser: Browser, base: str, width: int) -> dict[str
             resultBackground,
         };
         """
+        ),
     )
 
 
@@ -683,8 +686,10 @@ def _assert_landing_layouts(
 
 
 def _hero_scan_state(browser: Browser) -> dict[str, Any]:
-    return browser.execute(
-        """
+    return cast(
+        dict[str, Any],
+        browser.execute(
+            """
         const cls = (sel, name) =>
           document.querySelector(sel).classList.contains(name);
         return {
@@ -695,6 +700,7 @@ def _hero_scan_state(browser: Browser) -> dict[str, Any]:
           ),
         };
         """
+        ),
     )
 
 

@@ -72,7 +72,7 @@ services:
     # downloader image release (existing verified weights are skipped).
     # Pin BLITZID_MODELS_IMAGE_TAG to the first release whose weights you
     # need so app releases do not recreate this service; bump it only when
-    # weights, the download script, or BLITZID_OCR_MODEL_TYPE change. The
+    # weights, the download script, or the OCR model-type settings change. The
     # API mounts the same volume read-write so request-time crop downloads
     # can write into it when enabled.
     <<: *api-image
@@ -80,6 +80,7 @@ services:
     command: ["sh", "-c", "python scripts/download_models.py --models-dir /models >> /var/log/blitzid/models.log 2>&1"]
     environment:
       BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
+      BLITZID_OCR_FALLBACK_MODEL_TYPE: ${BLITZID_OCR_FALLBACK_MODEL_TYPE:-medium}
     volumes:
       - blitzid_models:/models
       - blitzid_logs:/var/log/blitzid
@@ -104,7 +105,7 @@ services:
       # time (BLITZID_WEB_VERSION / BLITZID_BUILD_REVISION). Do not
       # re-export them here: an empty Coolify default would overwrite
       # the baked values at runtime.
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
@@ -114,6 +115,7 @@ services:
       STRIPE_PRICE_STARTER_MONTHLY: ${STRIPE_PRICE_STARTER_MONTHLY:-}
       STRIPE_PRICE_PRO_MONTHLY: ${STRIPE_PRICE_PRO_MONTHLY:-}
       STRIPE_PRICE_SCALE_MONTHLY: ${STRIPE_PRICE_SCALE_MONTHLY:-}
+      STRIPE_LEGACY_PRICE_MAP: ${STRIPE_LEGACY_PRICE_MAP:-}
     volumes:
       - blitzid_logs:/var/log/blitzid
     depends_on:
@@ -161,12 +163,17 @@ services:
     expose:
       - "8000"
     environment:
-      BLITZID_API_REDIS_URL: redis://redis:6379/0
+      BLITZID_API_REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       BLITZID_MODELS_DIR: /models
       # OCR backend/model size: auto uses OpenVINO (core dependency);
       # medium is a slower, slightly more accurate PP-OCRv6 tier.
       BLITZID_OCR_ENGINE: ${BLITZID_OCR_ENGINE:-auto}
       BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
+      # Weak-read escalation retries with this size ("none" disables);
+      # cls skip and bf16 are speed knobs — see .env.example.
+      BLITZID_OCR_FALLBACK_MODEL_TYPE: ${BLITZID_OCR_FALLBACK_MODEL_TYPE:-medium}
+      BLITZID_OCR_USE_ANGLE_CLASSIFIER: ${BLITZID_OCR_USE_ANGLE_CLASSIFIER:-1}
+      BLITZID_OCR_PRECISION: ${BLITZID_OCR_PRECISION:-f32}
       # Structured/consistency stay off when these are empty; /v1/health
       # reports which engines are available.
       BLITZID_LLM_BASE_URL: ${BLITZID_LLM_BASE_URL:-}

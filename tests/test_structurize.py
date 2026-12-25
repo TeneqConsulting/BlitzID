@@ -121,6 +121,17 @@ class TestDateCoercion:
         with pytest.raises(ValueError, match="Invalid date value"):
             ExtractedField(name="birth_date", value=value)
 
+    @pytest.mark.parametrize("value", ["1999-13-45", "31.02.2024"])
+    def test_invalid_date_error_omits_raw_value(self, value: str) -> None:
+        with pytest.raises(ValidationError) as excinfo:
+            ExtractedField(name="birth_date", value=value)
+        details = excinfo.value.errors()[0]
+        message = str(details["ctx"]["error"])
+        assert "birth_date" in message
+        assert "YYYY-MM-DD" in message
+        assert value not in message
+        assert value not in details["msg"]
+
     def test_plain_text_stays_text(self) -> None:
         field = ExtractedField(name="document_number", value="L898902C")
         assert field.value == "L898902C"
@@ -301,6 +312,22 @@ class TestRead:
         assert "JANE DOE" not in message
         assert "1234567890" not in message
         assert "http://127.0.0.1:9" not in message
+
+    def test_invalid_date_extraction_surfaces_as_model_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reader = StructuredOCRReader(log_level=logging.WARNING)
+
+        async def extract(prompt: str, kind: str, today: date) -> Extraction:
+            return Extraction(
+                fields=[ExtractedField(name="date_of_birth", value="1999-13-45")]
+            )
+
+        monkeypatch.setattr(reader, "_extract", extract)
+        texts = [OCRText(bbox=(0, 0, 10, 10), text="ID", confidence=0.9)]
+        with pytest.raises(BlitzIDError, match="structured extraction failed") as exc:
+            reader.read(texts)
+        assert "1999-13-45" not in str(exc.value)
 
     def test_non_positive_timeout_raises(self) -> None:
         with pytest.raises(BlitzIDError, match="timeout"):

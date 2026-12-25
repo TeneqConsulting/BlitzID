@@ -12,6 +12,19 @@ DocumentType = Literal["id", "plate", "mrz", "unknown"]
 Verdict = Literal["match", "partial", "mismatch", "unavailable"]
 
 
+class ErrorDetail(BaseModel):
+    """Machine-readable error code and safe message."""
+
+    code: str = Field(description="Stable error code.")
+    message: str = Field(description="Human-readable error message.")
+
+
+class ErrorResponse(BaseModel):
+    """Error envelope for authentication, plan, and limit failures."""
+
+    error: ErrorDetail = Field(description="Structured error details.")
+
+
 class JobCreated(BaseModel):
     """202 response for POST /analyze."""
 
@@ -109,7 +122,12 @@ class HealthResponse(BaseModel):
     (self-hosted) deployments only.
     """
 
-    status: str = Field(description="`ok`, or `degraded` when Redis is down.")
+    status: str = Field(
+        description=(
+            "`ok`, or `degraded` when Redis is unreachable, hosted auth is "
+            "not ready, or a required engine is missing."
+        )
+    )
     version: str = Field(description="Running package version.")
     revision: str | None = Field(
         default=None,
@@ -548,7 +566,7 @@ UPLOAD_REQUEST_SCHEMAS: Mapping[str, dict[str, Any]] = MappingProxyType(
                 },
             },
             "type": "object",
-            "required": ["image"],
+            "required": ["image", "types"],
             "title": "AnalyzeUpload",
         },
         "CropUpload": {

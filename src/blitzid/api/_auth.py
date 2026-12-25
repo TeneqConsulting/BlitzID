@@ -40,6 +40,7 @@ _DEFAULT_LOOKUP_LIMIT_PER_MINUTE = 1200
 _QUOTA_RESERVATION_SECONDS = 15 * 60
 _QUOTA_COUNTER_TTL_SECONDS = 35 * 24 * 3600
 _QUOTA_TRANSACTION_ATTEMPTS = 16
+_COUNTER_TTL_SECONDS = 120
 
 #: Redis set of live key prefixes, maintained by the dashboard on key
 #: create/revoke/delete and replaced atomically from the database at
@@ -119,7 +120,9 @@ def _as_utc(value: Any) -> datetime | None:
             return None
     if not isinstance(value, datetime):
         return None
-    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 #: Mirrors ``web/app/entitlement.py`` — kept in sync by the contract test.
@@ -487,12 +490,17 @@ class PostgresApiAuth:
         with contextlib.suppress(redis.RedisError):
             self._redis.set(f"apikey_miss:{prefix}", "1", ex=_MISS_CACHE_SECONDS)
 
+    def _increment_counter(self, key: str) -> int:
+        """Increment a minute counter and set its expiry in one transaction."""
+        with self._redis.pipeline(transaction=True) as pipe:
+            pipe.incr(key)
+            pipe.expire(key, _COUNTER_TTL_SECONDS, nx=True)
+            return int(pipe.execute()[0])
+
     def _allow_lookup(self, now: datetime) -> None:
         key = f"authlookup:{int(now.timestamp()) // 60}"
         try:
-            count = self._redis.incr(key)
-            if count == 1:
-                self._redis.expire(key, 120)
+            count = self._increment_counter(key)
         except redis.RedisError as exc:
             raise SaasError(
                 503,
@@ -523,9 +531,7 @@ class PostgresApiAuth:
                 # each key: every active key of one org shares this counter.
                 minute = int(now.timestamp()) // 60
                 rate_key = f"rl:{org_id}:{minute}"
-                count = self._redis.incr(rate_key)
-                if count == 1:
-                    self._redis.expire(rate_key, 120)
+                count = self._increment_counter(rate_key)
                 if count > per_minute:
                     raise SaasError(
                         429,

@@ -130,16 +130,23 @@
           </p>
           <p>
             <strong>Retention:</strong> kept while your account exists. You can
-            delete your account at any time from the dashboard (Account
-            section), or ask us by email (section 11).
+            delete your account from the dashboard (Account section), or ask us
+            by email (section 11). Self-service deletion is unavailable while
+            an organization you are the only member of has an active paid plan
+            that is not yet scheduled to cancel (cancel the plan first, or
+            contact support to close an Enterprise plan), or while you are the
+            sole owner of an organization with other members (transfer
+            ownership or remove the other members first).
           </p>
 
           <h3>4.2 API keys</h3>
           <p>
-            <strong>What:</strong> each key has a name and a secret that is
-            shown to you once at creation and then stored only in a protected
-            one-way form — we cannot read the secret back from it — along with
-            created, last-used, revoked, and expiry dates.
+            <strong>What:</strong> each key has a name, created, last-used,
+            revoked, and expiry dates, and a secret. The secret is shown to
+            you once through a short-lived, single-use link (valid for about
+            5 minutes) and is never stored persistently: after the link is
+            opened or expires, only a protected one-way form remains, and we
+            cannot read the secret back from it.
           </p>
           <p>
             <strong>Purpose:</strong> authenticate API requests, enforce
@@ -208,7 +215,7 @@
           <h3>4.5 Support</h3>
           <p>
             <strong>What:</strong> emails you send to
-            <a href="mailto:legal@teneq.co">legal@teneq.co</a>, scheduled support
+            <a href="mailto:support@teneq.co">support@teneq.co</a>, scheduled support
             calls, and—for Scale customers who choose it—a private Discord
             support channel. These channels contain the messages, attachments,
             account identifiers, and call information you choose to provide.
@@ -615,18 +622,25 @@
             and we do not share it for cross-context behavioral advertising.
           </p>
           <p>
-            <strong>How to exercise rights with Teneq:</strong> access and
-            deletion are self-service in the dashboard (Account section).
-            “Export data” downloads a JSON file with your account, sign-in
-            identities, memberships, organizations (including shared
-            organizations you belong to), API key names and prefixes (never the
-            secrets), usage counts, and audit events. “Delete account” removes
-            your user and sign-in identities and deletes organizations where
-            you are the only member. In a shared organization your membership
-            is removed and the organization, its keys, and its data remain for
-            the other members; keys you created are reassigned. Deleting an
-            organization removes its local billing fields. Stripe retains its
-            billing records under its own terms (see section 4.4). For anything else —
+            <strong>How to exercise rights with Teneq:</strong> access is
+            self-service in the dashboard (Account section), where the
+            “Download account data” button downloads a JSON file with your
+            account, sign-in identities (provider and provider account
+            identifier), memberships, organizations (including shared
+            organizations you belong to), API key names and prefixes (never
+            the secrets), usage counts, and audit events. Deletion is also
+            self-service, except that it is unavailable while an organization
+            you are the only member of has an active paid plan that is not yet
+            scheduled to cancel (cancel the plan first, or contact support to
+            close an Enterprise plan), or while you are the sole owner of an
+            organization with other members (transfer ownership or remove the
+            other members first). “Delete account” removes your user and
+            sign-in identities and deletes organizations where you are the only
+            member. In a shared organization your membership is removed and
+            the organization, its keys, and its data remain for the other
+            members; keys you created are reassigned. Deleting an organization
+            removes its local billing fields. Stripe retains its billing
+            records under its own terms (see section 4.4). For anything else —
             corrections, questions, or requests about someone else’s data —
             email <a href="mailto:legal@teneq.co">legal@teneq.co</a> with
             “Privacy request” in the subject, or write to the mailing address

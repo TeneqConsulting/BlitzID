@@ -11,6 +11,7 @@ services:
     command: ["sh", "-c", "python scripts/download_models.py --models-dir /models >> /var/log/blitzid/models.log 2>&1"]
     environment:
       BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
+      BLITZID_OCR_FALLBACK_MODEL_TYPE: ${BLITZID_OCR_FALLBACK_MODEL_TYPE:-medium}
     volumes:
       - blitzid_models:/models
       - blitzid_logs:/var/log/blitzid
@@ -29,7 +30,7 @@ services:
       # stacks (see docker-compose.dev.yml, which uses 17800).
       - "127.0.0.1:${BLITZID_API_HOST_PORT:-8000}:8000"
     environment:
-      BLITZID_API_REDIS_URL: redis://redis:6379/0
+      BLITZID_API_REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       BLITZID_MODELS_DIR: /models
       # OCR backend/model size: auto uses OpenVINO (core dependency);
       # medium is a slower, slightly more accurate PP-OCRv6 tier.
@@ -62,12 +63,16 @@ services:
       # returns 503. On allows /v1/crop to fetch missing weights into the
       # mounted writable volume at request time.
       BLITZID_API_CROP_ALLOW_DOWNLOADS: ${BLITZID_API_CROP_ALLOW_DOWNLOADS:-0}
+      # Empty by default: missing engines stay 200 with a precise 400 on
+      # submit; set the core engine list to fail health checks instead.
+      BLITZID_API_HEALTH_REQUIRE_ENGINES: ${BLITZID_API_HEALTH_REQUIRE_ENGINES:-}
     # Engines (~2 GB) + 2 workers + overhead; a leak dies in the
     # cgroup instead of OOMing the box.
     mem_limit: 8g
     logging:
       driver: none
     restart: unless-stopped
+    stop_grace_period: 60s
     volumes:
       # Read-write: the models service populates weights, and
       # BLITZID_API_CROP_ALLOW_DOWNLOADS=1 can fetch missing crop weights.
@@ -99,7 +104,7 @@ services:
     # Rotating API and model log files are deleted by age after 14 days
     # (Privacy Notice section 4.7); container stdout is disabled for the
     # other services so no unrotated runtime copy is retained.
-    image: alpine:3.20
+    image: alpine:3.20.10
     command:
       [
         "sh",

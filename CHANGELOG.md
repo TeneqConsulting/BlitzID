@@ -13,6 +13,8 @@ All notable changes to this project will be documented in this file.
   `docker compose -f docker-compose.dev.yml --profile stripe run --rm --no-deps -T stripe listen --print-secret`,
   then start with `--profile stripe`; `STRIPE_DEVICE_NAME` pins the listener
   device so the signing secret survives restarts.
+- `docs/openapi.json` now ships as the generated API contract snapshot
+  (`uv run python scripts/export_openapi.py` refreshes it).
 
 ### Changed
 
@@ -26,9 +28,19 @@ All notable changes to this project will be documented in this file.
 - The Coolify stack pins the one-shot models downloader to
   `BLITZID_MODELS_IMAGE_TAG` so app releases no longer rerun model
   preparation, and the release docs cover pre-pulling images on the server.
+- The OpenAPI schema now marks `types` as required for `/v1/analyze` and
+  documents `401`, `403`, and `429` (with `Retry-After`) on protected
+  operations.
+- The website adds a `/readyz` readiness endpoint that checks Postgres and
+  Redis and returns `503` when either is unavailable.
+- The website documents the contact convention: `support@` for user
+  support, `sales@` for Enterprise and commercial matters, and `legal@`
+  for legal and DPA matters.
 
 ### Fixed
 
+- A job poll can no longer report `410` for a job whose result is committed
+  while the poll is in flight; the completed result is claimed instead.
 - Invoice webhooks now reconcile against the live Stripe subscription so an
   out-of-order `invoice.payment_failed` cannot re-arm grace on an `unpaid` or
   recovered subscription.
@@ -51,6 +63,32 @@ All notable changes to this project will be documented in this file.
   preserves grandfathered subscribers across price changes, and the launch
   docs cover the production webhook events, signing secret, and portal
   configuration.
+- Oversized chunked request bodies are metered as `413` activity responses, and
+  API lifespan startup now closes already-built resources when a later startup
+  step fails.
+- The MRZ fallback recognizer validates output shape, class count, time axis,
+  and logit finiteness, failing closed with `ModelError`; structurize
+  date-validation errors no longer embed raw field values.
+- Enterprise organizations are no longer overwritten by subscription events
+  carrying a known self-serve price. `incomplete` subscriptions now count as
+  open: they block new checkout and are targeted for cancellation instead of
+  being treated as closed, while returning self-serve organizations to the
+  Free floor.
+- Delayed `checkout.session.completed` events now cancel the now-orphaned live
+  subscription they created instead of leaving it billable.
+- Stripe configuration validation now rejects partial configuration without a
+  secret key, whitespace-only values, and duplicate price IDs.
+- A subscription moving from `unpaid` or `paused` to `canceled` keeps its
+  Free-floor budget anchor, and past-anchored budget reopens exclude the anchor
+  day from the recorded baseline.
+- Dashboard key creation and rotation now fail cleanly without changes when
+  key-prefix registration cannot reach Redis; account deletion unregisters key
+  prefixes only after commit and clears pending key-reveal links; account
+  export includes the provider account identifier.
+- Website 500 pages now carry the same security headers as other responses.
+- Privacy Notice wording now describes the single-use key reveal link,
+  self-service deletion conditions, and the "Download account data" export
+  label.
 
 ## [0.7.1] - 2026-12-24
 

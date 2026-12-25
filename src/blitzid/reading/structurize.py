@@ -243,7 +243,7 @@ class ExtractedField(BaseModel):
                 parsed = parse_date(value)
                 if isinstance(parsed, date):
                     return {**dict(data), "value": parsed}
-                raise ValueError(f"Invalid date value for {name}: {value!r}")
+                raise ValueError(f"Invalid date value for {name}: expected YYYY-MM-DD")
         return data
 
 

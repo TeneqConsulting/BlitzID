@@ -210,7 +210,7 @@ comparison), and `/v1/liveness/...` (challenge-response liveness), and
 The Docker image is weight-free; the Compose one-shot `models` service
 populates the `blitzid_models` volume before `api` starts (mounted
 read-write in the API so request-time crop downloads can use it). Run
-the full stack with `docker compose up -d --wait`, or for API-only run
+the full stack with `docker compose up -d`, or for API-only run
 `docker compose run --rm models` before
 `docker compose up -d --no-deps api redis`.
 
@@ -233,7 +233,7 @@ identity-onboarding guide lives in
 
 ```bash
 # Full self-hosted stack (models service populates the weights volume first):
-docker compose up -d --wait
+docker compose up -d
 
 # API + Redis only: populate the models volume first, then --no-deps skips
 # the logs cleanup service.

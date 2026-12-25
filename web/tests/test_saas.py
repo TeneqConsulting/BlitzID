@@ -6,9 +6,9 @@ import html
 import json
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -47,7 +47,6 @@ from app.models import (
 )
 from app.plans import limits_for
 
-CSRF_RE = re.compile(r'name="csrf_token" value="([^"]+)"')
 KEY_RE = re.compile(r"blz_live_[A-Za-z0-9_-]{8}\.[A-Za-z0-9_-]+")
 
 
@@ -66,27 +65,12 @@ def _handoff_destination(client: TestClient, response: Any) -> str:
     return html.unescape(match.group(1))
 
 
-class FakeProvider:
+class BrokenProvider:
     name = "google"
-
-    def __init__(self, profile: auth.OAuthProfile | None = None) -> None:
-        self.profile = profile or auth.OAuthProfile(
-            provider="google",
-            subject="sub-123",
-            email="dev@example.com",
-            email_verified=True,
-            name="Dev Example",
-            avatar_url=None,
-        )
 
     async def authorize_redirect(self, request: Any) -> RedirectResponse:
         return RedirectResponse("/fake-oauth", status_code=303)
 
-    async def fetch_profile(self, request: Any) -> auth.OAuthProfile:
-        return self.profile
-
-
-class BrokenProvider(FakeProvider):
     async def fetch_profile(self, request: Any) -> auth.OAuthProfile:
         raise auth.AuthError("provider failed")
 
@@ -181,64 +165,21 @@ class FakeBilling:
 
 
 @pytest.fixture
-def schema_file(tmp_path: Path) -> Path:
-    path = tmp_path / "openapi.json"
-    path.write_text(
-        json.dumps(
-            {
-                "openapi": "3.1.0",
-                "info": {"title": "BlitzID API", "version": "9.9.9"},
-                "paths": {},
-            }
-        ),
-        encoding="utf-8",
+def app(settings: Settings, fake_provider: auth.OAuthProvider) -> Any:
+    created = create_app(
+        replace(
+            settings,
+            stripe_price_starter="price_starter",
+            stripe_price_pro="price_pro",
+            stripe_price_scale="price_scale",
+            stripe_webhook_secret="whsec_test",
+            local_billing=True,
+        )
     )
-    return path
-
-
-@pytest.fixture
-def app(schema_file: Path) -> Any:
-    settings = Settings(
-        openapi_path=schema_file,
-        database_url="sqlite+pysqlite:///:memory:",
-        session_secret="test-session-secret",
-        app_base_url="http://testserver",
-        environment="test",
-        version="9.9.9",
-        stripe_price_starter="price_starter",
-        stripe_price_pro="price_pro",
-        stripe_price_scale="price_scale",
-        stripe_webhook_secret="whsec_test",
-        local_billing=True,
-    )
-    created = create_app(settings)
-    created.state.oauth_providers = {"google": FakeProvider()}
+    created.state.oauth_providers = {"google": fake_provider}
     created.state.billing = FakeBilling()
     created.state.key_cache = KeyCache(fakeredis.FakeRedis(decode_responses=True))
     return created
-
-
-@pytest.fixture
-def client(app: Any) -> TestClient:
-    return TestClient(app)
-
-
-def _login(client: TestClient) -> None:
-    response = client.get("/auth/login/google", follow_redirects=False)
-    assert response.status_code == 303
-    response = client.get(
-        "/auth/callback/google?code=x&state=y", follow_redirects=False
-    )
-    assert response.status_code == 303
-    assert response.headers["location"] == "/dashboard"
-
-
-def _csrf(client: TestClient) -> str:
-    response = client.get("/dashboard")
-    assert response.status_code == 200
-    match = CSRF_RE.search(response.text)
-    assert match is not None
-    return match.group(1)
 
 
 def _activate(app: Any, plan: str = "starter", status: str = "active") -> None:
@@ -274,9 +215,12 @@ def test_protected_route_redirects_to_login(client: TestClient) -> None:
 
 @pytest.mark.parametrize("providers", [("google",), ("github",), ("github", "google")])
 def test_login_page_links_providers(
-    app: Any, client: TestClient, providers: tuple[str, ...]
+    app: Any,
+    client: TestClient,
+    providers: tuple[str, ...],
+    fake_provider: auth.OAuthProvider,
 ) -> None:
-    app.state.oauth_providers = {provider: FakeProvider() for provider in providers}
+    app.state.oauth_providers = {provider: fake_provider for provider in providers}
     response = client.get("/login")
     assert response.status_code == 200
     assert tuple(re.findall(r'href="/auth/login/(\w+)"', response.text)) == providers
@@ -307,9 +251,13 @@ def _assert_dashboard_header(header: str, page: str) -> None:
     assert 'href="/docs">API docs</a>' in footer
 
 
-def test_signed_in_header_tracks_the_current_page(client: TestClient) -> None:
-    _login(client)
-    token = _csrf(client)
+def test_signed_in_header_tracks_the_current_page(
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
+    token = csrf_token(client)
     github_link = 'href="https://github.com/TeneqConsulting/BlitzID"'
     for path in ("/", "/dashboard", "/privacy", "/missing"):
         response = client.get(path)
@@ -324,8 +272,10 @@ def test_signed_in_header_tracks_the_current_page(client: TestClient) -> None:
             assert github_link not in header
 
 
-def test_docs_page_omits_site_navigation_when_signed_in(client: TestClient) -> None:
-    _login(client)
+def test_docs_page_omits_site_navigation_when_signed_in(
+    client: TestClient, sign_in: Callable[[TestClient], None]
+) -> None:
+    sign_in(client)
     docs = client.get("/docs")
     assert docs.status_code == 200
     assert "/static/scalar.js" in docs.text
@@ -335,9 +285,13 @@ def test_docs_page_omits_site_navigation_when_signed_in(client: TestClient) -> N
     assert "hideTestRequestButton: true" in client.get("/static/docs.js").text
 
 
-def test_signed_in_entry_points_logout(client: TestClient) -> None:
-    _login(client)
-    token = _csrf(client)
+def test_signed_in_entry_points_logout(
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
+    token = csrf_token(client)
     assert 'href="/dashboard">Open dashboard</a>' in client.get("/").text
     login = client.get("/login", follow_redirects=False)
     assert login.headers["location"] == "/dashboard"
@@ -347,9 +301,9 @@ def test_signed_in_entry_points_logout(client: TestClient) -> None:
 
 
 def test_stale_session_does_not_redirect_to_dashboard(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     with app.state.db.session_factory() as db:
         db.delete(db.scalars(select(Membership)).one())
         db.commit()
@@ -384,8 +338,10 @@ def _assert_oauth_dashboard(text: str) -> None:
     assert "100 left" in text
 
 
-def test_oauth_callback_creates_one_user_and_org(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_oauth_callback_creates_one_user_and_org(
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
+) -> None:
+    sign_in(client)
     dashboard = client.get("/dashboard")
     assert dashboard.status_code == 200
     _assert_oauth_dashboard(dashboard.text)
@@ -410,8 +366,13 @@ def _assert_paid_compare(text: str) -> None:
     assert "Upgrade to Pro" in text
 
 
-def test_new_accounts_start_on_the_free_plan(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_new_accounts_start_on_the_free_plan(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
     dashboard = client.get("/dashboard")
     assert dashboard.status_code == 200
     _assert_free_plan_compare(dashboard.text)
@@ -419,7 +380,7 @@ def test_new_accounts_start_on_the_free_plan(app: Any, client: TestClient) -> No
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).one()
         assert (org.plan, org.subscription_status) == ("free", "free")
-    token = _csrf(client)
+    token = csrf_token(client)
     created = client.post(
         "/dashboard/keys",
         data={"name": "Prod", "csrf_token": token},
@@ -452,11 +413,16 @@ def test_oauth_failure_redirects_with_error(
     assert response.headers["location"] == expected
 
 
-def test_logout_requires_csrf_and_clears_session(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_logout_requires_csrf_and_clears_session(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
     missing = client.post("/auth/logout", follow_redirects=False)
     assert missing.status_code == 403
-    token = _csrf(client)
+    token = csrf_token(client)
     response = client.post(
         "/auth/logout", data={"csrf_token": token}, follow_redirects=False
     )
@@ -464,15 +430,20 @@ def test_logout_requires_csrf_and_clears_session(app: Any, client: TestClient) -
     assert client.get("/dashboard", follow_redirects=False).status_code == 303
 
 
-def test_no_plan_blocks_key_creation(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_no_plan_blocks_key_creation(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).one()
         assert org is not None
         org.plan = "none"
         org.subscription_status = "inactive"
         db.commit()
-    token = _csrf(client)
+    token = csrf_token(client)
     response = client.post(
         "/dashboard/keys",
         data={"name": "Prod", "csrf_token": token},
@@ -492,9 +463,12 @@ def _assert_dashboard_plan(dashboard: str, plan: str, keys: str) -> None:
 
 
 def test_canceled_plan_returns_to_free_and_keeps_keys(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="pro")
     app.state.billing = NullBilling()
     with app.state.db.session_factory() as db:
@@ -502,7 +476,7 @@ def test_canceled_plan_returns_to_free_and_keeps_keys(
         assert org is not None
         org.stripe_customer_id = None
         db.commit()
-    token = _csrf(client)
+    token = csrf_token(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
 
     response = client.post(
@@ -527,10 +501,15 @@ def test_canceled_plan_returns_to_free_and_keeps_keys(
     assert "Create key" in dashboard
 
 
-def test_ended_paid_plan_enforces_free_key_limits(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_ended_paid_plan_enforces_free_key_limits(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
     _activate(app, plan="pro")
-    token = _csrf(client)
+    token = csrf_token(client)
     for name in ("First", "Second"):
         created = client.post(
             "/dashboard/keys",
@@ -561,9 +540,12 @@ def test_ended_paid_plan_enforces_free_key_limits(app: Any, client: TestClient) 
 
 
 def test_lapsed_billing_period_suspends_access_until_renewal(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="pro")
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).first()
@@ -571,7 +553,7 @@ def test_lapsed_billing_period_suspends_access_until_renewal(
         org.current_period_end = utcnow() - timedelta(days=2)
         db.commit()
 
-    token = _csrf(client)
+    token = csrf_token(client)
     response = client.post(
         "/dashboard/keys",
         data={"name": "Prod", "csrf_token": token},
@@ -612,7 +594,7 @@ def _create_key_and_get_reveal_url(client: TestClient, token: str) -> str:
         follow_redirects=False,
     )
     assert response.status_code == 303
-    reveal_url = response.headers["location"]
+    reveal_url: str = response.headers["location"]
     assert reveal_url.startswith("/dashboard/keys/revealed?token=")
     return reveal_url
 
@@ -631,10 +613,15 @@ def _assert_revealed_key_page(app: Any, client: TestClient, reveal_url: str) -> 
     return plaintext
 
 
-def test_create_key_shows_plaintext_once(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_create_key_shows_plaintext_once(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
     _activate(app, plan="starter")
-    token = _csrf(client)
+    token = csrf_token(client)
     reveal_url = _create_key_and_get_reveal_url(client, token)
     plaintext = _assert_revealed_key_page(app, client, reveal_url)
     refreshed = client.get(reveal_url, follow_redirects=False)
@@ -646,10 +633,15 @@ def test_create_key_shows_plaintext_once(app: Any, client: TestClient) -> None:
     assert "blz_live_" in dashboard.text
 
 
-def test_create_key_enforces_active_key_limit(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_create_key_enforces_active_key_limit(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
     _activate(app, plan="starter")
-    token = _csrf(client)
+    token = csrf_token(client)
     first = client.post(
         "/dashboard/keys",
         data={"name": "Prod", "csrf_token": token},
@@ -668,15 +660,20 @@ def test_create_key_enforces_active_key_limit(app: Any, client: TestClient) -> N
     assert 'action="/dashboard/keys"' not in dashboard
 
 
-def test_reveal_token_is_required_and_single_use(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_reveal_token_is_required_and_single_use(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
     _activate(app, plan="starter")
     missing = client.get(
         "/dashboard/keys/revealed?token=unknown", follow_redirects=False
     )
     assert missing.status_code == 303
     assert missing.headers["location"] == "/dashboard?error=reveal&at=keys#keys"
-    token = _csrf(client)
+    token = csrf_token(client)
     created = client.post(
         "/dashboard/keys",
         data={"name": "Prod", "csrf_token": token},
@@ -692,11 +689,14 @@ def test_reveal_token_is_required_and_single_use(app: Any, client: TestClient) -
 
 
 def test_dashboard_key_table_usage_accessibility_and_hints(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
-    token = _csrf(client)
+    token = csrf_token(client)
     initial = client.get("/dashboard").text
     assert "(optional)</span></label>" in initial
     assert 'placeholder="Default"' in initial
@@ -724,10 +724,15 @@ def test_dashboard_key_table_usage_accessibility_and_hints(
     assert 'title="2 metered requests"' in dashboard
 
 
-def test_dashboard_shows_endpoint_usage(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_dashboard_shows_endpoint_usage(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
     _activate(app, plan="starter")
-    token = _csrf(client)
+    token = csrf_token(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
     assert "No endpoint requests this month." in client.get("/dashboard").text
     usage_day = utcnow().date()
@@ -776,19 +781,22 @@ def _assert_empty_usage_dashboard(dashboard: str) -> None:
 
 
 def test_dashboard_usage_hides_the_chart_without_requests(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app)
     _assert_empty_usage_dashboard(client.get("/dashboard").text)
 
 
 def test_dashboard_usage_warns_when_the_quota_is_reached(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app)
-    token = _csrf(client)
+    token = csrf_token(client)
     client.post("/dashboard/keys", data={"csrf_token": token})
     with app.state.db.session_factory() as db:
         key = db.scalars(select(ApiKey)).one()
@@ -812,9 +820,9 @@ def test_dashboard_usage_warns_when_the_quota_is_reached(
 
 
 def test_enterprise_dashboard_shows_unlimited_plan_limits(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="enterprise")
     dashboard = client.get("/dashboard")
     assert dashboard.status_code == 200
@@ -902,10 +910,15 @@ def test_expiry_label_shows_the_year_only_across_years() -> None:
     assert expiry_label(next_year, now) == f"{jan} 1, 2027, 12:00 UTC"
 
 
-def test_rotate_and_revoke(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_rotate_and_revoke(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
     _activate(app, plan="starter")
-    token = _csrf(client)
+    token = csrf_token(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
     _assert_key_controls(client.get("/dashboard").text)
     with app.state.db.session_factory() as db:
@@ -937,10 +950,15 @@ def _other_key_id(app: Any, old_id: Any) -> Any:
     return next(k.id for k in keys if k.id != old_id)
 
 
-def test_rotating_key_overlap_copy_and_controls(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_rotating_key_overlap_copy_and_controls(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
     _activate(app, plan="starter")
-    token = _csrf(client)
+    token = csrf_token(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
     with app.state.db.session_factory() as db:
         old_id = db.scalars(select(ApiKey.id)).one()
@@ -964,10 +982,15 @@ def test_rotating_key_overlap_copy_and_controls(app: Any, client: TestClient) ->
     assert second.headers["location"] == "/dashboard?error=reveal&at=keys#keys"
 
 
-def test_rotating_an_inactive_key_is_rejected(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_rotating_an_inactive_key_is_rejected(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
     _activate(app, plan="starter")
-    token = _csrf(client)
+    token = csrf_token(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
     keys = client.get("/dashboard").text
     key_id = re.search(r'href="/dashboard\?revoke=([0-9a-f-]+)#keys"', keys)
@@ -1019,11 +1042,14 @@ def _assert_export_payload(payload: Any, text: str) -> None:
 
 
 def test_account_export_downloads_everything_but_secrets(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
-    token = _csrf(client)
+    token = csrf_token(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
     response = client.get("/dashboard/export")
     assert response.status_code == 200
@@ -1041,9 +1067,14 @@ def _assert_account_deleted(app: Any) -> None:
         assert all(db.scalars(select(model)).first() is None for model in models)
 
 
-def test_delete_account_flow(app: Any, client: TestClient) -> None:
-    _login(client)
-    token = _csrf(client)
+def test_delete_account_flow(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
+    token = csrf_token(client)
     confirm = client.get("/dashboard", params={"delete": "1"})
     assert 'id="delete-account"' in confirm.text
     assert 'action="/dashboard/delete"' in confirm.text
@@ -1063,11 +1094,14 @@ def test_delete_account_flow(app: Any, client: TestClient) -> None:
 
 
 def test_delete_account_is_blocked_by_an_active_plan(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
-    token = _csrf(client)
+    token = csrf_token(client)
     response = client.post(
         "/dashboard/delete", data={"csrf_token": token}, follow_redirects=False
     )
@@ -1082,11 +1116,14 @@ def test_delete_account_is_blocked_by_an_active_plan(
 
 
 def test_delete_account_is_blocked_by_an_enterprise_plan(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="enterprise")
-    token = _csrf(client)
+    token = csrf_token(client)
     response = client.post(
         "/dashboard/delete", data={"csrf_token": token}, follow_redirects=False
     )
@@ -1102,16 +1139,19 @@ def test_delete_account_is_blocked_by_an_enterprise_plan(
 
 
 def test_delete_account_is_allowed_when_the_plan_is_already_ending(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).first()
         assert org is not None
         org.cancel_at = utcnow() + timedelta(days=10)
         db.commit()
-    token = _csrf(client)
+    token = csrf_token(client)
     response = client.post(
         "/dashboard/delete", data={"csrf_token": token}, follow_redirects=False
     )
@@ -1132,9 +1172,12 @@ def _assert_delete_members_block(client: TestClient) -> None:
 
 
 def test_delete_account_is_blocked_by_other_members(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).first()
         assert org is not None
@@ -1143,7 +1186,7 @@ def test_delete_account_is_blocked_by_other_members(
         db.flush()
         db.add(Membership(org_id=org.id, user_id=teammate.id, role="member"))
         db.commit()
-    token = _csrf(client)
+    token = csrf_token(client)
     response = client.post(
         "/dashboard/delete", data={"csrf_token": token}, follow_redirects=False
     )
@@ -1156,9 +1199,12 @@ def test_delete_account_is_blocked_by_other_members(
 
 
 def test_delete_account_leaves_shared_organizations(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).first()
         assert org is not None
@@ -1169,7 +1215,7 @@ def test_delete_account_leaves_shared_organizations(
         teammate_id = teammate.id
         db.add(Membership(org_id=org.id, user_id=teammate.id, role="owner"))
         db.commit()
-    token = _csrf(client)
+    token = csrf_token(client)
     response = client.post(
         "/dashboard/delete", data={"csrf_token": token}, follow_redirects=False
     )
@@ -1183,9 +1229,12 @@ def test_delete_account_leaves_shared_organizations(
 
 
 def test_delete_account_keeps_shared_organization_keys(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     with app.state.db.session_factory() as db:
         dev = db.scalar(select(User).where(User.email == "dev@example.com"))
         assert dev is not None
@@ -1208,7 +1257,7 @@ def test_delete_account_keeps_shared_organization_keys(
         db.commit()
         shared_id = shared.id
         teammate_id = teammate.id
-    token = _csrf(client)
+    token = csrf_token(client)
     response = client.post(
         "/dashboard/delete", data={"csrf_token": token}, follow_redirects=False
     )
@@ -1219,16 +1268,23 @@ def test_delete_account_keeps_shared_organization_keys(
         assert key.created_by == teammate_id
 
 
-def test_missing_csrf_is_rejected(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_missing_csrf_is_rejected(
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
+) -> None:
+    sign_in(client)
     _activate(app)
     response = client.post("/dashboard/keys", data={"name": "Prod"})
     assert response.status_code == 403
 
 
-def test_checkout_and_portal(app: Any, client: TestClient) -> None:
-    _login(client)
-    token = _csrf(client)
+def test_checkout_and_portal(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
+    token = csrf_token(client)
     checkout = client.post(
         "/billing/checkout",
         data={"plan": "pro", "csrf_token": token},
@@ -1255,8 +1311,10 @@ def test_checkout_and_portal(app: Any, client: TestClient) -> None:
     )
 
 
-def test_legacy_billing_return_waits_for_checkout_sync(client: TestClient) -> None:
-    _login(client)
+def test_legacy_billing_return_waits_for_checkout_sync(
+    client: TestClient, sign_in: Callable[[TestClient], None]
+) -> None:
+    sign_in(client)
     redirect = client.get("/billing?checkout=success", follow_redirects=False)
     assert redirect.status_code == 303
     assert redirect.headers["location"] == "/dashboard?checkout=success"
@@ -1267,9 +1325,9 @@ def test_legacy_billing_return_waits_for_checkout_sync(client: TestClient) -> No
 
 
 def test_lapsed_plan_waiting_for_new_checkout_stays_in_confirmation(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).one()
@@ -1282,8 +1340,10 @@ def test_lapsed_plan_waiting_for_new_checkout_stays_in_confirmation(
     assert 'action="/billing/checkout"' not in dashboard
 
 
-def test_compare_plans_lists_only_upgrade_targets(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_compare_plans_lists_only_upgrade_targets(
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
+) -> None:
+    sign_in(client)
     _activate(app)
     dashboard = client.get("/dashboard")
     compare_link = 'href="/dashboard?plans=1#plan-options">Change plan</a>'
@@ -1298,11 +1358,14 @@ def test_compare_plans_lists_only_upgrade_targets(app: Any, client: TestClient) 
 
 
 def test_plan_switch_uses_stripe_instead_of_checkout(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app)
-    token = _csrf(client)
+    token = csrf_token(client)
     assert client.post("/billing/change-plan", data={"plan": "pro"}).status_code == 403
     checkout = client.post(
         "/billing/checkout",
@@ -1333,11 +1396,16 @@ def test_plan_switch_uses_stripe_instead_of_checkout(
         assert db.scalars(select(Organization.plan)).one() == "starter"
 
 
-def test_cancel_requires_an_active_subscription(app: Any, client: TestClient) -> None:
+def test_cancel_requires_an_active_subscription(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
     anonymous = client.post("/billing/cancel", follow_redirects=False)
     assert anonymous.headers["location"] == "/login"
-    _login(client)
-    token = _csrf(client)
+    sign_in(client)
+    token = csrf_token(client)
     unplanned = client.post(
         "/billing/cancel", data={"csrf_token": token}, follow_redirects=False
     )
@@ -1345,10 +1413,13 @@ def test_cancel_requires_an_active_subscription(app: Any, client: TestClient) ->
 
 
 def test_cancel_plan_opens_stripe_confirmation_without_disabling_access(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
-    token = _csrf(client)
+    sign_in(client)
+    token = csrf_token(client)
     _activate(app)
     dashboard = client.get("/dashboard").text
     assert (
@@ -1378,14 +1449,19 @@ def test_cancel_plan_opens_stripe_confirmation_without_disabling_access(
 
 
 def test_cancel_plan_handles_stripe_portal_unavailability(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app)
-    app.state.billing.create_cancellation = Mock(
-        side_effect=stripe.InvalidRequestError("Cancellation disabled", None)
+    exc = stripe.InvalidRequestError(  # type: ignore[no-untyped-call]  # untyped SDK
+        "Cancellation disabled",
+        None,
     )
-    response = client.post("/billing/cancel", data={"csrf_token": _csrf(client)})
+    app.state.billing.create_cancellation = Mock(side_effect=exc)
+    response = client.post("/billing/cancel", data={"csrf_token": csrf_token(client)})
     assert "Could not open Stripe cancellation. Try Manage billing" in response.text
     assert 'id="usage-title"' in response.text
 
@@ -1435,21 +1511,23 @@ def test_stripe_checkout_collects_company_invoice_details(
 def test_stripe_find_open_checkout_reuses_same_plan_and_replaces_other(
     app: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sessions = stripe.ListObject.construct_from(
-        {
-            "object": "list",
-            "data": [
-                {
-                    "id": "cs_open",
-                    "object": "checkout.session",
-                    "client_reference_id": "org_test",
-                    "metadata": {"plan": "pro"},
-                    "url": "https://checkout.test/open",
-                }
-            ],
-            "has_more": False,
-        },
-        "sk_test_fake",
+    sessions: stripe.ListObject[stripe.checkout.Session] = (
+        stripe.ListObject.construct_from(
+            {
+                "object": "list",
+                "data": [
+                    {
+                        "id": "cs_open",
+                        "object": "checkout.session",
+                        "client_reference_id": "org_test",
+                        "metadata": {"plan": "pro"},
+                        "url": "https://checkout.test/open",
+                    }
+                ],
+                "has_more": False,
+            },
+            "sk_test_fake",
+        )
     )
     list_sessions = Mock(return_value=sessions)
     expired: list[str] = []
@@ -1474,7 +1552,13 @@ def test_stripe_find_open_checkout_reuses_same_plan_and_replaces_other(
 
 @pytest.mark.parametrize(
     ("status", "expected"),
-    [("active", True), ("past_due", True), ("canceled", False)],
+    [
+        ("active", True),
+        ("past_due", True),
+        ("incomplete", True),
+        ("canceled", False),
+        ("incomplete_expired", False),
+    ],
 )
 def test_stripe_has_live_subscription(
     app: Any,
@@ -1558,10 +1642,73 @@ def test_stripe_cancellation_ignores_closed_subscription_leftovers(
     assert flow["subscription"] == "sub_live"
 
 
+def test_stripe_cancellation_targets_incomplete_subscription(
+    app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscription = {"id": "sub_incomplete", "status": "incomplete"}
+    subscriptions = SimpleNamespace(data=[subscription], has_more=False)
+    portal = Mock(
+        return_value={"url": "https://billing.stripe.com/confirm-cancellation"}
+    )
+    monkeypatch.setattr(stripe, "api_key", None)
+    monkeypatch.setattr(stripe.Subscription, "list", Mock(return_value=subscriptions))
+    monkeypatch.setattr(stripe.billing_portal.Session, "create", portal)
+    billing = StripeBilling(
+        replace(app.state.settings, stripe_secret_key="sk_test_fake")
+    )
+
+    assert (
+        billing.create_cancellation("cus_test", "https://blitzid.io/dashboard")
+        == portal.return_value["url"]
+    )
+    flow = portal.call_args.kwargs["flow_data"]["subscription_cancel"]
+    assert flow["subscription"] == "sub_incomplete"
+
+
+def test_stripe_cancel_customer_billing_cancels_incomplete_subscription(
+    app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deleted: list[str] = []
+
+    class FakeSubscription:
+        @staticmethod
+        def list(**_: Any) -> SimpleNamespace:
+            return SimpleNamespace(
+                auto_paging_iter=lambda: iter(
+                    [
+                        {"id": "sub_incomplete", "status": "incomplete"},
+                        {"id": "sub_canceled", "status": "canceled"},
+                        {"id": "sub_expired", "status": "incomplete_expired"},
+                    ]
+                )
+            )
+
+        def __init__(self, subscription_id: str) -> None:
+            self.subscription_id = subscription_id
+
+        def delete(self) -> None:
+            deleted.append(self.subscription_id)
+
+    monkeypatch.setattr(stripe, "api_key", None)
+    monkeypatch.setattr(stripe, "Subscription", FakeSubscription)
+    monkeypatch.setattr(
+        stripe.checkout.Session,
+        "list",
+        Mock(return_value=SimpleNamespace(auto_paging_iter=lambda: iter([]))),
+    )
+    billing = StripeBilling(
+        replace(app.state.settings, stripe_secret_key="sk_test_fake")
+    )
+
+    billing.cancel_customer_billing("cus_test")
+
+    assert deleted == ["sub_incomplete"]
+
+
 def test_stripe_plan_change_confirms_a_matching_subscription_item(
     app: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    item = {"id": "si_test", "price": {"id": "price_starter"}}
+    item: dict[str, Any] = {"id": "si_test", "price": {"id": "price_starter"}}
     subscription = {
         "id": "sub_test",
         "status": "active",
@@ -1641,8 +1788,10 @@ def test_stripe_plan_change_accepts_a_legacy_price_for_current_plan(
     )
 
 
-def test_past_due_account_shows_payment_recovery(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_past_due_account_shows_payment_recovery(
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
+) -> None:
+    sign_in(client)
     _activate(app, status="past_due")
     response = client.get("/dashboard?plans=1")
     assert 'class="status status--warning">past due</span>' in response.text
@@ -1656,11 +1805,14 @@ def test_past_due_account_shows_payment_recovery(app: Any, client: TestClient) -
 
 
 def test_plan_selection_activates_locally_without_stripe(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
     app.state.billing = NullBilling()
-    _login(client)
-    token = _csrf(client)
+    sign_in(client)
+    token = csrf_token(client)
     checkout = client.post(
         "/billing/checkout",
         data={"plan": "starter", "csrf_token": token},
@@ -1676,11 +1828,16 @@ def test_plan_selection_activates_locally_without_stripe(
         assert org.stripe_customer_id is None
 
 
-def test_local_billing_requires_explicit_opt_in(app: Any, client: TestClient) -> None:
+def test_local_billing_requires_explicit_opt_in(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
     app.state.billing = NullBilling()
     app.state.settings = replace(app.state.settings, local_billing=False)
-    _login(client)
-    token = _csrf(client)
+    sign_in(client)
+    token = csrf_token(client)
     checkout = client.post(
         "/billing/checkout",
         data={"plan": "starter", "csrf_token": token},
@@ -1720,11 +1877,14 @@ def _assert_plan_switched_in_db(app: Any, target: str, period_end: Any) -> None:
 
 
 def test_local_plan_switch_keeps_billing_period_and_existing_keys(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
     app.state.billing = NullBilling()
-    _login(client)
-    token = _csrf(client)
+    sign_in(client)
+    token = csrf_token(client)
     client.post("/billing/checkout", data={"plan": "pro", "csrf_token": token})
     for name in ("Production", "Staging"):
         created = client.post(
@@ -1784,11 +1944,14 @@ def _assert_preview_canceled(app: Any, canceled: Any) -> None:
 
 
 def test_preview_cancel_requires_confirmation_and_keeps_account_and_keys(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
     app.state.billing = NullBilling()
-    _login(client)
-    data = {"csrf_token": _csrf(client)}
+    sign_in(client)
+    data = {"csrf_token": csrf_token(client)}
     dashboard = client.post("/billing/checkout", data={**data, "plan": "pro"})
     assert 'href="/dashboard?cancel=1#cancel-plan">Cancel plan</a>' in dashboard.text
     assert "Manage billing" not in dashboard.text
@@ -1809,12 +1972,15 @@ def test_preview_cancel_requires_confirmation_and_keeps_account_and_keys(
 
 
 def test_plan_selection_still_fails_without_stripe_in_production(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
     app.state.settings = replace(app.state.settings, environment="production")
     app.state.billing = NullBilling()
-    _login(client)
-    token = _csrf(client)
+    sign_in(client)
+    token = csrf_token(client)
     checkout = client.post(
         "/billing/checkout",
         data={"plan": "starter", "csrf_token": token},
@@ -1824,8 +1990,10 @@ def test_plan_selection_still_fails_without_stripe_in_production(
     assert checkout.headers["location"] == "/dashboard?error=checkout"
 
 
-def test_webhook_activates_and_is_idempotent(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_webhook_activates_and_is_idempotent(
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
+) -> None:
+    sign_in(client)
     org_id = _org_id(app)
     payload = _event(
         "evt_1",
@@ -1930,11 +2098,15 @@ def _assert_deleted_subscription_dashboard(app: Any, client: TestClient) -> None
 
 @pytest.mark.parametrize("flexible", [False, True])
 def test_webhook_syncs_scheduled_cancellation_and_plan_end(
-    app: Any, client: TestClient, flexible: bool
+    app: Any,
+    client: TestClient,
+    flexible: bool,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app)
-    token = _csrf(client)
+    token = csrf_token(client)
     assert client.post("/dashboard/keys", data={"csrf_token": token}).status_code == 200
     end = (utcnow() + timedelta(days=7)).replace(microsecond=0)
     subscription = {
@@ -1977,8 +2149,10 @@ def test_webhook_syncs_scheduled_cancellation_and_plan_end(
     _assert_deleted_subscription_dashboard(app, client)
 
 
-def test_webhook_subscription_and_invoice_updates(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_webhook_subscription_and_invoice_updates(
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
+) -> None:
+    sign_in(client)
     org_id = _org_id(app)
     _activate(app)
     subscription = _event(
@@ -2052,15 +2226,18 @@ def test_webhook_subscription_and_invoice_updates(app: Any, client: TestClient) 
 
 
 def test_checkout_blocks_when_stripe_has_open_checkout_or_subscription(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).one()
         org.stripe_customer_id = "cus_test"
         org.plan = "none"
         db.commit()
-    token = _csrf(client)
+    token = csrf_token(client)
     app.state.billing.open_checkout_url = "https://checkout.stripe.com/existing"
     reused = client.post(
         "/billing/checkout",
@@ -2091,9 +2268,9 @@ def test_checkout_blocks_when_stripe_has_open_checkout_or_subscription(
 
 
 def test_webhook_subscription_uses_fetched_current_state(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     app.state.billing.subscription = SubscriptionSnapshot(
         status="canceled",
@@ -2128,9 +2305,9 @@ def test_webhook_subscription_uses_fetched_current_state(
 
 
 def test_repeated_payment_failures_do_not_extend_grace(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     app.state.billing.subscriptions["sub_test"] = SubscriptionSnapshot(
         status="past_due",
@@ -2163,8 +2340,10 @@ def test_repeated_payment_failures_do_not_extend_grace(
         assert org.grace_until == deadline
 
 
-def test_unknown_price_fails_closed(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_unknown_price_fails_closed(
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
+) -> None:
+    sign_in(client)
     _activate(app, plan="starter")
     app.state.billing.subscription = SubscriptionSnapshot(
         status="active",
@@ -2188,10 +2367,10 @@ def test_unknown_price_fails_closed(app: Any, client: TestClient) -> None:
 
 
 def test_invoice_event_reads_nested_parent_subscription(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
     """Newer Stripe API invoice payloads nest the subscription under parent."""
-    _login(client)
+    sign_in(client)
     _activate(app, plan="pro")
     org_id = _org_id(app)
     with app.state.db.session_factory() as db:
@@ -2290,9 +2469,9 @@ def _seed_analysis_day(
 
 
 def test_dashboard_activity_shows_no_data_without_aggregates(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     dashboard = client.get("/dashboard").text
     assert 'id="activity-title">API activity</h2>' in dashboard
@@ -2349,9 +2528,9 @@ def _assert_activity_footnote(dashboard: str, today: Any) -> None:
 
 
 def test_dashboard_activity_shows_counts_percentages_and_labels(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     today = utcnow().date()
@@ -2377,9 +2556,9 @@ def test_dashboard_activity_shows_counts_percentages_and_labels(
 
 
 def test_dashboard_activity_aggregates_days_and_routes_in_the_window(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     today = utcnow().date()
@@ -2406,9 +2585,9 @@ def test_dashboard_activity_aggregates_days_and_routes_in_the_window(
 
 
 def test_dashboard_activity_is_scoped_to_the_organization(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     today = utcnow().date()
@@ -2428,9 +2607,9 @@ def test_dashboard_activity_is_scoped_to_the_organization(
 
 
 def test_dashboard_activity_does_not_backfill_days_before_collection(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     today = utcnow().date()
@@ -2447,9 +2626,12 @@ def test_dashboard_activity_does_not_backfill_days_before_collection(
 
 @pytest.mark.parametrize("analysis_only", [False, True])
 def test_dashboard_activity_omits_request_rates_without_requests_in_window(
-    app: Any, client: TestClient, analysis_only: bool
+    app: Any,
+    client: TestClient,
+    analysis_only: bool,
+    sign_in: Callable[[TestClient], None],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     today = utcnow().date()
@@ -2468,9 +2650,9 @@ def test_dashboard_activity_omits_request_rates_without_requests_in_window(
 
 
 def test_dashboard_activity_shows_deltas_against_the_previous_window(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     today = utcnow().date()
@@ -2487,9 +2669,9 @@ def test_dashboard_activity_shows_deltas_against_the_previous_window(
 
 
 def test_dashboard_activity_hides_deltas_without_a_baseline(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     _seed_request_day(app, org_id, utcnow().date(), success_2xx=5)
@@ -2499,9 +2681,9 @@ def test_dashboard_activity_hides_deltas_without_a_baseline(
 
 
 def test_dashboard_activity_shows_accepted_and_in_flight_separately(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     today = utcnow().date()
@@ -2517,9 +2699,9 @@ def test_dashboard_activity_shows_accepted_and_in_flight_separately(
 
 
 def test_dashboard_activity_callouts_flag_limits_and_service_errors(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     _seed_request_day(
@@ -2538,9 +2720,9 @@ def test_dashboard_activity_callouts_flag_limits_and_service_errors(
 
 
 def test_dashboard_activity_callouts_flag_doubled_error_rate(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     today = utcnow().date()
@@ -2553,11 +2735,14 @@ def test_dashboard_activity_callouts_flag_doubled_error_rate(
 
 
 def test_dashboard_shows_actual_usage_without_projection(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
-    token = _csrf(client)
+    token = csrf_token(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
     org_id = _org_id(app)
     today = utcnow().date()
@@ -2575,7 +2760,10 @@ def test_dashboard_shows_actual_usage_without_projection(
         db.commit()
     _seed_request_day(app, org_id, today, success_2xx=3)
     dashboard = client.get("/dashboard").text
-    quota = limits_for("starter").request_quota
+    starter = limits_for("starter")
+    assert starter is not None
+    quota = starter.request_quota
+    assert quota is not None
     assert (
         "Metered requests are the successful calls that count toward your quota"
         in dashboard
@@ -2617,11 +2805,14 @@ def _api_key_groups(app: Any) -> tuple[list[Any], list[Any]]:
 
 
 def test_rotating_multiple_keys_allowed_at_plan_limit(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="pro")
-    token = _csrf(client)
+    token = csrf_token(client)
     for index in range(5):
         created = client.post(
             "/dashboard/keys",
@@ -2730,10 +2921,10 @@ def _complete_checkout(
 
 
 def test_late_deleted_event_for_a_replaced_subscription_is_ignored(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
     """B1: a stale `deleted` must not downgrade a reactivated org."""
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     app.state.billing.subscriptions["sub_new"] = SubscriptionSnapshot(
@@ -2763,10 +2954,10 @@ def test_late_deleted_event_for_a_replaced_subscription_is_ignored(
 
 
 def test_late_updated_event_for_a_replaced_subscription_is_ignored(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
     """B1: a stale `updated` must not overwrite the current plan."""
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     app.state.billing.subscriptions["sub_new"] = SubscriptionSnapshot(
@@ -2805,10 +2996,10 @@ def test_late_updated_event_for_a_replaced_subscription_is_ignored(
 
 
 def test_deleted_event_for_the_current_subscription_still_downgrades(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
     """B1: the guard must not block events for the live subscription."""
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     assert _complete_checkout(client, org_id, "sub_live", "evt_live").status_code == 200
@@ -2826,10 +3017,10 @@ def test_deleted_event_for_the_current_subscription_still_downgrades(
 
 
 def test_invoice_events_for_a_replaced_subscription_are_ignored(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
     """B1: grace state only follows invoices of the current subscription."""
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     assert _complete_checkout(client, org_id, "sub_new", "evt_new").status_code == 200
@@ -2874,10 +3065,10 @@ def test_invoice_events_for_a_replaced_subscription_are_ignored(
 
 
 def test_stale_checkout_completion_cannot_replace_a_live_subscription(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
     """An old completed checkout must not overwrite a newer live subscription."""
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     app.state.billing.subscriptions["sub_new"] = SubscriptionSnapshot(
@@ -2896,6 +3087,7 @@ def test_stale_checkout_completion_cannot_replace_a_live_subscription(
 
     stale = _complete_checkout(client, org_id, "sub_old", "evt_old_checkout")
     assert stale.status_code == 200
+    assert app.state.billing.canceled_subscriptions == []
     with app.state.db.session_factory() as db:
         org = db.get(Organization, org_id)
         assert org is not None
@@ -2903,11 +3095,111 @@ def test_stale_checkout_completion_cannot_replace_a_live_subscription(
         assert org.stripe_subscription_id == "sub_new"
 
 
+@pytest.mark.parametrize("stale_status", ("active", "incomplete"))
+def test_stale_checkout_completion_cancels_open_stale_subscription(
+    app: Any,
+    client: TestClient,
+    stale_status: str,
+    sign_in: Callable[[TestClient], None],
+) -> None:
+    sign_in(client)
+    _activate(app, plan="starter")
+    org_id = _org_id(app)
+    app.state.billing.subscriptions["sub_new"] = SubscriptionSnapshot(
+        status="active",
+        price_id="price_pro",
+        current_period_end=datetime.now(UTC) + timedelta(days=30),
+        customer_id="cus_test",
+    )
+    assert _complete_checkout(client, org_id, "sub_new", "evt_new").status_code == 200
+    app.state.billing.subscriptions["sub_old"] = SubscriptionSnapshot(
+        status=stale_status,
+        price_id="price_starter",
+        current_period_end=datetime.now(UTC) - timedelta(days=1),
+        customer_id="cus_other",
+    )
+
+    stale = _post_event(
+        client,
+        _event(
+            "evt_stale_checkout",
+            "checkout.session.completed",
+            {
+                "client_reference_id": str(org_id),
+                "customer": "cus_other",
+                "subscription": "sub_old",
+            },
+        ),
+    )
+    assert stale.status_code == 200
+    assert app.state.billing.canceled_subscriptions == ["sub_old"]
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        assert (org.plan, org.subscription_status) == ("pro", "active")
+        assert org.stripe_subscription_id == "sub_new"
+        assert org.stripe_customer_id == "cus_test"
+
+
+def test_incomplete_stored_subscription_blocks_checkout_replacement(
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
+) -> None:
+    sign_in(client)
+    _activate(app, plan="starter")
+    org_id = _org_id(app)
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        org.stripe_subscription_id = "sub_incomplete"
+        db.commit()
+    app.state.billing.subscriptions["sub_incomplete"] = SubscriptionSnapshot(
+        status="incomplete",
+        price_id="price_starter",
+        current_period_end=datetime.now(UTC) + timedelta(days=30),
+        customer_id="cus_test",
+    )
+    app.state.billing.subscriptions["sub_new"] = SubscriptionSnapshot(
+        status="active",
+        price_id="price_pro",
+        current_period_end=datetime.now(UTC) + timedelta(days=30),
+        customer_id="cus_test",
+    )
+
+    assert (
+        _complete_checkout(client, org_id, "sub_new", "evt_replace").status_code == 200
+    )
+    assert app.state.billing.canceled_subscriptions == ["sub_new"]
+    with app.state.db.session_factory() as db:
+        org = db.get(Organization, org_id)
+        assert org is not None
+        assert (org.plan, org.subscription_status) == ("starter", "active")
+        assert org.stripe_subscription_id == "sub_incomplete"
+
+
+def test_incomplete_subscription_blocks_new_checkout(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
+    _activate(app, plan="pro", status="incomplete")
+    token = csrf_token(client)
+    response = client.post(
+        "/billing/checkout",
+        data={"plan": "pro", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/dashboard?error=already"
+    assert app.state.billing.checkout_args is None
+
+
 def test_checkout_replaces_a_closed_stored_subscription(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
     """Re-purchasing after the stored subscription ended still adopts the new one."""
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     with app.state.db.session_factory() as db:
@@ -2956,9 +3248,9 @@ def test_checkout_completion_without_usable_org_cancels_orphaned_subscription(
 
 
 def test_paused_subscription_serves_free_floor_on_dashboard(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="pro")
     app.state.billing.subscriptions["sub_paused"] = SubscriptionSnapshot(
         status="paused",
@@ -2987,10 +3279,10 @@ def test_paused_subscription_serves_free_floor_on_dashboard(
 
 
 def test_out_of_order_payment_failure_does_not_resurrect_unpaid_access(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
     """A delayed invoice failure must not re-grant paid access after unpaid."""
-    _login(client)
+    sign_in(client)
     _activate(app, plan="pro")
     org_id = _org_id(app)
     with app.state.db.session_factory() as db:
@@ -3025,10 +3317,10 @@ def test_out_of_order_payment_failure_does_not_resurrect_unpaid_access(
 
 
 def test_late_payment_failure_after_recovery_keeps_active_state(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
     """A stale invoice failure must not re-arm grace on a recovered subscription."""
-    _login(client)
+    sign_in(client)
     _activate(app, plan="pro")
     org_id = _org_id(app)
     with app.state.db.session_factory() as db:
@@ -3061,10 +3353,13 @@ def test_late_payment_failure_after_recovery_keeps_active_state(
 
 
 def test_webhook_reactivation_of_the_same_plan_resets_the_budget(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
     """B2: re-purchasing the same plan must open a fresh quota budget."""
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     org_id = _org_id(app)
     with app.state.db.session_factory() as db:
@@ -3072,7 +3367,7 @@ def test_webhook_reactivation_of_the_same_plan_resets_the_budget(
         assert org is not None
         org.cancel_at = utcnow() - timedelta(days=1)
         db.commit()
-    token = _csrf(client)
+    token = csrf_token(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
     with app.state.db.session_factory() as db:
         key = db.scalars(select(ApiKey)).one()
@@ -3104,12 +3399,15 @@ def test_webhook_reactivation_of_the_same_plan_resets_the_budget(
 
 
 def test_local_reactivation_of_the_same_plan_resets_the_budget(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
     """B2: the local checkout path must also reopen the budget."""
     app.state.billing = NullBilling()
-    _login(client)
-    token = _csrf(client)
+    sign_in(client)
+    token = csrf_token(client)
     client.post("/billing/checkout", data={"plan": "starter", "csrf_token": token})
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).one()
@@ -3141,10 +3439,13 @@ def test_local_reactivation_of_the_same_plan_resets_the_budget(
 
 
 def test_unpaid_subscription_shows_payment_recovery(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
     """B4: unpaid keeps the paid plan, blocks checkout, offers recovery."""
-    _login(client)
+    sign_in(client)
     _activate(app, plan="pro")
     app.state.billing.subscription = SubscriptionSnapshot(
         status="unpaid",
@@ -3175,7 +3476,7 @@ def test_unpaid_subscription_shows_payment_recovery(
     assert ">Manage billing</button>" in dashboard
     assert 'action="/billing/cancel"' in dashboard
 
-    token = _csrf(client)
+    token = csrf_token(client)
     checkout = client.post(
         "/billing/checkout",
         data={"plan": "pro", "csrf_token": token},
@@ -3185,16 +3486,19 @@ def test_unpaid_subscription_shows_payment_recovery(
 
 
 def test_delete_account_cancels_stripe_billing_first(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
     """B3: deletion cancels live Stripe billing for the deleted org."""
-    _login(client)
+    sign_in(client)
     _activate(app)
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).one()
         org.subscription_status = "free"
         db.commit()
-    token = _csrf(client)
+    token = csrf_token(client)
     response = client.post(
         "/dashboard/delete", data={"csrf_token": token}, follow_redirects=False
     )
@@ -3204,10 +3508,15 @@ def test_delete_account_cancels_stripe_billing_first(
     _assert_account_deleted(app)
 
 
-def test_delete_account_unregisters_key_prefixes(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_delete_account_unregisters_key_prefixes(
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    sign_in(client)
     _activate(app)
-    token = _csrf(client)
+    token = csrf_token(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
     with app.state.db.session_factory() as db:
         key = db.scalars(select(ApiKey)).one()
@@ -3227,17 +3536,20 @@ def test_delete_account_unregisters_key_prefixes(app: Any, client: TestClient) -
 
 
 def test_delete_account_is_blocked_when_stripe_cleanup_fails(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
     """B3: a Stripe failure must not orphan a live subscription."""
-    _login(client)
+    sign_in(client)
     _activate(app)
     app.state.billing.cleanup_error = BillingError("Stripe is unreachable")
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).one()
         org.subscription_status = "free"
         db.commit()
-    token = _csrf(client)
+    token = csrf_token(client)
     response = client.post(
         "/dashboard/delete", data={"csrf_token": token}, follow_redirects=False
     )
@@ -3252,10 +3564,10 @@ def test_delete_account_is_blocked_when_stripe_cleanup_fails(
 
 
 def test_webhook_cancels_orphaned_checkout_subscription(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
     """B3: a completed checkout for a deleted org cancels the subscription."""
-    _login(client)
+    sign_in(client)
     orphan_org = str(uuid.uuid4())
     response = _post_event(
         client,
@@ -3277,10 +3589,10 @@ def test_webhook_cancels_orphaned_checkout_subscription(
 
 
 def test_orphan_cancellation_failure_is_retried_by_stripe(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
     """B3: a failed orphan cancel must not be marked processed."""
-    _login(client)
+    sign_in(client)
     payload = _event(
         "evt_orphan_retry",
         "checkout.session.completed",
@@ -3304,11 +3616,14 @@ def test_orphan_cancellation_failure_is_retried_by_stripe(
 
 
 def test_key_lifecycle_updates_the_known_prefix_set(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
-    token = _csrf(client)
+    token = csrf_token(client)
     redis_client = app.state.key_cache._client
     assert redis_client is not None
     created = client.post(
@@ -3444,11 +3759,14 @@ def _assert_handoff_page(page: Any) -> None:
 
 
 def test_first_key_flow_is_primary_and_reveal_keeps_quickstart(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _assert_first_use_dashboard(client.get("/dashboard").text)
-    token = _csrf(client)
+    token = csrf_token(client)
     response = client.post(
         "/dashboard/keys",
         data={"name": "First key", "csrf_token": token},
@@ -3491,9 +3809,9 @@ def test_paid_plan_intent_survives_oauth_and_waits_for_confirmation(
 
 
 def test_current_paid_plan_does_not_prompt_another_purchase(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="pro")
     page = client.get("/dashboard?plans=1&plan=pro").text
     assert "Pro selected." not in page
@@ -3502,11 +3820,14 @@ def test_current_paid_plan_does_not_prompt_another_purchase(
 
 
 def test_quota_display_after_plan_change_keeps_month_history(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="pro")
-    token = _csrf(client)
+    token = csrf_token(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
     today = utcnow().date()
     with app.state.db.session_factory() as db:
@@ -3528,12 +3849,15 @@ def test_quota_display_after_plan_change_keeps_month_history(
 
 
 def test_expired_plan_counts_usage_on_the_cancellation_day(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
     """Free-floor usage on the expiry date must count toward the Free quota."""
-    _login(client)
+    sign_in(client)
     _activate(app, plan="pro")
-    token = _csrf(client)
+    token = csrf_token(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
     today = utcnow().date()
     with app.state.db.session_factory() as db:
@@ -3556,8 +3880,10 @@ def test_expired_plan_counts_usage_on_the_cancellation_day(
     assert "60 left" in dashboard
 
 
-def test_grace_deadline_and_free_fallback_copy(app: Any, client: TestClient) -> None:
-    _login(client)
+def test_grace_deadline_and_free_fallback_copy(
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
+) -> None:
+    sign_in(client)
     _activate(app, status="past_due")
     deadline = (utcnow() + timedelta(hours=36)).replace(microsecond=0)
     with app.state.db.session_factory() as db:
@@ -3581,7 +3907,7 @@ def test_grace_deadline_and_free_fallback_copy(app: Any, client: TestClient) -> 
 
 
 def test_terms_version_is_presented_and_prior_acceptance_not_overwritten(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
     login_page = client.get("/login")
     assert (
@@ -3593,7 +3919,7 @@ def test_terms_version_is_presented_and_prior_acceptance_not_overwritten(
     assert f"Version {auth.TERMS_VERSION}" in terms_page.text
     assert auth.TERMS_UPDATED in terms_page.text
 
-    _login(client)
+    sign_in(client)
     accepted_at, version = _user_terms(app)
     assert accepted_at is not None and version == auth.TERMS_VERSION
 
@@ -3607,16 +3933,19 @@ def test_terms_version_is_presented_and_prior_acceptance_not_overwritten(
 
 
 def test_billing_handoff_rejects_external_urls_and_is_single_use(
-    app: Any, client: TestClient
+    app: Any,
+    client: TestClient,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
 ) -> None:
-    _login(client)
+    sign_in(client)
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).one()
         assert org is not None
         org.stripe_customer_id = "cus_test"
         org.plan = "none"
         db.commit()
-    token = _csrf(client)
+    token = csrf_token(client)
     app.state.billing.open_checkout_url = "https://evil.example/steal"
     rejected = client.post(
         "/billing/checkout",
@@ -3644,9 +3973,9 @@ _BILLING_ACTIONS = ("/billing/change-plan", "/billing/checkout", "/billing/cance
 
 
 def test_billing_return_pending_states_hide_duplicate_actions(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     pending = client.get(
         "/dashboard", params={"billing": "plan-syncing", "target": "pro"}
@@ -3666,9 +3995,9 @@ def test_billing_return_pending_states_hide_duplicate_actions(
 
 
 def test_billing_return_confirmed_and_scheduled_states(
-    app: Any, client: TestClient
+    app: Any, client: TestClient, sign_in: Callable[[TestClient], None]
 ) -> None:
-    _login(client)
+    sign_in(client)
     _activate(app, plan="starter")
     with app.state.db.session_factory() as db:
         org = db.scalars(select(Organization)).one()

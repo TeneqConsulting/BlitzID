@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from itertools import product
 from pathlib import Path
 from types import ModuleType
@@ -17,6 +17,7 @@ from typing import Any, ClassVar
 
 import fakeredis
 import pytest
+import redis
 from fastapi.testclient import TestClient
 from test_api import MemoryJobStore, _stub_engines, _tiny_image_bytes
 
@@ -359,6 +360,51 @@ def test_lookup_flood_is_rate_limited(
     assert exc.value.code == "auth_rate_limited"
     assert exc.value.status_code == 429
     assert exc.value.message == "Too many authentication attempts."
+
+
+class _CrashingIncrRedis:
+    """Delegates to Redis but drops the link after a direct INCR."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def incr(self, name: str) -> int:
+        self._inner.incr(name)
+        raise redis.ConnectionError("connection lost")
+
+
+def test_lookup_counter_expiry_is_set_atomically() -> None:
+    inner = fakeredis.FakeRedis(decode_responses=True)
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = _CrashingIncrRedis(inner)
+    resolver._lookup_limit_per_minute = 10
+    now = datetime(2027, 1, 1, 0, 0, 30, tzinfo=UTC)
+    resolver._allow_lookup(now)
+    key = f"authlookup:{int(now.timestamp()) // 60}"
+    assert int(inner.get(key)) == 1
+    assert int(inner.ttl(key)) > 0
+
+
+def test_rate_counter_expiry_is_set_atomically() -> None:
+    inner = fakeredis.FakeRedis(decode_responses=True)
+    resolver = object.__new__(_auth.PostgresApiAuth)
+    resolver._redis = _CrashingIncrRedis(inner)
+    now = datetime(2027, 1, 1, 0, 0, 30, tzinfo=UTC)
+    resolver._enforce_limits({"key_id": "key-1", "org_id": "org-1"}, None, 10, now)
+    minute = int(now.timestamp()) // 60
+    key = f"rl:org-1:{minute}"
+    assert int(inner.get(key)) == 1
+    assert int(inner.ttl(key)) > 0
+
+
+def test_budget_since_normalizes_non_utc_plan_change_day() -> None:
+    changed = datetime(2027, 1, 1, 23, 30, tzinfo=timezone(timedelta(hours=-5)))
+    record = {"plan_changed_at": changed.isoformat()}
+    now = datetime(2027, 1, 2, 12, tzinfo=UTC)
+    assert _auth._budget_since(record, now) == date(2027, 1, 2)
 
 
 def test_unknown_prefixes_do_not_consume_the_lookup_budget(

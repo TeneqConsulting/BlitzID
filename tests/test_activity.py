@@ -234,6 +234,27 @@ class TestRequestRecording:
         assert response.status_code == 422
         assert sink.requests == [("org-test", "/v1/analyze", "invalid_input", False)]
 
+    def test_chunked_oversized_body_is_recorded_as_invalid_input(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("BLITZID_API_MAX_UPLOAD_MB", "1")
+        sink = FakeSink()
+
+        def chunks() -> Iterator[bytes]:
+            yield b"x" * (3 * 1024 * 1024)
+
+        with _activity_client(sink) as client:
+            response = client.post(
+                "/v1/analyze",
+                content=chunks(),
+                headers={
+                    "Authorization": VALID_KEY,
+                    "Content-Type": "multipart/form-data; boundary=b",
+                },
+            )
+        assert response.status_code == 413
+        assert sink.requests == [("org-test", "/v1/analyze", "invalid_input", False)]
+
     @pytest.mark.parametrize(
         ("code", "category"),
         [("rate_limited", "rate_limited"), ("quota_exceeded", "quota_limited")],

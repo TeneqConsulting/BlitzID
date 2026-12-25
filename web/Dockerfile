@@ -4,7 +4,7 @@
 # Only the schema is needed, so the lifespan (and model weights) never
 # starts. The API release and the docs therefore come from one source.
 FROM python:3.12-slim AS schema
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /bin/
 WORKDIR /src
 COPY README.md LICENSE THIRD_PARTY_NOTICES.md pyproject.toml uv.lock ./
 COPY LICENSES/ LICENSES/
@@ -16,7 +16,7 @@ RUN uv run --no-sync python scripts/export_openapi.py /openapi.json
 
 # ── Runtime: web dependencies, templates, and static assets ──────────
 FROM python:3.12-slim AS runtime
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /bin/
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -30,11 +30,13 @@ COPY web/migrations ./migrations
 COPY deploy/ ./deploy/
 COPY --from=schema /openapi.json ./app/static/openapi.json
 
-# Pin the reference bundle; it is served locally, no runtime CDN request.
+# Pin the reference bundle and verify its checksum; it is served locally,
+# no runtime CDN request.
 ARG SCALAR_VERSION=1.83.0
-RUN python -c "import urllib.request; urllib.request.urlretrieve( \
-        'https://cdn.jsdelivr.net/npm/@scalar/api-reference@${SCALAR_VERSION}/dist/browser/standalone.js', \
-        '/app/app/static/scalar.js')"
+ARG SCALAR_SHA256=dca741e8aac648751e3787945440eee5856ef11064c85753533168440c22f1c9
+ADD --checksum=sha256:${SCALAR_SHA256} \
+    https://cdn.jsdelivr.net/npm/@scalar/api-reference@${SCALAR_VERSION}/dist/browser/standalone.js \
+    /app/app/static/scalar.js
 
 ARG BLITZID_WEB_VERSION=dev
 ENV BLITZID_WEB_VERSION=${BLITZID_WEB_VERSION} \

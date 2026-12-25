@@ -148,7 +148,12 @@ class RedisJobStore:
         cls, url: str, ttl_seconds: int, max_queued: int, lease_seconds: int
     ) -> RedisJobStore:
         """Build a store from a Redis URL (``redis://host:port/db``)."""
-        client = redis.Redis.from_url(url, decode_responses=False)
+        client = redis.Redis.from_url(
+            url,
+            decode_responses=False,
+            socket_timeout=5,
+            socket_connect_timeout=5,
+        )
         return cls(client, ttl_seconds, max_queued, lease_seconds)
 
     def ping(self) -> bool:
@@ -434,6 +439,12 @@ class RedisJobStore:
         if submitted_at <= time.time() - 2 * self._ttl:
             self._redis.zrem(SUBMITTED_KEY, job_id)
             return JobSnapshot("missing")
+        # A worker can commit the result (and clear the status) between
+        # the probe above and the status read; re-probe before declaring
+        # the job gone so a completed job is never reported terminal.
+        result = self._claim_result(job_id, org)
+        if result is not None:
+            return JobSnapshot("done", result)
         return JobSnapshot("gone")
 
     def _is_owned_by(self, job_id: str, org: str) -> bool:

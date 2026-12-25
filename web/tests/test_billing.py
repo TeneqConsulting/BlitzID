@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, Self
 
 import pytest
 import stripe
@@ -17,6 +17,7 @@ from app.billing import (
     SubscriptionSnapshot,
     apply_subscription,
     assign_plan,
+    can_checkout,
     is_entitled,
     month_requests,
     plan_for_price,
@@ -27,8 +28,8 @@ from app.db import Database
 from app.entitlement import budget_since, budget_used, effective_plan
 from app.models import ApiKey, Organization, UsageDaily, User, aware_utc
 
-_CLOSED = ("canceled", "incomplete", "incomplete_expired")
-_UNUSABLE = (*_CLOSED, "unpaid")
+_FREE_FLOOR_STATUSES = ("canceled", "incomplete", "incomplete_expired")
+_UNUSABLE = (*_FREE_FLOOR_STATUSES, "unpaid", "paused")
 
 _SETTINGS = Settings(
     stripe_price_starter="price_starter",
@@ -79,7 +80,7 @@ def _snapshot(status: str, price_id: str | None) -> SubscriptionSnapshot:
     )
 
 
-@pytest.mark.parametrize("status", _CLOSED)
+@pytest.mark.parametrize("status", _FREE_FLOOR_STATUSES)
 def test_unusable_subscription_returns_self_serve_orgs_to_free(
     db: Session, status: str
 ) -> None:
@@ -89,6 +90,12 @@ def test_unusable_subscription_returns_self_serve_orgs_to_free(
     assert org.cancel_at is None
     assert org.grace_until is None
     assert org.current_period_end is None
+
+
+@pytest.mark.parametrize("status", ("incomplete", "unpaid", "paused"))
+def test_open_unusable_subscription_blocks_checkout(status: str) -> None:
+    org = Organization(name="Acme", plan="pro", subscription_status=status)
+    assert can_checkout(org) is False
 
 
 def test_unpaid_subscription_keeps_the_paid_plan_at_the_free_floor(
@@ -128,11 +135,26 @@ def test_unpaid_subscription_keeps_the_paid_plan_at_the_free_floor(
 
 
 @pytest.mark.parametrize("status", _UNUSABLE)
-def test_unusable_subscription_keeps_enterprise_plans(db: Session, status: str) -> None:
+@pytest.mark.parametrize("price_id", ("price_custom", "price_pro"))
+def test_unusable_subscription_keeps_enterprise_plans(
+    db: Session, status: str, price_id: str
+) -> None:
     org = _org(db, plan="enterprise", subscription_status="active")
-    apply_subscription(db, org, _snapshot(status, "price_custom"), _SETTINGS)
+    apply_subscription(db, org, _snapshot(status, price_id), _SETTINGS)
     assert org.plan == "enterprise"
     assert org.subscription_status == status
+    assert org.current_period_end == datetime(2027, 2, 1, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("status", ("active", "trialing", "past_due"))
+def test_usable_subscription_keeps_enterprise_plan(db: Session, status: str) -> None:
+    org = _org(db, plan="enterprise", subscription_status="active")
+    cancel_at = datetime(2027, 1, 15, tzinfo=UTC)
+    snapshot = replace(_snapshot(status, "price_pro"), cancel_at=cancel_at)
+    apply_subscription(db, org, snapshot, _SETTINGS)
+    assert (org.plan, org.subscription_status) == ("enterprise", status)
+    assert org.current_period_end == datetime(2027, 2, 1, tzinfo=UTC)
+    assert org.cancel_at == cancel_at
 
 
 @pytest.mark.parametrize("status", ("active", "trialing", "past_due"))
@@ -155,8 +177,19 @@ def test_assign_plan_stamps_a_fresh_budget_base(
 
     class FixedDatetime(datetime):
         @classmethod
-        def now(cls, tz: Any = None) -> datetime:
-            return frozen if tz is None else frozen.astimezone(tz)
+        def now(cls, tz: Any = None) -> Self:
+            if tz is not None:
+                return cls.fromtimestamp(frozen.timestamp(), tz)
+            return cls(
+                frozen.year,
+                frozen.month,
+                frozen.day,
+                frozen.hour,
+                frozen.minute,
+                frozen.second,
+                frozen.microsecond,
+                frozen.tzinfo,
+            )
 
     monkeypatch.setattr("app.billing.datetime", FixedDatetime)
     org = _org(db, plan="starter", subscription_status="active")
@@ -181,8 +214,19 @@ def test_assign_plan_stamps_a_fresh_budget_base(
 def _frozen_clock(monkeypatch: pytest.MonkeyPatch, frozen: datetime) -> None:
     class FixedDatetime(datetime):
         @classmethod
-        def now(cls, tz: Any = None) -> datetime:
-            return frozen if tz is None else frozen.astimezone(tz)
+        def now(cls, tz: Any = None) -> Self:
+            if tz is not None:
+                return cls.fromtimestamp(frozen.timestamp(), tz)
+            return cls(
+                frozen.year,
+                frozen.month,
+                frozen.day,
+                frozen.hour,
+                frozen.minute,
+                frozen.second,
+                frozen.microsecond,
+                frozen.tzinfo,
+            )
 
     monkeypatch.setattr("app.billing.datetime", FixedDatetime)
 
@@ -302,20 +346,22 @@ def test_stripe_find_open_checkout_reads_stripe_object_fields(
     """Open checkout discovery must use StripeObject-safe field access."""
     monkeypatch.setattr(stripe, "api_key", stripe.api_key)
     settings = replace(_SETTINGS, stripe_secret_key="sk_test_billing")
-    sessions = stripe.ListObject.construct_from(
-        {
-            "object": "list",
-            "has_more": False,
-            "data": [
-                {
-                    "id": "cs_open",
-                    "client_reference_id": "org_1",
-                    "metadata": {"plan": "starter"},
-                    "url": "https://checkout.stripe.com/c/pay/cs_open",
-                }
-            ],
-        },
-        "sk_test_billing",
+    sessions: stripe.ListObject[stripe.checkout.Session] = (
+        stripe.ListObject.construct_from(
+            {
+                "object": "list",
+                "has_more": False,
+                "data": [
+                    {
+                        "id": "cs_open",
+                        "client_reference_id": "org_1",
+                        "metadata": {"plan": "starter"},
+                        "url": "https://checkout.stripe.com/c/pay/cs_open",
+                    }
+                ],
+            },
+            "sk_test_billing",
+        )
     )
     monkeypatch.setattr(stripe.checkout.Session, "list", lambda **_: sessions)
 
@@ -367,6 +413,119 @@ def test_incomplete_stripe_configuration_fails_fast() -> None:
         StripeBilling(broken)
 
 
+@pytest.mark.parametrize(
+    ("settings", "problems"),
+    [
+        pytest.param(Settings(), [], id="billing-disabled"),
+        pytest.param(
+            replace(_SETTINGS, stripe_secret_key=""),
+            ["STRIPE_SECRET_KEY"],
+            id="missing-secret-key",
+        ),
+        pytest.param(
+            Settings(stripe_price_pro="price_pro"),
+            [
+                "STRIPE_SECRET_KEY",
+                "STRIPE_WEBHOOK_SECRET",
+                "STRIPE_PRICE_STARTER_MONTHLY",
+                "STRIPE_PRICE_SCALE_MONTHLY",
+            ],
+            id="partial-configuration",
+        ),
+        pytest.param(
+            replace(
+                _SETTINGS,
+                stripe_secret_key="sk_test_billing",
+                stripe_webhook_secret="   ",
+                stripe_price_pro="\t",
+            ),
+            ["STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_PRO_MONTHLY"],
+            id="whitespace-only",
+        ),
+    ],
+)
+def test_stripe_configuration_problems_report_missing_settings(
+    settings: Settings, problems: list[str]
+) -> None:
+    assert stripe_configuration_problems(settings) == problems
+
+
+@pytest.mark.parametrize(
+    ("settings", "missing"),
+    [
+        pytest.param(
+            Settings(stripe_webhook_secret="whsec_test"),
+            "STRIPE_SECRET_KEY",
+            id="partial-without-secret-key",
+        ),
+        pytest.param(
+            Settings(stripe_secret_key="   "),
+            "STRIPE_SECRET_KEY",
+            id="whitespace-secret-key",
+        ),
+        pytest.param(
+            replace(
+                _SETTINGS,
+                stripe_secret_key="sk_test_billing",
+                stripe_webhook_secret="   ",
+                stripe_price_pro="\t",
+            ),
+            "STRIPE_WEBHOOK_SECRET",
+            id="whitespace-webhook-secret",
+        ),
+    ],
+)
+def test_stripe_billing_fails_fast_when_configuration_is_unusable(
+    settings: Settings, missing: str
+) -> None:
+    with pytest.raises(BillingUnavailable, match=missing):
+        StripeBilling(settings)
+
+
+def test_duplicate_stripe_price_ids_fail_fast() -> None:
+    settings = replace(
+        _SETTINGS,
+        stripe_secret_key="sk_test_billing",
+        stripe_price_pro="price_starter",
+    )
+    assert stripe_configuration_problems(settings) == [
+        "STRIPE_PRICE_PRO_MONTHLY duplicates STRIPE_PRICE_STARTER_MONTHLY"
+    ]
+    with pytest.raises(BillingUnavailable, match="duplicates"):
+        StripeBilling(settings)
+
+
+@pytest.mark.parametrize("floor_status", ("unpaid", "paused"))
+def test_canceled_after_free_floor_status_keeps_the_budget(
+    db: Session, monkeypatch: pytest.MonkeyPatch, floor_status: str
+) -> None:
+    entered = datetime(2026, 12, 19, 12, tzinfo=UTC)
+    _frozen_clock(monkeypatch, entered)
+    org = _org(
+        db,
+        plan="pro",
+        subscription_status="active",
+        plan_changed_at=datetime(2026, 12, 1, tzinfo=UTC),
+        usage_base=0,
+    )
+    _usage(db, org, date(2026, 12, 14), 500)
+    apply_subscription(db, org, _snapshot(floor_status, "price_pro"), _SETTINGS)
+    assert org.plan_changed_at == entered
+    assert org.usage_base == 500
+    _usage(db, org, date(2026, 12, 20), 60)
+
+    later = datetime(2026, 12, 21, 12, tzinfo=UTC)
+    _frozen_clock(monkeypatch, later)
+    apply_subscription(db, org, _snapshot("canceled", "price_pro"), _SETTINGS)
+
+    assert (org.plan, org.subscription_status) == ("free", "free")
+    assert org.plan_changed_at == entered
+    assert org.usage_base == 500
+    since = budget_since(org.plan_changed_at, aware_utc(org.cancel_at), later)
+    assert since == date(2026, 12, 19)
+    assert budget_used(560, 60, org.usage_base, org.plan_changed_at, since, later) == 60
+
+
 def test_paused_subscription_serves_free_floor_and_keeps_plan(
     db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -409,14 +568,41 @@ def test_canceled_subscription_anchors_free_budget_at_cancel_at(
 
     assert (org.plan, org.subscription_status) == ("free", "free")
     assert org.plan_changed_at == cancel_at
-    assert org.usage_base == 800
+    assert org.usage_base == 500
     since = budget_since(org.plan_changed_at, None, now)
     assert since == date(2026, 12, 15)
-    # Usage metered after cancel_at still consumes the Free budget instead of
-    # being discarded when the deleted webhook arrives.
+    # Daily rows cannot split the cancellation day: usage on and after
+    # cancel_at remains in the Free budget.
     assert (
-        budget_used(1000, 200, org.usage_base, org.plan_changed_at, since, now) == 200
+        budget_used(1000, 500, org.usage_base, org.plan_changed_at, since, now) == 500
     )
+
+
+def test_same_day_cancel_at_keeps_cancel_day_usage_in_free_budget(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 12, 15, 18, tzinfo=UTC)
+    cancel_at = datetime(2026, 12, 15, 10, tzinfo=UTC)
+    _frozen_clock(monkeypatch, now)
+    org = _org(
+        db,
+        plan="pro",
+        subscription_status="active",
+        cancel_at=cancel_at,
+        plan_changed_at=datetime(2026, 12, 1, tzinfo=UTC),
+        usage_base=0,
+    )
+    _usage(db, org, date(2026, 12, 14), 500)
+    _usage(db, org, date(2026, 12, 15), 300)
+
+    apply_subscription(db, org, _snapshot("canceled", "price_pro"), _SETTINGS)
+
+    assert (org.plan, org.subscription_status) == ("free", "free")
+    assert org.plan_changed_at == cancel_at
+    assert org.usage_base == 500
+    since = budget_since(org.plan_changed_at, None, now)
+    assert since == date(2026, 12, 15)
+    assert budget_used(800, 300, org.usage_base, org.plan_changed_at, since, now) == 300
 
 
 def test_budget_used_falls_back_for_unrecorded_floor_windows() -> None:

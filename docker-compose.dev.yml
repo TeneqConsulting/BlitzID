@@ -9,9 +9,14 @@
 # The root .env supplies OAuth, Stripe, LLM, and local database credentials.
 # SQLite is a direct-Uvicorn default only: this stack uses PostgreSQL for both
 # the website and hosted API auth/quota enforcement, like production.
-# BLITZID_WEB_LOCAL_BILLING=1 enables no-charge local plan switching. Test
-# Google credentials use the local consent screen; no real Google account is
-# required. Do not combine this file with docker-compose.yml or the Coolify file.
+# BLITZID_WEB_LOCAL_BILLING=1 enables no-charge local plan switching.
+# The website registers the real Google/GitHub OAuth endpoints, so local
+# sign-in requires real dev OAuth client credentials in .env with redirect
+# URIs http://localhost:8001/auth/callback/google and
+# http://localhost:8001/auth/callback/github (the non-Docker local server
+# documented in web/README.md uses port 18081 instead). Without credentials
+# the login page has no sign-in buttons. Do not combine this file with
+# docker-compose.yml or the Coolify file.
 #
 # Stripe sandbox (optional, profile "stripe"): put the test-mode secret key and
 # price IDs in .env, fetch the listener's signing secret once with
@@ -50,6 +55,7 @@ services:
     command: ["python", "scripts/download_models.py", "--models-dir", "/models"]
     environment:
       BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
+      BLITZID_OCR_FALLBACK_MODEL_TYPE: ${BLITZID_OCR_FALLBACK_MODEL_TYPE:-medium}
     volumes:
       - ./models:/models
       - ./scripts:/app/scripts
@@ -69,7 +75,7 @@ services:
     environment:
       ENVIRONMENT: development
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:-blitzid-local-dev}@postgres:5432/${POSTGRES_DB:-blitzid}
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       APP_BASE_URL: http://localhost:8001
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--reload"]
     ports:
@@ -102,10 +108,13 @@ services:
       - path: .env
         required: false
     environment:
-      BLITZID_API_REDIS_URL: redis://redis:6379/0
+      BLITZID_API_REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       BLITZID_MODELS_DIR: /models
       BLITZID_OCR_ENGINE: ${BLITZID_OCR_ENGINE:-auto}
       BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
+      BLITZID_OCR_FALLBACK_MODEL_TYPE: ${BLITZID_OCR_FALLBACK_MODEL_TYPE:-medium}
+      BLITZID_OCR_USE_ANGLE_CLASSIFIER: ${BLITZID_OCR_USE_ANGLE_CLASSIFIER:-1}
+      BLITZID_OCR_PRECISION: ${BLITZID_OCR_PRECISION:-f32}
       BLITZID_LLM_BASE_URL: ${BLITZID_LLM_BASE_URL:-http://llm:8080/v1}
       BLITZID_LLM_API_KEY: ${BLITZID_LLM_API_KEY:-local}
       BLITZID_LLM_MODEL: ${BLITZID_LLM_MODEL:-qwythos-9b-v2}
@@ -149,6 +158,7 @@ services:
       start_period: 180s
       retries: 3
     restart: unless-stopped
+    stop_grace_period: 60s
 
   llm:
     image: ghcr.io/ggml-org/llama.cpp:server
@@ -231,7 +241,7 @@ services:
       disable: true
 
   logs:
-    image: alpine:3.20
+    image: alpine:3.20.10
     container_name: blitzid-dev-logs
     command: ["sh", "-c", "while true; do find /var/log/blitzid -type f -mmin +19800 -delete; sleep 3600; done"]
     volumes:

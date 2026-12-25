@@ -4,11 +4,17 @@ from __future__ import annotations
 
 from html import unescape
 from pathlib import Path
+from typing import Any, cast
 from urllib.robotparser import RobotFileParser
 
+import fakeredis
 import pytest
+import redis
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
 
+from app.cache import KeyCache
 from app.config import Settings
 from app.main import create_app
 
@@ -387,6 +393,48 @@ def test_healthz_reports_build_info(client: TestClient) -> None:
     }
 
 
+class _DownRedis(fakeredis.FakeRedis):
+    def ping(self, *args: Any, **kwargs: Any) -> bool:
+        raise redis.RedisError("redis unavailable")
+
+
+class _DownDatabase:
+    def session_factory(self) -> Any:
+        raise SQLAlchemyError("database unavailable")
+
+
+def _ready_client(client: TestClient) -> TestClient:
+    app = cast(FastAPI, client.app)
+    app.state.key_cache = KeyCache(fakeredis.FakeRedis(decode_responses=True))
+    return client
+
+
+def test_readyz_reports_ok_when_database_and_redis_respond(
+    client: TestClient,
+) -> None:
+    response = _ready_client(client).get("/readyz")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_readyz_reports_unavailable_when_database_fails(client: TestClient) -> None:
+    ready = _ready_client(client)
+    app = cast(FastAPI, ready.app)
+    app.state.db = _DownDatabase()
+    response = ready.get("/readyz")
+    assert response.status_code == 503
+    assert response.json() == {"status": "unavailable"}
+
+
+def test_readyz_reports_unavailable_when_redis_fails(client: TestClient) -> None:
+    ready = _ready_client(client)
+    app = cast(FastAPI, ready.app)
+    app.state.key_cache = KeyCache(_DownRedis(decode_responses=True))
+    response = ready.get("/readyz")
+    assert response.status_code == 503
+    assert response.json() == {"status": "unavailable"}
+
+
 def test_unknown_path_gets_the_branded_404(client: TestClient) -> None:
     response = client.get("/missing")
     assert response.status_code == 404
@@ -395,15 +443,22 @@ def test_unknown_path_gets_the_branded_404(client: TestClient) -> None:
 
 
 def test_server_errors_get_the_branded_500(client: TestClient) -> None:
-    @client.app.get("/boom", include_in_schema=False)
+    app = cast(FastAPI, client.app)
+
+    @app.get("/boom", include_in_schema=False)
     def boom() -> None:
         raise RuntimeError("boom")
 
-    response = TestClient(client.app, raise_server_exceptions=False).get("/boom")
+    response = TestClient(app, raise_server_exceptions=False).get("/boom")
     assert response.status_code == 500
     assert "Something went wrong" in response.text
     assert "Try again in a moment" in response.text
     assert 'href="/docs"' in response.text
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+    assert "default-src 'self'" in response.headers["content-security-policy"]
+    assert response.headers["cache-control"] == "no-store"
 
 
 def test_security_headers(client: TestClient) -> None:

@@ -50,6 +50,17 @@ _PLACEHOLDER_SECRETS = frozenset(
 _MIN_SESSION_SECRET_LENGTH = 32
 
 
+def _set_security_headers(request: Request, response: Response) -> None:
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Content-Security-Policy", _CSP)
+    if request.url.path.startswith(("/login", "/dashboard", "/billing", "/auth")):
+        response.headers["Cache-Control"] = "no-store"
+    elif request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+
+
 def _validate_production_settings(resolved: Settings) -> None:
     if resolved.environment != "production":
         return
@@ -130,16 +141,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault(
-            "Referrer-Policy", "strict-origin-when-cross-origin"
-        )
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Content-Security-Policy", _CSP)
-        if request.url.path.startswith(("/login", "/dashboard", "/billing", "/auth")):
-            response.headers["Cache-Control"] = "no-store"
-        elif request.url.path.startswith("/static/"):
-            response.headers["Cache-Control"] = "no-cache"
+        _set_security_headers(request, response)
         return response
 
     @app.exception_handler(auth.NotAuthenticated)
@@ -169,7 +171,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(Exception)
     async def _server_error(request: Request, exc: Exception) -> HTMLResponse:
-        return render_page(
+        response = render_page(
             request,
             "error.html",
             "500",
@@ -178,6 +180,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             lead="The request failed on our side. Try again in a moment.",
             status_code=500,
         )
+        _set_security_headers(request, response)
+        return response
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     return app

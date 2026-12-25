@@ -44,6 +44,8 @@ MRZREC_LINE_SIZE = (640, 32)
 #: 37 MRZ characters in the model's label order; index 37 is the CTC blank.
 MRZREC_CHARSET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ<"
 MRZREC_BLANK = len(MRZREC_CHARSET)
+#: Total output classes: the 37 characters plus the CTC blank.
+MRZREC_CLASSES = MRZREC_BLANK + 1
 
 
 @dataclass(frozen=True)
@@ -159,10 +161,7 @@ class MRZRecognizer:
                 f"MRZ recognizer inference failed ({type(exc).__name__})"
             ) from exc
         logits = np.asarray(outputs)
-        if logits.ndim != 4 or logits.shape[0] != len(strips):
-            raise ModelError(
-                f"MRZ recognizer produced an unexpected output shape: {logits.shape}"
-            )
+        _validate_logits(logits, len(strips))
         return [self._decode(logits[index]) for index in range(len(strips))]
 
     @staticmethod
@@ -188,6 +187,33 @@ class MRZRecognizer:
             index = end + 1
         confidence = float(np.mean(confidences)) if confidences else 0.0
         return MRZRecognizedLine(text="".join(text), confidence=confidence)
+
+
+def _validate_logits(logits: NDArray[np.floating], batch_size: int) -> None:
+    """Validate recognizer output against the ``(N, 38, 1, T)`` contract.
+
+    Raises:
+        ModelError: If the shape, class count, or non-empty time axis is
+            wrong, or if any logit is non-finite.
+    """
+    if logits.ndim != 4 or logits.shape[0] != batch_size:
+        raise ModelError(
+            f"MRZ recognizer produced an unexpected output shape: {logits.shape}; "
+            f"expected {batch_size} strips — the mrz_rec.onnx weights file may "
+            "be wrong or corrupt; re-download the model"
+        )
+    if logits.shape[1] != MRZREC_CLASSES or logits.shape[3] == 0:
+        raise ModelError(
+            f"MRZ recognizer produced an unexpected output shape: {logits.shape}; "
+            f"expected {MRZREC_CLASSES} classes and a non-empty time axis — the "
+            "mrz_rec.onnx weights file may be wrong or corrupt; re-download "
+            "the model"
+        )
+    if not np.all(np.isfinite(logits)):
+        raise ModelError(
+            "MRZ recognizer produced non-finite logits; the mrz_rec.onnx weights "
+            "file may be wrong or corrupt; re-download the model"
+        )
 
 
 def _softmax_over_classes(logits: NDArray[np.floating]) -> NDArray[np.float64]:
