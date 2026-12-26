@@ -143,9 +143,19 @@ jobs:
         env:
           COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_WEBHOOK }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          PUBLIC_WEB_URL: ${{ vars.PUBLIC_WEB_URL || 'https://blitzid.io' }}
+          PUBLIC_API_URL: ${{ vars.PUBLIC_API_URL || 'https://api.blitzid.io' }}
         run: |
           test -n "$COOLIFY_WEBHOOK"
           test -n "$COOLIFY_TOKEN"
+          EXPECTED="${GITHUB_REF_NAME#v}"
+          if curl -fsS --max-time 10 "${PUBLIC_WEB_URL%/}/healthz" \
+              | jq -e --arg v "$EXPECTED" '.status == "ok" and .version == $v' >/dev/null 2>&1 \
+            && curl -fsS --max-time 10 "${PUBLIC_API_URL%/}/v1/health" \
+              | jq -e --arg v "$EXPECTED" '.status == "ok" and .version == $v' >/dev/null 2>&1; then
+            echo "Release $EXPECTED is already live; skipping deploy hook"
+            exit 0
+          fi
           for _ in 1 2 3; do
             if curl --fail --silent --show-error \
               -X POST "$COOLIFY_WEBHOOK" \
