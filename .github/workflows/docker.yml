@@ -162,7 +162,7 @@ jobs:
           PUBLIC_API_URL: ${{ vars.PUBLIC_API_URL || 'https://api.blitzid.io' }}
         run: |
           EXPECTED="${GITHUB_REF_NAME#v}"
-          for _ in $(seq 1 30); do
+          for _ in $(seq 1 90); do
             if curl -fsS --max-time 10 "${PUBLIC_WEB_URL%/}/healthz" \
                 | jq -e --arg v "$EXPECTED" '.status == "ok" and .version == $v and .environment == "production"' >/dev/null \
               && curl -fsS --max-time 10 "${PUBLIC_API_URL%/}/v1/health" \
