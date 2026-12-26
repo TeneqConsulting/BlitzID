@@ -1,6 +1,6 @@
 [project]
 name = "blitzid"
-version = "0.7.3"
+version = "0.7.4"
 description = "Modular DNN-based ID document reading framework (face detection, OCR, MRZ) optimized for CPU deployment"
 readme = "README.md"
 requires-python = ">=3.12"

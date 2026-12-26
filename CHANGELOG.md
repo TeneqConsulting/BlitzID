@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-26
+
+### Fixed
+
+- Golden OCR baselines compare recognition confidence with a tolerance,
+  so real-engine float drift across hosts no longer fails the nightly
+  model-backed suite.
+- The Privacy Notice states the true 90-day rolling retention for usage
+  aggregates instead of account-lifetime retention.
+- Page metadata: explicit `og:locale`, per-page overridable image alt
+  text, an `API Documentation | BlitzID` docs title, and SoftwareApplication
+  JSON-LD on the landing page.
+
+
 ## [0.7.3] - 2026-12-26
 
 ### Fixed
