@@ -253,7 +253,7 @@ def _assert_share_images(head: str, title: str, description: str) -> None:
         ),
         (
             "/docs",
-            "BlitzID API docs",
+            "API Documentation | BlitzID",
             "BlitzID API reference: authentication, request examples, "
             "error responses, and the interactive OpenAPI schema.",
         ),

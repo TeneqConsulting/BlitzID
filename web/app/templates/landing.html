@@ -3,6 +3,29 @@
 {% block title %}ID Document Extraction API | BlitzID{% endblock %}
 {% block description %}Turn passports, licenses, and ID cards into JSON: OCR, MRZ, barcodes, face signals, and tamper checks. Hosted API or self-hosted. {{ "{:,}".format(plans.free.request_quota) }} free requests/month.{% endblock %}
 
+{% block head %}
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "BlitzID",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Web",
+        "url": "https://blitzid.io",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "publisher": {
+          "@type": "Organization",
+          "name": "Teneq Consulting LLC",
+          "url": "https://blitzid.io"
+        }
+      }
+    </script>
+{% endblock %}
+
 {% block body_class %}landing-page{% endblock %}
 
 {% block body %}

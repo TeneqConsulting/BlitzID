@@ -169,10 +169,11 @@
             rate limits, show usage in the dashboard, billing.
           </p>
           <p>
-            <strong>Retention:</strong> daily usage counts are kept for the
-            life of the account (they are part of its billing and quota
-            history) and are removed when the account and its records are
-            deleted.
+            <strong>Retention:</strong> daily usage counts are kept on a
+            rolling 90-day window and purged after that; billing history is
+            held for payment, tax, and accounting purposes (see 4.4).
+            Remaining records are removed when the account and its records
+            are deleted.
           </p>
 
           <h3>4.4 Billing</h3>
