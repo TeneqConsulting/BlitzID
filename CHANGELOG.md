@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-12-26
+
 ### Changed
 
 - Landing pricing headline leads with the free-tier fact instead of an
