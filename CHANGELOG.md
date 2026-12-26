@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-26
+
 ### Fixed
 
 - The Coolify compose no longer sets its own Caddy `header` label; Coolify
