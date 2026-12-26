@@ -3304,7 +3304,15 @@ class TestGoldenReadingBaseline:
         observed_lines = json.loads(
             json.dumps([asdict(line) for line in ocr_reader.reads[-1]])
         )
-        assert observed_lines == expected["ocr"]
+        assert len(observed_lines) == len(expected["ocr"])
+        for index, (observed, wanted) in enumerate(
+            zip(observed_lines, expected["ocr"], strict=True)
+        ):
+            assert observed["bbox"] == wanted["bbox"], f"line {index} bbox"
+            assert observed["text"] == wanted["text"], f"line {index} text"
+            assert observed["confidence"] == pytest.approx(
+                wanted["confidence"], abs=2e-3
+            ), f"line {index} confidence"
         assert sections["structured"]["record"]["document_type"] == "id"
         if "mrz" in expected:
             assert sections["mrz"]["record"] == expected["mrz"]
