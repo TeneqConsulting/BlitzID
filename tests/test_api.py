@@ -3275,6 +3275,30 @@ class TestRealEngines:
             assert record["given_names"] == "WILLEKE LISELOTTE"
 
 
+def _assert_ocr_lines(
+    observed: list[dict[str, Any]], expected: list[dict[str, Any]]
+) -> None:
+    assert len(observed) == len(expected)
+    for index, (got, wanted) in enumerate(zip(observed, expected, strict=True)):
+        assert got["bbox"] == wanted["bbox"], f"line {index} bbox"
+        assert got["text"] == wanted["text"], f"line {index} text"
+        assert got["confidence"] == pytest.approx(wanted["confidence"], abs=2e-3), (
+            f"line {index} confidence"
+        )
+
+
+def _assert_sections(
+    sections: dict[str, Any], expected: dict[str, Any], error_type: str | None
+) -> None:
+    assert sections["structured"]["record"]["document_type"] == "id"
+    if "mrz" in expected:
+        assert sections["mrz"]["record"] == expected["mrz"]
+        assert error_type is None
+    else:
+        assert "error" in sections["mrz"]
+        assert error_type == expected["mrz_error"]
+
+
 class TestGoldenReadingBaseline:
     """Golden specimen readings, gated behind BLITZID_OCR_INTEGRATION=1."""
 
@@ -3304,22 +3328,8 @@ class TestGoldenReadingBaseline:
         observed_lines = json.loads(
             json.dumps([asdict(line) for line in ocr_reader.reads[-1]])
         )
-        assert len(observed_lines) == len(expected["ocr"])
-        for index, (observed, wanted) in enumerate(
-            zip(observed_lines, expected["ocr"], strict=True)
-        ):
-            assert observed["bbox"] == wanted["bbox"], f"line {index} bbox"
-            assert observed["text"] == wanted["text"], f"line {index} text"
-            assert observed["confidence"] == pytest.approx(
-                wanted["confidence"], abs=2e-3
-            ), f"line {index} confidence"
-        assert sections["structured"]["record"]["document_type"] == "id"
-        if "mrz" in expected:
-            assert sections["mrz"]["record"] == expected["mrz"]
-            assert mrz_reader.error_type is None
-        else:
-            assert "error" in sections["mrz"]
-            assert mrz_reader.error_type == expected["mrz_error"]
+        _assert_ocr_lines(observed_lines, expected["ocr"])
+        _assert_sections(sections, expected, mrz_reader.error_type)
 
 
 class TestResponseHardening:
