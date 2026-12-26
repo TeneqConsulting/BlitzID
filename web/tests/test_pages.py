@@ -65,7 +65,7 @@ def _assert_landing_pricing_copy(text: str) -> None:
 
 def _assert_landing_pricing_positioning(text: str) -> None:
     flat = " ".join(text.split())
-    assert "Efficient inference with predictable pricing" in text
+    assert "Start with 100 free requests a month" in text
     assert "All plans include every analysis" in flat
     assert "Need a custom Enterprise plan?" in text
     assert "free requests/month, no card required" in flat

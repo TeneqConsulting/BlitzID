@@ -670,7 +670,8 @@ def _assert_landing_stack(landing: dict[str, Any], width: int) -> None:
 
 def _assert_landing_copy_visible(browser: Browser) -> None:
     text = browser.execute("return document.body.innerText.replace(/\\s+/g, ' ')")
-    assert "100 free requests; no card required." in text
+    assert "Start with 100 free requests a month" in text
+    assert "All plans include every analysis. No card required." in text
     assert "Need a custom Enterprise plan?" in text
     assert "Enterprise: contact sales" not in text
 

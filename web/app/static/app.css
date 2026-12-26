@@ -51,6 +51,7 @@
   --font-body: var(--font-mono);
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
     monospace;
+  --font-read: ui-serif, Georgia, Cambria, "Times New Roman", serif;
 
   --fs-display: clamp(2.5rem, 4.2vw, 3.5rem);
   --fs-h2: clamp(2rem, 3.6vw, 3rem);
@@ -529,7 +530,6 @@ a:hover {
 
 .hero h1 span {
   display: block;
-  color: var(--accent-on-dark);
   text-wrap: balance;
 }
 
@@ -1573,16 +1573,6 @@ a:hover {
   font-weight: 700;
 }
 
-.app-kicker {
-  margin: 0 0 4px;
-  color: var(--accent);
-  font-family: var(--font-mono);
-  font-size: var(--fs-label);
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
 .app-heading h1 {
   margin: 0;
   font-family: var(--font-body);
@@ -1591,13 +1581,6 @@ a:hover {
   letter-spacing: -0.025em;
   line-height: 1.15;
   overflow-wrap: anywhere;
-}
-
-/* Kicker over the title, for headings without an avatar row. */
-.app-heading--stack {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0;
 }
 
 .app-overview {
@@ -3729,4 +3712,8 @@ body.login-page {
   .demo__langs [role="tab"] {
     min-height: 44px;
   }
+}
+
+.legal-page main {
+  font-family: var(--font-read);
 }

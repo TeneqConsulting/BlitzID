@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Landing pricing headline leads with the free-tier fact instead of an
+  abstract tagline; redundant all-caps kickers removed from app status
+  pages; legal pages read in a serif text face; the hero headline drops
+  the colored second line.
+
+
 ## [0.7.4] - 2026-12-26
 
 ### Fixed
