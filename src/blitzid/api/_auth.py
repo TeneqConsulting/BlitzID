@@ -5,10 +5,33 @@ default); the dependency then does nothing and no Postgres is needed.
 Hosted deployments set it to 1, provide ``BLITZID_SAAS_DATABASE_URL``,
 and the resolver fails closed when the key store or Redis is down.
 
-``PLAN_LIMITS`` is the single enforcement source for quotas and rate
-limits. The web dashboard mirrors the same numbers in
-``web/app/plans.py``; a contract test in ``tests/test_api_auth.py``
-fails when the two drift.
+``PLAN_LIMITS`` lives in :mod:`blitzid.api._entitlement`, the single
+enforcement source for quotas and rate limits. The web dashboard
+mirrors the same numbers; contract tests fail when the two drift.
+
+Redis key protocol (shared with the web dashboard where marked
+"shared"; keys carry a TTL unless noted so the namespace self-cleans):
+
+- ``keyprefixes`` (set, no TTL, "shared") — live key prefixes;
+  replaced atomically from the database at API startup and maintained
+  by the dashboard on key create/revoke.
+- ``keyprefixes:ready`` (string, no TTL, "shared") — marker that the
+  set above is a complete snapshot; absent means fail open.
+- ``apikey:<prefix>`` (string JSON, 60 s TTL, "shared") — positive
+  key-record cache written by the API after a database lookup.
+- ``apikey_miss:<prefix>`` (string, 30 s TTL, "shared") — negative
+  cache for unknown or unresolvable prefixes.
+- ``orgkeys:<org>`` (set, 8 d TTL, "shared") — an organization's live
+  key prefixes, used by the dashboard.
+- ``authlookup:<minute>`` (counter, 120 s TTL, API only) — global
+  cache-miss lookup budget that protects Postgres.
+- ``rl:<org>:<minute>`` (counter, 120 s TTL, "shared") — the
+  organization's per-minute rate counter.
+- ``quota:<org>:<YYYYMM>:<window>`` and its ``...:reservations``
+  (counter + zset, 35 d TTL, "shared") — monthly quota accounting.
+- ``blitzid:*`` — job queue, results, liveness challenges, and related
+  keys (see :mod:`blitzid.api._jobs` and
+  :mod:`blitzid.api._liveness`).
 """
 
 from __future__ import annotations
@@ -26,6 +49,15 @@ from typing import Annotated, Any, cast
 import redis
 from fastapi import Header, Request
 
+from blitzid.api._entitlement import (
+    PLAN_LIMITS,
+    as_utc,
+    budget_anchor,
+    budget_since,
+    budget_used,
+    effective_plan,
+    entitled,
+)
 from blitzid.api._routes import UNMETERED_ENDPOINTS
 from blitzid.exceptions import BlitzIDError
 
@@ -51,16 +83,6 @@ _COUNTER_TTL_SECONDS = 120
 #: lookup budget that protects Postgres for real keys.
 _KNOWN_PREFIXES_KEY = "keyprefixes"
 _KNOWN_PREFIXES_READY_KEY = "keyprefixes:ready"
-
-#: Monthly request quota and per-minute rate limit per plan (``None`` =
-#: unlimited). Enforced here; mirrored for display by the web dashboard.
-PLAN_LIMITS: dict[str, tuple[int | None, int | None]] = {
-    "free": (100, 10),
-    "starter": (2_500, 60),
-    "pro": (12_500, 300),
-    "scale": (50_000, 600),
-    "enterprise": (None, None),
-}
 
 
 class SaasError(Exception):
@@ -110,123 +132,6 @@ def _hash_secret(secret: str) -> str:
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()
 
 
-def _as_utc(value: Any) -> datetime | None:
-    if value is None:
-        return None
-    if isinstance(value, str):
-        try:
-            value = datetime.fromisoformat(value)
-        except ValueError:
-            return None
-    if not isinstance(value, datetime):
-        return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
-
-
-#: Mirrors ``web/app/entitlement.py`` — kept in sync by the contract test.
-_RENEWAL_BUFFER = timedelta(hours=1)
-
-#: Statuses where the subscription grants no paid access: ended, unpaid,
-#: paused, or still waiting for a first payment to settle.
-_UNUSABLE_STATUSES = frozenset(
-    {"canceled", "incomplete", "incomplete_expired", "unpaid", "paused"}
-)
-
-
-def _subscription_over(status: Any, cancel_at: datetime | None, now: datetime) -> bool:
-    """Whether no usable paid subscription remains."""
-    return (cancel_at is not None and cancel_at <= now) or status in _UNUSABLE_STATUSES
-
-
-def _effective_plan(record: dict[str, Any], now: datetime) -> str:
-    """Plan to serve right now; Free once a self-serve subscription is over.
-
-    Mirrors ``web/app/entitlement.py``'s ``effective_plan``.
-    """
-    plan = record.get("plan")
-    if plan not in PLAN_LIMITS:
-        return "none"
-    if plan == "free" or plan == "enterprise":
-        return str(plan)
-    cancel_at = _as_utc(record.get("cancel_at"))
-    if _subscription_over(record.get("subscription_status"), cancel_at, now):
-        return "free"
-    return str(plan)
-
-
-def _paid_entitled(record: dict[str, Any], now: datetime) -> bool:
-    """Whether a live paid subscription grants access at ``now``."""
-    cancel_at = _as_utc(record.get("cancel_at"))
-    if cancel_at is not None and cancel_at <= now:
-        return False
-    status = record.get("subscription_status")
-    if status not in {"active", "trialing"}:
-        grace = _as_utc(record.get("grace_until"))
-        return status == "past_due" and grace is not None and grace > now
-    period_end = _as_utc(record.get("current_period_end"))
-    if period_end is None:
-        return True
-    return now <= period_end + _RENEWAL_BUFFER
-
-
-def _entitled(record: dict[str, Any], now: datetime) -> bool:
-    """Whether the key's organization may use the API at ``now``.
-
-    Mirrors ``web/app/entitlement.py``'s ``entitled``.
-    """
-    plan = _effective_plan(record, now)
-    if plan == "none":
-        return False
-    if plan == "free":
-        return True
-    return _paid_entitled(record, now)
-
-
-def _budget_anchor(record: dict[str, Any], now: datetime) -> datetime | None:
-    """Instant the current quota budget began, if one is recorded."""
-    changed = _as_utc(record.get("plan_changed_at"))
-    cancel_at = _as_utc(record.get("cancel_at"))
-    if (
-        cancel_at is not None
-        and cancel_at <= now
-        and (changed is None or cancel_at > changed)
-    ):
-        return cancel_at
-    return changed
-
-
-def _budget_since(record: dict[str, Any], now: datetime) -> date:
-    """First day counted against the current plan's monthly quota.
-
-    Metered usage before the plan change (or before the paid period's
-    end, at the free floor) belonged to the previous plan. Mirrors
-    ``web/app/entitlement.py``'s ``budget_since``.
-    """
-    anchor = _budget_anchor(record, now)
-    return anchor.date() if anchor is not None else date.min
-
-
-def _budget_used(
-    month_total: int,
-    after_window: int,
-    usage_base: int,
-    plan_changed_at: datetime | None,
-    window_start: date,
-    now: datetime,
-) -> int:
-    """Requests counted against the current plan's quota.
-
-    Mirrors ``web/app/entitlement.py``'s ``budget_used``.
-    """
-    if plan_changed_at is not None and window_start == plan_changed_at.date():
-        if (plan_changed_at.year, plan_changed_at.month) == (now.year, now.month):
-            return max(month_total - usage_base, 0)
-        return month_total
-    return after_window
-
-
 class PostgresApiAuth:
     """Postgres lookup + Redis cache + rate/quota enforcement.
 
@@ -255,7 +160,17 @@ class PostgresApiAuth:
             ) from e
         self._dict_row = psycopg_rows.dict_row
         self._pool = psycopg_pool.ConnectionPool(
-            database_url, min_size=1, max_size=4, timeout=2, open=False
+            database_url,
+            min_size=1,
+            max_size=4,
+            timeout=2,
+            kwargs={
+                "connect_timeout": 2,
+                # Bound every statement so a slow aggregate cannot hold a
+                # pool slot past the request's useful lifetime.
+                "options": "-c statement_timeout=5000",
+            },
+            open=False,
         )
         self._pool.open(wait=False)
         self._redis = redis.Redis.from_url(
@@ -348,28 +263,50 @@ class PostgresApiAuth:
         prefix, secret = parse_authorization(authorization)
         now = datetime.now(UTC)
         record = self._resolve_record(prefix, now)
-        expected = str(record.get("secret_hash", ""))
-        if not hmac.compare_digest(_hash_secret(secret), expected):
-            raise _invalid()
-        if record.get("revoked_at") is not None:
-            raise _invalid()
-        expires = _as_utc(record.get("expires_at"))
-        if expires is not None and expires <= now:
-            raise _invalid()
-        if not _entitled(record, now):
+        self._validate_key(prefix, secret, record, now)
+        if not entitled(record, now):
             raise SaasError(
                 403,
                 "plan_required",
                 "An active plan is required.",
                 org_id=str(record.get("org_id") or ""),
             )
-        quota, per_minute = PLAN_LIMITS[_effective_plan(record, now)]
-        if not charge_quota:
-            quota = None
-        if not charge_rate:
-            per_minute = None
+        quota, per_minute = self._effective_limits(
+            record, now, charge_quota, charge_rate
+        )
         reservation = self._enforce_limits(record, quota, per_minute, now)
         return record, now, reservation
+
+    def _validate_key(
+        self,
+        prefix: str,
+        secret: str,
+        record: dict[str, Any],
+        now: datetime,
+    ) -> None:
+        """Reject wrong secrets, revoked keys, and expired keys."""
+        expected = str(record.get("secret_hash", ""))
+        if not hmac.compare_digest(_hash_secret(secret), expected):
+            raise _invalid()
+        expires = as_utc(record.get("expires_at"))
+        if record.get("revoked_at") is not None or (
+            expires is not None and expires <= now
+        ):
+            self._retire_prefix(prefix, str(record.get("org_id") or ""))
+            raise _invalid()
+
+    @staticmethod
+    def _effective_limits(
+        record: dict[str, Any],
+        now: datetime,
+        charge_quota: bool,
+        charge_rate: bool,
+    ) -> tuple[int | None, int | None]:
+        quota, per_minute = PLAN_LIMITS[effective_plan(record, now)]
+        return (
+            quota if charge_quota else None,
+            per_minute if charge_rate else None,
+        )
 
     def _resolve_record(self, prefix: str, now: datetime) -> dict[str, Any]:
         """Return the cached key record, looking it up once on a miss.
@@ -384,10 +321,8 @@ class PostgresApiAuth:
         if self._cache_is_missing(prefix):
             raise _invalid()
         if not self._prefix_known(prefix):
-            # A prefix the key store has never issued: reject it without
-            # a database query so random-key floods cannot exhaust the
-            # shared lookup budget that valid keys depend on.
-            self._cache_mark_missing(prefix)
+            # Reject without a database query or negative-cache write so
+            # random-key floods cannot exhaust lookup budget or Redis.
             raise _invalid()
         self._allow_lookup(now)
         record = self._lookup(prefix)
@@ -440,7 +375,7 @@ class PostgresApiAuth:
                 )
                 row = cur.fetchone()
         except Exception as exc:
-            _LOG.error("API-key lookup failed: %s", exc)
+            _LOG.error("API-key lookup failed: %s", type(exc).__name__)
             raise SaasError(
                 503,
                 "auth_unavailable",
@@ -478,7 +413,7 @@ class PostgresApiAuth:
                 self._redis.sadd(f"orgkeys:{org_id}", prefix)
                 self._redis.expire(f"orgkeys:{org_id}", 8 * 24 * 3600)
         except redis.RedisError as exc:
-            _LOG.warning("API-key cache write failed: %s", exc)
+            _LOG.warning("API-key cache write failed: %s", type(exc).__name__)
 
     def _cache_is_missing(self, prefix: str) -> bool:
         try:
@@ -489,6 +424,18 @@ class PostgresApiAuth:
     def _cache_mark_missing(self, prefix: str) -> None:
         with contextlib.suppress(redis.RedisError):
             self._redis.set(f"apikey_miss:{prefix}", "1", ex=_MISS_CACHE_SECONDS)
+
+    def _retire_prefix(self, prefix: str, org_id: str) -> None:
+        """Drop an expired/revoked key's prefix and cache entries."""
+        with (
+            contextlib.suppress(redis.RedisError),
+            self._redis.pipeline(transaction=True) as pipe,
+        ):
+            pipe.srem(_KNOWN_PREFIXES_KEY, prefix)
+            pipe.delete(f"apikey:{prefix}")
+            if org_id:
+                pipe.srem(f"orgkeys:{org_id}", prefix)
+            pipe.execute()
 
     def _increment_counter(self, key: str) -> int:
         """Increment a minute counter and set its expiry in one transaction."""
@@ -544,7 +491,7 @@ class PostgresApiAuth:
                 return self._reserve_quota(record, quota, now)
             return None
         except redis.RedisError as exc:
-            _LOG.error("rate limiting unavailable: %s", exc)
+            _LOG.error("rate limiting unavailable: %s", type(exc).__name__)
             raise SaasError(
                 503,
                 "rate_limit_unavailable",
@@ -566,17 +513,17 @@ class PostgresApiAuth:
     def _reserve_quota(self, record: dict[str, Any], quota: int, now: datetime) -> str:
         """Reserve one slot atomically, including other in-flight requests."""
         org_id = str(record["org_id"])
-        since = _budget_since(record, now)
+        since = budget_since(record, now)
         month_total, after_window = self._usage_counts(org_id, now, since)
-        persisted = _budget_used(
+        persisted = budget_used(
             month_total,
             after_window,
             int(record.get("usage_base") or 0),
-            _as_utc(record.get("plan_changed_at")),
+            as_utc(record.get("plan_changed_at")),
             since,
             now,
         )
-        anchor = _budget_anchor(record, now)
+        anchor = budget_anchor(record, now)
         key = self._quota_key(org_id, now, anchor)
         reservation_key = f"{key}:reservations"
         token = secrets.token_urlsafe(24)
@@ -618,7 +565,7 @@ class PostgresApiAuth:
     ) -> None:
         """Turn a successful request's reservation into persisted usage."""
         org_id = str(record["org_id"])
-        key = self._quota_key(org_id, now, _budget_anchor(record, now))
+        key = self._quota_key(org_id, now, budget_anchor(record, now))
         reservation_key = f"{key}:reservations"
         try:
             for _attempt in range(_QUOTA_TRANSACTION_ATTEMPTS):
@@ -638,17 +585,17 @@ class PostgresApiAuth:
                     continue
             raise redis.RedisError("quota completion contention")
         except redis.RedisError as exc:
-            _LOG.warning("quota reservation completion failed: %s", exc)
+            _LOG.warning("quota reservation completion failed: %s", type(exc).__name__)
 
     def release_quota_reservation(
         self, record: dict[str, Any], now: datetime, token: str
     ) -> None:
         """Release an unsuccessful request's reservation."""
-        key = self._quota_key(str(record["org_id"]), now, _budget_anchor(record, now))
+        key = self._quota_key(str(record["org_id"]), now, budget_anchor(record, now))
         try:
             self._redis.zrem(f"{key}:reservations", token)
         except redis.RedisError as exc:
-            _LOG.warning("quota reservation release failed: %s", exc)
+            _LOG.warning("quota reservation release failed: %s", type(exc).__name__)
 
     def _usage_counts(self, org_id: str, now: datetime, since: date) -> tuple[int, int]:
         """Month and post-window request counts used to seed the budget."""
@@ -670,7 +617,7 @@ class PostgresApiAuth:
                 )
                 row = cur.fetchone()
         except Exception as exc:
-            _LOG.error("quota seed query failed: %s", exc)
+            _LOG.error("quota seed query failed: %s", type(exc).__name__)
             raise SaasError(
                 503,
                 "auth_unavailable",
@@ -682,37 +629,38 @@ class PostgresApiAuth:
     def record_usage(
         self, record: dict[str, Any], now: datetime, endpoint: str = ""
     ) -> None:
-        try:
-            with self._pool.connection() as conn, conn.cursor() as cur:
-                cur.execute(
-                    """
-                        INSERT INTO usage_daily
-                            (org_id, api_key_id, day, requests)
-                        VALUES (%s::uuid, %s::uuid, %s, 1)
-                        ON CONFLICT (org_id, api_key_id, day)
-                        DO UPDATE SET requests = usage_daily.requests + 1
-                        """,
-                    (record["org_id"], record["key_id"], now.date()),
-                )
-                cur.execute(
-                    """
-                        UPDATE api_keys
-                        SET last_used_at = %s
-                        WHERE id = %s::uuid
-                          AND (
-                            last_used_at IS NULL
-                            OR last_used_at < %s - interval '1 minute'
-                          )
-                        """,
-                    (now, record["key_id"], now),
-                )
-        except Exception as exc:
-            _LOG.warning("usage recording failed: %s", exc)
-        if not endpoint:
-            return
-        try:
-            with self._pool.connection() as conn, conn.cursor() as cur:
-                cur.execute(
+        """Record one metered request on a single pooled connection.
+
+        Each write is its own transaction, so a failing endpoint breakdown
+        rollback cannot drop the billing counter or last-used timestamp.
+        """
+        statements: list[tuple[str, tuple[Any, ...]]] = [
+            (
+                """
+                    INSERT INTO usage_daily
+                        (org_id, api_key_id, day, requests)
+                    VALUES (%s::uuid, %s::uuid, %s, 1)
+                    ON CONFLICT (org_id, api_key_id, day)
+                    DO UPDATE SET requests = usage_daily.requests + 1
+                    """,
+                (record["org_id"], record["key_id"], now.date()),
+            ),
+            (
+                """
+                    UPDATE api_keys
+                    SET last_used_at = %s
+                    WHERE id = %s::uuid
+                      AND (
+                        last_used_at IS NULL
+                        OR last_used_at < %s - interval '1 minute'
+                      )
+                    """,
+                (now, record["key_id"], now),
+            ),
+        ]
+        if endpoint:
+            statements.append(
+                (
                     """
                         INSERT INTO usage_endpoint_daily
                             (org_id, api_key_id, day, endpoint, requests)
@@ -723,8 +671,17 @@ class PostgresApiAuth:
                         """,
                     (record["org_id"], record["key_id"], now.date(), endpoint),
                 )
+            )
+        try:
+            with self._pool.connection() as conn, conn.cursor() as cur:
+                for query, params in statements:
+                    try:
+                        with conn.transaction():
+                            cur.execute(query, params)
+                    except Exception as exc:
+                        _LOG.warning("usage recording failed: %s", type(exc).__name__)
         except Exception as exc:
-            _LOG.warning("endpoint usage recording failed: %s", exc)
+            _LOG.warning("usage database unavailable: %s", type(exc).__name__)
 
 
 def build_api_auth(

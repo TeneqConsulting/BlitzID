@@ -1,0 +1,354 @@
+{% extends "base.html" %}
+{% block title %}Playground | BlitzID{% endblock %}
+{% block description %}Run a real identity check with a free key. Use a sample ID or your camera; results expire after 15 minutes.{% endblock %}
+{% block body_class %}app-page{% endblock %}
+
+{% block head %}
+<script src="/static/playground.js" defer></script>
+{% endblock %}
+
+{% block body %}
+<main
+  id="main"
+  class="app-main"
+  data-api-base="{{ api_base_url }}"
+  data-csrf-token="{{ csrf_token }}"
+>
+  <div class="container pg-layout">
+    <div class="app-heading">
+      <h1 id="pg-title" tabindex="-1">Playground</h1>
+    </div>
+    <p class="lead">
+      Run a real ID check with a free key. Results expire after 15 minutes, and
+      your plan is untouched.
+    </p>
+
+    <section id="pg-ready" class="pg-state" aria-label="Playground setup">
+      <section class="app-panel" aria-labelledby="pg-doc-title">
+        <h2 id="pg-doc-title">Document</h2>
+        <div class="pg-sources" role="radiogroup" aria-label="Document source">
+          <label class="pg-source">
+            <input
+              id="pg-source-passport"
+              type="radio"
+              name="pg-source"
+              value="passport"
+              data-file="/static/passport-specimen.webp"
+              data-name="sample-passport.webp"
+              data-kind="passport"
+              checked
+            />
+            <img src="/static/passport-specimen.webp" width="615" height="418" alt="Sample passport, TD3" />
+            <span>Passport sample</span>
+          </label>
+          <label class="pg-source">
+            <input
+              id="pg-source-id_card"
+              type="radio"
+              name="pg-source"
+              value="id_card"
+              data-file="/static/nl_td1_id_specimen.jpg"
+              data-name="sample-id-card.jpg"
+              data-kind="id_card"
+            />
+            <img src="/static/nl_td1_id_specimen.jpg" width="500" height="628" alt="Sample ID card, TD1" />
+            <span>ID card sample</span>
+          </label>
+          <label class="pg-source">
+            <input
+              id="pg-source-license"
+              type="radio"
+              name="pg-source"
+              value="license"
+              data-file="/static/nys_driver_license_sample.webp"
+              data-name="sample-license.webp"
+              data-kind="license"
+            />
+            <img src="/static/nys_driver_license_sample.webp" width="980" height="642" alt="Sample driver license" />
+            <span>Driver license sample</span>
+          </label>
+          <label class="pg-source">
+            <input
+              id="pg-source-camera"
+              type="radio"
+              name="pg-source"
+              value="camera"
+              data-kind="camera"
+            />
+            <span class="pg-source__cam" aria-hidden="true"></span>
+            <span>Use my camera</span>
+          </label>
+        </div>
+        <p class="app-meta pg-upload">
+          Or upload a photo or PDF (max 5 MB).
+        </p>
+        <input
+          class="app-input"
+          id="pg-upload"
+          type="file"
+          accept="image/*,application/pdf"
+          aria-label="Upload a document"
+        />
+        <p class="pg-error pg-ready-error" id="pg-upload-error" role="alert" hidden></p>
+        <p class="app-note">
+          Results are read once and expire after 15 minutes. Use a sample to
+          avoid uploading a real ID.
+        </p>
+      </section>
+
+      <section class="app-panel" aria-labelledby="pg-analyses-summary">
+        <details id="pg-analyses" class="pg-analyses">
+          <summary id="pg-analyses-summary">
+            Analyses
+            <span class="app-meta" id="pg-analyses-count">2 selected</span>
+          </summary>
+          <div class="pg-groups">
+            <div class="pg-group">
+              <h3>Reading</h3>
+              <div class="pg-checks">
+                <label class="pg-check"><input id="pg-type-ocr" type="checkbox" name="pg-type" value="ocr" checked />Printed text <code>ocr</code></label>
+                <label class="pg-check"><input id="pg-type-mrz" type="checkbox" name="pg-type" value="mrz" checked />Machine-readable zone <code>mrz</code></label>
+                <label class="pg-check"><input id="pg-type-barcode" type="checkbox" name="pg-type" value="barcode" />PDF417 barcode <code>barcode</code></label>
+              </div>
+            </div>
+            <div class="pg-group">
+              <h3>Face</h3>
+              <div class="pg-checks">
+                <label class="pg-check"><input id="pg-type-face" type="checkbox" name="pg-type" value="face" />Face detection <code>face</code></label>
+                <label class="pg-check"><input id="pg-type-attributes" type="checkbox" name="pg-type" value="attributes" />Estimated age and sex <code>attributes</code></label>
+                <label class="pg-check"><input id="pg-type-antispoof" type="checkbox" name="pg-type" value="antispoof" />Spoof detection <code>antispoof</code></label>
+                <label class="pg-check"><input id="pg-type-verify" type="checkbox" name="pg-type" value="verify" />Selfie matches ID photo <code>verify</code></label>
+                <label class="pg-check"><input id="pg-type-liveness" type="checkbox" name="pg-type" value="liveness" />Liveness challenge <code>liveness</code></label>
+              </div>
+            </div>
+            <div class="pg-group">
+              <h3>Structure and checks</h3>
+              <div class="pg-checks">
+                <label class="pg-check"><input id="pg-type-structured" type="checkbox" name="pg-type" value="structured" />Typed fields <code>structured</code></label>
+                <label class="pg-check"><input id="pg-type-consistency" type="checkbox" name="pg-type" value="consistency" />Cross-check MRZ, print, barcode <code>consistency</code></label>
+              </div>
+            </div>
+            <div class="pg-group">
+              <h3>Tamper</h3>
+              <div class="pg-checks">
+                <label class="pg-check"><input id="pg-type-forensics" type="checkbox" name="pg-type" value="forensics" />Tamper signals <code>forensics</code></label>
+              </div>
+            </div>
+          </div>
+        </details>
+        <p class="pg-error pg-ready-error" id="pg-ready-error" role="alert" hidden></p>
+      </section>
+
+      <section class="app-panel">
+        <div class="pg-runbar">
+          <button class="button button--primary button--lg" id="pg-start" type="button">Run check</button>
+          <button class="button button--secondary" id="pg-reset" type="button">Reset</button>
+        </div>
+        <p class="app-note">
+          Each run creates a free key that expires after an hour. Your own keys
+          and quota stay untouched.
+        </p>
+      </section>
+
+      <div class="pg-sticky">
+        <button class="button button--primary button--lg" id="pg-start-sticky" type="button">Run check</button>
+      </div>
+    </section>
+
+    <section id="pg-capture" class="pg-state" aria-label="Guided capture" hidden>
+      <ol class="pg-flow" id="pg-flow-capture" aria-label="Steps"></ol>
+      <p class="pg-error" id="pg-capture-error" role="alert" hidden></p>
+
+      <section class="app-panel pg-step" data-step="front" hidden>
+        <h2 tabindex="-1">ID front</h2>
+        <div class="pg-cam">
+          <video class="pg-cam__video" playsinline muted autoplay hidden></video>
+          <div class="pg-frame">
+            <span class="pg-corner tl"></span>
+            <span class="pg-corner tr"></span>
+            <span class="pg-corner bl"></span>
+            <span class="pg-corner br"></span>
+          </div>
+          <div class="pg-cam__empty" hidden>Camera unavailable</div>
+          <div class="pg-hint">Fit the whole ID inside the frame. Even light, no glare.</div>
+        </div>
+        <div class="pg-shutter">
+          <button type="button" data-shutter="front" aria-label="Take photo"></button>
+        </div>
+        <div class="pg-fallback">
+          <label class="app-label" for="pg-file-front">Camera unavailable? Choose a photo</label>
+          <input class="app-input" id="pg-file-front" type="file" accept="image/*" data-capture-file="front" />
+        </div>
+        <p class="app-meta pg-camera-note" data-camera-note hidden>
+          Camera unavailable. Using the selected sample or an uploaded photo.
+        </p>
+      </section>
+
+      <section class="app-panel pg-step" data-step="back" hidden>
+        <h2 tabindex="-1">ID back</h2>
+        <p class="app-meta">Driver licenses only, for the barcode strip.</p>
+        <div class="pg-cam">
+          <video class="pg-cam__video" playsinline muted autoplay hidden></video>
+          <div class="pg-frame">
+            <span class="pg-corner tl"></span>
+            <span class="pg-corner tr"></span>
+            <span class="pg-corner bl"></span>
+            <span class="pg-corner br"></span>
+            <div class="pg-strip"></div>
+          </div>
+          <div class="pg-cam__empty" hidden>Camera unavailable</div>
+          <div class="pg-hint">Align the barcode strip inside the dashed band.</div>
+        </div>
+        <div class="pg-shutter">
+          <button type="button" data-shutter="back" aria-label="Take photo"></button>
+        </div>
+        <div class="pg-runbar">
+          <button class="button button--secondary" type="button" data-skip="back">No back side</button>
+        </div>
+        <div class="pg-fallback">
+          <label class="app-label" for="pg-file-back">Camera unavailable? Choose a back photo</label>
+          <input class="app-input" id="pg-file-back" type="file" accept="image/*" data-capture-file="back" />
+        </div>
+        <p class="app-meta pg-camera-note" data-camera-note hidden>
+          Camera unavailable. Add a back photo or skip this step.
+        </p>
+      </section>
+
+      <section class="app-panel pg-step" data-step="selfie" hidden>
+        <h2 tabindex="-1">Selfie</h2>
+        <div class="pg-cam">
+          <video class="pg-cam__video" playsinline muted autoplay hidden></video>
+          <div class="pg-oval"></div>
+          <div class="pg-cam__empty" hidden>Camera unavailable</div>
+          <div class="pg-hint">Look straight at the camera. Remove hats and glasses.</div>
+        </div>
+        <div class="pg-shutter">
+          <button type="button" data-shutter="selfie" aria-label="Take photo"></button>
+        </div>
+        <div class="pg-fallback">
+          <label class="app-label" for="pg-file-selfie">Camera unavailable? Choose a selfie</label>
+          <input class="app-input" id="pg-file-selfie" type="file" accept="image/*" data-capture-file="selfie" />
+        </div>
+        <p class="app-meta pg-camera-note" data-camera-note hidden>
+          Camera unavailable. Choose a selfie to continue.
+        </p>
+      </section>
+
+      <section class="app-panel pg-step" data-step="liveness" hidden>
+        <h2 tabindex="-1">Liveness</h2>
+        <div class="pg-cam">
+          <video class="pg-cam__video" playsinline muted autoplay hidden></video>
+          <div class="pg-oval"></div>
+          <div class="pg-cam__empty" hidden>Camera unavailable</div>
+          <div class="pg-hint" id="pg-liveness-hint" aria-live="polite">Requesting a challenge…</div>
+        </div>
+        <div class="pg-shutter">
+          <button type="button" data-shutter="liveness" aria-label="Capture frame" disabled></button>
+        </div>
+        <div class="pg-dots" id="pg-liveness-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+        <p class="app-meta pg-liveness-progress" id="pg-liveness-progress" aria-live="polite">
+          0 of 3 frames captured
+        </p>
+        <div class="pg-fallback">
+          <label class="app-label" for="pg-file-liveness">Camera unavailable? Add a frame</label>
+          <input class="app-input" id="pg-file-liveness" type="file" accept="image/*" data-capture-file="liveness" disabled />
+        </div>
+        <p class="pg-error" id="pg-liveness-error" role="alert" hidden></p>
+        <div class="pg-runbar" id="pg-liveness-retry" hidden>
+          <button class="button button--primary" type="button" data-action="retry-liveness">New challenge</button>
+        </div>
+        <p class="app-meta pg-camera-note" data-camera-note hidden>
+          Camera unavailable. Add 3 frames from your library.
+        </p>
+      </section>
+
+      <div class="pg-runbar">
+        <button class="button button--secondary" type="button" data-action="cancel">Cancel</button>
+      </div>
+    </section>
+
+    <section id="pg-running" class="pg-state" aria-label="Analyzing" hidden>
+      <ol class="pg-flow" id="pg-flow-running" aria-label="Steps"></ol>
+      <section class="app-panel">
+        <h2 tabindex="-1">Analyzing</h2>
+        <div class="pg-running">
+          <div class="demo__doc is-scanning">
+            <img id="pg-running-image" alt="" />
+          </div>
+          <div>
+            <p class="pg-status">
+              <strong>Working…</strong>
+              <span class="app-meta" id="pg-running-elapsed">0s elapsed</span>
+            </p>
+            <p class="app-meta">
+              This usually takes 15–25 seconds.
+            </p>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <section id="pg-result" class="pg-state pg-result" aria-label="Result" hidden>
+      <ol class="pg-flow" id="pg-flow-result" aria-label="Steps"></ol>
+      <section class="app-panel" aria-labelledby="pg-result-title">
+        <div class="pg-result-head">
+          <h2 id="pg-result-title" tabindex="-1">Result</h2>
+          <span class="pg-chip" id="pg-result-chip" hidden>failed</span>
+          <span class="app-meta" id="pg-result-meta"></span>
+        </div>
+        <p class="pg-error" id="pg-result-error" role="alert" hidden></p>
+        <div id="pg-result-body">
+          <div class="pg-summary" id="pg-summary" aria-live="polite">
+            <p class="pg-summary__title"><strong id="pg-summary-title">Done</strong></p>
+            <ul class="pg-summary__list" id="pg-summary-list"></ul>
+          </div>
+          <details class="pg-json">
+            <summary>View full JSON</summary>
+            <div class="code-card">
+              <div class="code-card__bar">
+                <span class="code-card__title">result.json</span>
+                <button class="copy-button" type="button" data-copy="pg-result-json" hidden>Copy</button>
+              </div>
+              <pre class="code-block" id="pg-result-json" tabindex="0"></pre>
+            </div>
+          </details>
+          <p class="app-note">
+            Copy what you need. Refresh or leave this page and the result is gone.
+          </p>
+          <h3>Reproduce this request</h3>
+          <div class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__title">curl</span>
+              <button class="copy-button" type="button" data-copy="pg-snippet-curl" hidden>Copy</button>
+            </div>
+            <pre class="code-block" id="pg-snippet-curl" tabindex="0"></pre>
+          </div>
+          <div class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__title">python</span>
+              <button class="copy-button" type="button" data-copy="pg-snippet-python" hidden>Copy</button>
+            </div>
+            <pre class="code-block" id="pg-snippet-python" tabindex="0"></pre>
+          </div>
+        </div>
+        <div class="pg-runbar">
+          <button class="button button--primary" type="button" data-action="again">Run again</button>
+        </div>
+      </section>
+    </section>
+
+    <section id="pg-fatal" class="pg-state" aria-label="Playground error" hidden>
+      <section class="app-panel">
+        <h2 id="pg-fatal-title" tabindex="-1">
+          Playground <span class="pg-chip" id="pg-fatal-chip">error</span>
+        </h2>
+        <p class="pg-error" id="pg-fatal-message" role="alert"></p>
+        <div class="pg-runbar">
+          <button class="button button--primary" type="button" data-action="again">Start over</button>
+        </div>
+      </section>
+    </section>
+  </div>
+</main>
+{% include "_app_footer.html" %}
+{% endblock %}

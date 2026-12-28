@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BlitzID API",
-    "description": "Analyze identity documents and faces.\n\n## Quickstart\n\nCreate an API key in the [dashboard](/dashboard), then follow the\n[hosted quickstart](https://github.com/TeneqConsulting/BlitzID/blob/HEAD/docs/integration.md#hosted-quickstart).\n\nSubmit an image or PDF to `POST /v1/analyze` and poll the returned `status_url`.\nSave the first `done` or `failed` response; later reads return `410`.\n`POST /v1/verify` is a separate endpoint for 1:1 face comparison.\n\n## Authentication\n\nHosted requests use `Authorization: Bearer <api key>`. Jobs are scoped to the\nkey's organization. Self-hosted deployments do not require a key by default.\n\n## Errors\n\n`400` bad upload or unavailable engine \u00b7 `401` invalid key \u00b7 `403` no active\nplan \u00b7 `404` unknown job id \u00b7 `410` result claimed or expired \u00b7 `413` upload\ntoo large \u00b7 `415` PDF on an image-only route \u00b7 `422` invalid field or no\nusable face \u00b7 `429 rate_limited` or `429 auth_rate_limited` check the key if\napplicable and honor `Retry-After` \u00b7 `429 quota_exceeded` wait for the budget\nreset or upgrade \u00b7 `503` temporarily unavailable (retry with backoff and\nhonor `Retry-After` when present).\n\n",
+    "description": "Analyze identity documents and faces.\n\n## Quickstart\n\nCreate an API key in the [dashboard](/dashboard), then follow the\n[hosted quickstart](https://github.com/TeneqConsulting/BlitzID/blob/HEAD/docs/integration.md#hosted-quickstart).\n\nSubmit an image or PDF to `POST /v1/analyze` and poll the returned `status_url`.\nSave the first `done` or `failed` response; later reads return `410`.\n`POST /v1/verify` is a separate endpoint for 1:1 face comparison.\n\n## Authentication\n\nHosted requests use `Authorization: Bearer <api key>`. Jobs are scoped to the\nkey's organization. Self-hosted deployments do not require a key by default.\n\n## Errors\n\nEvery error response uses one envelope: `{\"error\": {\"code\", \"message\"}}`.\n`400` bad upload or unavailable engine \u00b7 `401` invalid key \u00b7 `403` no active\nplan \u00b7 `404` unknown job id \u00b7 `410` result claimed or expired \u00b7 `413` upload\ntoo large \u00b7 `415` PDF on an image-only route \u00b7 `422` invalid field or no\nusable face \u00b7 `429 rate_limited` or `429 auth_rate_limited` check the key if\napplicable and honor `Retry-After` \u00b7 `429 quota_exceeded` wait for the budget\nreset or upgrade \u00b7 `503` temporarily unavailable (retry with backoff and\nhonor `Retry-After` when present).\n\n",
     "contact": {
       "name": "BlitzID",
       "url": "https://blitzid.io/",
@@ -12,7 +12,7 @@
       "name": "MIT",
       "url": "https://github.com/TeneqConsulting/BlitzID/blob/HEAD/LICENSE"
     },
-    "version": "0.7.1"
+    "version": "0.8.0"
   },
   "servers": [
     {
@@ -107,7 +107,14 @@
             "description": "Upload exceeds the configured size cap."
           },
           "422": {
-            "description": "Missing, unknown, or malformed analysis type."
+            "description": "Missing, unknown, or malformed analysis type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           },
           "503": {
             "description": "Job queue full or job store unavailable.",
@@ -235,7 +242,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -333,7 +340,14 @@
             "description": "PDF upload; this endpoint accepts images only."
           },
           "422": {
-            "description": "Unknown `side` value."
+            "description": "Unknown `side` value.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           },
           "503": {
             "description": "Document crop fallback model unavailable."
@@ -441,7 +455,14 @@
             "description": "PDF upload; this endpoint accepts images only."
           },
           "422": {
-            "description": "Invalid threshold or bbox, or no usable face in an image."
+            "description": "Invalid threshold or bbox, or no usable face in an image.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -552,7 +573,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -653,7 +674,14 @@
             "description": "PDF upload; this endpoint accepts images only."
           },
           "422": {
-            "description": "No usable face in a frame."
+            "description": "No usable face in a frame.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           },
           "503": {
             "description": "Challenge store unavailable (retry after `Retry-After`).",
@@ -736,7 +764,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -1410,7 +1438,7 @@
           "error"
         ],
         "title": "ErrorResponse",
-        "description": "Error envelope for authentication, plan, and limit failures."
+        "description": "Error envelope for all API failures."
       },
       "FaceAttributeItem": {
         "properties": {
@@ -1780,19 +1808,6 @@
         ],
         "title": "ForensicsSection",
         "description": "Advisory classical tamper signals (`forensics`)."
-      },
-      "HTTPValidationError": {
-        "properties": {
-          "detail": {
-            "items": {
-              "$ref": "#/components/schemas/ValidationError"
-            },
-            "type": "array",
-            "title": "Detail"
-          }
-        },
-        "type": "object",
-        "title": "HTTPValidationError"
       },
       "HealthResponse": {
         "properties": {
@@ -2662,46 +2677,6 @@
         ],
         "title": "SuspectRegion",
         "description": "Suspect rectangle in source image pixels."
-      },
-      "ValidationError": {
-        "properties": {
-          "loc": {
-            "items": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "integer"
-                }
-              ]
-            },
-            "type": "array",
-            "title": "Location"
-          },
-          "msg": {
-            "type": "string",
-            "title": "Message"
-          },
-          "type": {
-            "type": "string",
-            "title": "Error Type"
-          },
-          "input": {
-            "title": "Input"
-          },
-          "ctx": {
-            "type": "object",
-            "title": "Context"
-          }
-        },
-        "type": "object",
-        "required": [
-          "loc",
-          "msg",
-          "type"
-        ],
-        "title": "ValidationError"
       },
       "VerifyResponse": {
         "properties": {

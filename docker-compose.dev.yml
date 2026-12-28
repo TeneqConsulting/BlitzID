@@ -14,7 +14,7 @@
 # sign-in requires real dev OAuth client credentials in .env with redirect
 # URIs http://localhost:8001/auth/callback/google and
 # http://localhost:8001/auth/callback/github (the non-Docker local server
-# documented in web/README.md uses port 18081 instead). Without credentials
+# uses port 18081 instead). Without credentials
 # the login page has no sign-in buttons. Do not combine this file with
 # docker-compose.yml or the Coolify file.
 #
@@ -77,6 +77,7 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:-blitzid-local-dev}@postgres:5432/${POSTGRES_DB:-blitzid}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       APP_BASE_URL: http://localhost:8001
+      BLITZID_API_PUBLIC_URL: http://127.0.0.1:17800
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--reload"]
     ports:
       - "127.0.0.1:8001:8080"
@@ -126,13 +127,19 @@ services:
       BLITZID_API_MAX_UPLOAD_MB: ${BLITZID_API_MAX_UPLOAD_MB:-20}
       BLITZID_API_JOB_TTL_SECONDS: ${BLITZID_API_JOB_TTL_SECONDS:-900}
       BLITZID_API_MAX_QUEUED_JOBS: ${BLITZID_API_MAX_QUEUED_JOBS:-50}
+      BLITZID_API_MAX_QUEUED_PER_ORG: ${BLITZID_API_MAX_QUEUED_PER_ORG:-0}
+      BLITZID_API_MAX_STORED_RESULTS: ${BLITZID_API_MAX_STORED_RESULTS:-200}
       BLITZID_API_MAX_CONCURRENT_JOBS: ${BLITZID_API_MAX_CONCURRENT_JOBS:-2}
+      BLITZID_API_LLM_CONCURRENCY: ${BLITZID_API_LLM_CONCURRENCY:-2}
+      BLITZID_API_OCR_CONCURRENCY: ${BLITZID_API_OCR_CONCURRENCY:-2}
       BLITZID_API_MAX_INGEST_CONCURRENCY: ${BLITZID_API_MAX_INGEST_CONCURRENCY:-2}
+      BLITZID_API_BODY_TIMEOUT_SECONDS: ${BLITZID_API_BODY_TIMEOUT_SECONDS:-30}
       BLITZID_API_JOB_TIMEOUT_SECONDS: ${BLITZID_API_JOB_TIMEOUT_SECONDS:-300}
       BLITZID_API_JOB_LEASE_SECONDS: ${BLITZID_API_JOB_LEASE_SECONDS:-120}
-      BLITZID_API_CV_THREADS: ${BLITZID_API_CV_THREADS:-8}
+      BLITZID_API_CV_THREADS: ${BLITZID_API_CV_THREADS:-4}
       BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE: ${BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE:-1200}
       BLITZID_API_CROP_ALLOW_DOWNLOADS: ${BLITZID_API_CROP_ALLOW_DOWNLOADS:-0}
+      BLITZID_API_CORS_ORIGINS: http://127.0.0.1:8001,http://localhost:8001
       BLITZID_API_AUTH_REQUIRED: "1"
       BLITZID_SAAS_DATABASE_URL: postgresql://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:-blitzid-local-dev}@postgres:5432/${POSTGRES_DB:-blitzid}
     command: ["uvicorn", "blitzid.api:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]

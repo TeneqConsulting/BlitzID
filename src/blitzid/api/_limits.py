@@ -12,28 +12,15 @@ from __future__ import annotations
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from blitzid.api._routes import LIVENESS_SESSION_ROUTE, VERIFY_ROUTE
+from blitzid.api._routes import file_count_for_path
 
 #: Multipart boundaries/headers/footer add a small amount over file bytes.
 _MULTIPART_OVERHEAD_BYTES = 1024 * 1024
 _DEFAULT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 
-class _BodyTooLarge(Exception):
+class BodyTooLarge(Exception):
     """Internal signal raised from the counting receive wrapper."""
-
-
-def _file_count_for_path(path: str) -> int:
-    """Upload file slots the route parses; keeps the body budget per route.
-
-    A route added with more file parts must be listed here or its
-    uploads are rejected above the per-file budget mid-stream.
-    """
-    if path == VERIFY_ROUTE:
-        return 2
-    if path == LIVENESS_SESSION_ROUTE:
-        return 3
-    return 1
 
 
 class BodySizeLimitMiddleware:
@@ -47,7 +34,7 @@ class BodySizeLimitMiddleware:
         app = scope.get("app")
         config = getattr(getattr(app, "state", None), "config", None)
         max_upload = getattr(config, "max_upload_bytes", None) or self.default_limit
-        files = _file_count_for_path(scope.get("path", ""))
+        files = file_count_for_path(scope.get("path", ""))
         file_budget = max_upload * files
         return file_budget + min(_MULTIPART_OVERHEAD_BYTES, file_budget)
 
@@ -77,7 +64,7 @@ class BodySizeLimitMiddleware:
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > limit:
-                    raise _BodyTooLarge
+                    raise BodyTooLarge
             return message
 
         async def tracked_send(message: Message) -> None:
@@ -88,7 +75,7 @@ class BodySizeLimitMiddleware:
 
         try:
             await self.app(scope, limited_receive, tracked_send)
-        except _BodyTooLarge:
+        except BodyTooLarge:
             if response_started:
                 raise
             await self._reject(scope, receive, send, limit)
@@ -97,10 +84,13 @@ class BodySizeLimitMiddleware:
     async def _reject(scope: Scope, receive: Receive, send: Send, limit: int) -> None:
         response = JSONResponse(
             {
-                "detail": (
-                    "request body exceeds the upload limit "
-                    f"({limit // (1024 * 1024)} MB)"
-                )
+                "error": {
+                    "code": "payload_too_large",
+                    "message": (
+                        "request body exceeds the upload limit "
+                        f"({limit // (1024 * 1024)} MB)"
+                    ),
+                }
             },
             status_code=413,
         )

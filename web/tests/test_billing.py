@@ -13,7 +13,6 @@ from sqlalchemy.orm import Session
 
 from app.billing import (
     BillingUnavailable,
-    StripeBilling,
     SubscriptionSnapshot,
     apply_subscription,
     assign_plan,
@@ -22,6 +21,7 @@ from app.billing import (
     month_requests,
     stripe_configuration_problems,
 )
+from app.billing_stripe import StripeBilling
 from app.config import Settings
 from app.db import Database
 from app.entitlement import budget_since, budget_used, effective_plan

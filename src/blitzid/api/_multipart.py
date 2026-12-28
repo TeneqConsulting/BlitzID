@@ -9,6 +9,7 @@ per-part caps, and never writes upload bytes to disk.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -18,10 +19,10 @@ from fastapi import HTTPException, Request
 from python_multipart.exceptions import FormParserError
 from python_multipart.multipart import MultipartParser, parse_options_header
 
-from blitzid.api._limits import _file_count_for_path
+from blitzid.api._routes import file_count_for_path
 
 _DEFAULT_MAX_FIELD_BYTES = 64 * 1024
-_DEFAULT_MAX_FIELDS = 8
+_DEFAULT_MAX_FIELDS = 16
 _MAX_PART_HEADER_BYTES = 64 * 1024
 _ALLOWED_CHARSETS: Mapping[str, str] = MappingProxyType(
     {
@@ -263,26 +264,29 @@ def _parser_callbacks(parser: _BoundedMultiPartParser) -> Any:
 async def parse_upload_form(request: Request) -> AsyncIterator[ParsedUploadForm]:
     """FastAPI dependency: parse a bounded multipart upload in memory.
 
-    The route's file budget (see ``_limits._file_count_for_path``) and
+    The route's file budget (see ``_routes.file_count_for_path``) and
     ``ApiConfig.max_upload_bytes`` bound file parts; text fields are
-    capped at 64 KiB. The dependency holds a per-process upload
-    semaphore (sized by ``max_ingest_concurrency``) for the whole
-    request, so concurrent uploads cannot multiply per-request buffers
-    and exhaust memory. Malformed multipart data is a ``400``, an
-    unsupported charset is a ``400``, text that fails to decode under
-    the declared charset is a ``400``, and a non-multipart body is a
-    ``422``.
+    capped at 64 KiB. An admission semaphore bounded by
+    ``max_ingest_concurrency`` is held through the route handler, so
+    buffered forms and worker-pool waiters stay bounded, while a
+    separate parse semaphore is released before handlers run so slow
+    inference does not block parsing within that bound. Each body read
+    must finish within ``body_timeout_seconds``. Malformed multipart
+    data is a ``400``, an unsupported charset is a ``400``, text that
+    fails to decode under the declared charset is a ``400``, and a
+    non-multipart body is a ``422``.
 
     Args:
         request: Request carrying the multipart body; its app state
-            supplies ``config`` and ``upload_parse_semaphore``.
+            supplies ``config``, ``upload_admission_semaphore``, and
+            ``upload_parse_semaphore``.
 
     Yields:
         The parsed text fields and in-memory file parts.
 
     Raises:
-        HTTPException: On parse errors, text decoding failures, or limit
-            violations.
+        HTTPException: On parse errors, text decoding failures, timeouts,
+            or limit violations.
     """
     raw_content_type = request.headers.get("content-type", "")
     media_type, params = parse_options_header(raw_content_type.encode("latin-1"))
@@ -297,22 +301,34 @@ async def parse_upload_form(request: Request) -> AsyncIterator[ParsedUploadForm]
 
     config = request.app.state.config
     max_file_bytes = config.max_upload_bytes
-    semaphore = request.app.state.upload_parse_semaphore
-    async with semaphore:
-        parser = _BoundedMultiPartParser(
-            max_files=_file_count_for_path(request.url.path),
-            max_file_bytes=max_file_bytes,
-            max_fields=_DEFAULT_MAX_FIELDS,
-            max_field_bytes=_DEFAULT_MAX_FIELD_BYTES,
-            charset=charset,
-        )
-        callbacks = _parser_callbacks(parser)
-        stream_parser = MultipartParser(boundary, cast(Any, callbacks))
+    admission = request.app.state.upload_admission_semaphore
+    parse_semaphore = request.app.state.upload_parse_semaphore
+    await admission.acquire()
+    try:
+        await parse_semaphore.acquire()
         try:
-            async for chunk in request.stream():
-                if chunk:
-                    stream_parser.write(chunk)
-            stream_parser.finalize()
-        except FormParserError as exc:
-            raise _invalid_multipart() from exc
+            parser = _BoundedMultiPartParser(
+                max_files=file_count_for_path(request.url.path),
+                max_file_bytes=max_file_bytes,
+                max_fields=_DEFAULT_MAX_FIELDS,
+                max_field_bytes=_DEFAULT_MAX_FIELD_BYTES,
+                charset=charset,
+            )
+            callbacks = _parser_callbacks(parser)
+            stream_parser = MultipartParser(boundary, cast(Any, callbacks))
+            try:
+                async with asyncio.timeout(config.body_timeout_seconds):
+                    try:
+                        async for chunk in request.stream():
+                            if chunk:
+                                stream_parser.write(chunk)
+                        stream_parser.finalize()
+                    except FormParserError as exc:
+                        raise _invalid_multipart() from exc
+            except TimeoutError as exc:
+                raise HTTPException(408, "request body timed out") from exc
+        finally:
+            parse_semaphore.release()
         yield ParsedUploadForm(fields=parser.fields, files=parser.files)
+    finally:
+        admission.release()

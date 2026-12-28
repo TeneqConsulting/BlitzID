@@ -21,7 +21,9 @@ UNUSABLE_STATUSES: Final = frozenset(
 
 #: Plans a subscription can govern; anything else is an unknown billing
 #: state and blocks access until support resolves it.
-PLAN_NAMES: Final = frozenset({"free", "starter", "pro", "scale", "enterprise"})
+PLAN_NAMES: Final = frozenset(
+    {"free", "playground", "starter", "pro", "scale", "enterprise"}
+)
 
 #: Slack for renewal events still in flight: Stripe delivers the
 #: updated subscription around the period boundary, so access must not
@@ -73,7 +75,7 @@ def effective_plan(
     """
     if plan not in PLAN_NAMES:
         return "none"
-    if plan == "free" or plan == "enterprise":
+    if plan in {"free", "playground", "enterprise"}:
         return plan
     return "free" if subscription_over(status, cancel_at, now) else plan
 
@@ -107,7 +109,7 @@ def entitled(
     effective = effective_plan(plan, status, cancel_at, now)
     if effective == "none":
         return False
-    if effective == "free":
+    if effective in {"free", "playground"}:
         return True
     return paid_entitled(status, cancel_at, grace_until, current_period_end, now)
 

@@ -12,6 +12,11 @@ The public site and the hosted product:
   600/minute, 10 keys) upgrades through Stripe Checkout and the Customer Portal.
   Every plan includes all hosted API analyses.
 - Usage for the current month, read from `usage_daily`.
+- `/dashboard/playground`: real ID checks from the browser with a
+  short-lived, free Playground key in a hidden per-user `Playground`
+  organization on a bounded `playground` plan (20 runs per user per day).
+  Run against a built-in sample ID in one tap, or capture a document,
+  selfie, and liveness challenge with the camera.
 
 Self-hosting the API does not require any of this: `docker-compose.yml`
 runs only the API stack (`api`, `redis`, `models`, `logs`). The hosted
@@ -38,8 +43,11 @@ web/
 ```
 
 `app/static/passport-specimen.webp` is a web-sized copy of
-`images/td3_passport_specimen.jpg` — an ICAO specimen data page with
+`images/td3_passport_specimen.jpg` — an ICAO sample data page with
 synthetic content (no real person), attributed in `images/README.md`.
+`app/static/nl_td1_id_specimen.jpg` and
+`app/static/nys_driver_license_sample.webp` are copies of the sample
+fixtures in `images/`, attributed there too, used by the Playground.
 
 ## Local development
 
@@ -168,7 +176,8 @@ schema always matches the API release in the same build context.
 | --- | --- | --- |
 | `DATABASE_URL` | `sqlite+pysqlite:///./web.db` | Postgres in production (`postgresql+psycopg://…`) |
 | `SESSION_SECRET` | random per process | Signs the session cookie; required in production (32+ chars, no placeholders) |
-| `APP_BASE_URL` | `http://localhost:18081` | OAuth redirect base and Stripe return URLs |
+| `APP_BASE_URL` | `http://localhost:18081` | OAuth redirect base and Stripe return URLs; Coolify derives it from `BLITZID_WEB_DOMAIN` |
+| `BLITZID_API_PUBLIC_URL` | `https://api.blitzid.io` | API origin used by the Playground's browser calls and page CSP `connect-src`; Coolify derives it from `BLITZID_API_DOMAIN`, dev Compose sets `http://127.0.0.1:17800` |
 | `REDIS_URL` | `redis://localhost:6379/0` | API-key cache invalidation; Compose passes it to the API as `BLITZID_API_REDIS_URL` |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | empty | Enables Google OIDC |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | empty | Enables GitHub OAuth |
@@ -191,7 +200,14 @@ Hosted API enforcement (API service):
 ```dotenv
 BLITZID_SAAS_DATABASE_URL=postgresql://...
 BLITZID_API_AUTH_REQUIRED=1
+BLITZID_API_CORS_ORIGINS=https://blitzid.io
 ```
+
+`BLITZID_API_CORS_ORIGINS` is read by the API service (comma-separated
+browser origins allowed to call it directly; default ports are normalized
+and `*` allows any origin; dev Compose sets the two `localhost:8001`
+origins, Coolify derives it from `BLITZID_WEB_DOMAIN`). Requests without
+an `Origin` header are unchanged.
 
 ## Docker
 
@@ -252,9 +268,10 @@ so Coolify runs the file verbatim. Do not use `docker-compose.yml` (the
 API-only self-hosted stack) or `docker-compose.dev.yml`.
 
 Set `POSTGRES_PASSWORD` and `SESSION_SECRET` (generate each with
-`openssl rand -hex 32` for a fresh install), set `APP_BASE_URL` and
-`BLITZID_WEB_DOMAIN` to the same HTTPS web origin, and set
-`BLITZID_API_DOMAIN` to the API's HTTPS origin. `BLITZID_IMAGE_TAG` and
+`openssl rand -hex 32` for a fresh install), set `BLITZID_WEB_DOMAIN`
+to the HTTPS web origin and `BLITZID_API_DOMAIN` to the API's HTTPS
+origin; `APP_BASE_URL`, CORS, and the Playground API origin derive from
+them unless overridden. `BLITZID_IMAGE_TAG` and
 `BLITZID_MODELS_IMAGE_TAG` are required; use the published `v*` tag (keep
 `BLITZID_MODELS_IMAGE_TAG` pinned across app releases). Existing deployments
 upgrading to the pinned downloader must add `BLITZID_MODELS_IMAGE_TAG`
@@ -270,8 +287,9 @@ Make both GHCR packages public or authenticate Coolify to GHCR.
 
 The file is capped for an 8 vCPU / 16 GB server: API 8g, Redis 2.5g,
 Postgres 2g, web 768m; add 4–8 GB swap because model loading peaks before
-steady state. API concurrency defaults to 4; lower
-`BLITZID_API_MAX_CONCURRENT_JOBS` to 2 if jobs are latency-sensitive.
+steady state. API concurrency defaults to 2 jobs, 4 OpenCV/branch/OCR
+threads, 2 OCR readers, and 2 LLM calls; raise with matching CPU/memory
+headroom.
 
 A raw Compose deploy stops and replaces changed containers in place, so it
 is not zero-downtime; `web` and `api` get `stop_grace_period` and Caddy

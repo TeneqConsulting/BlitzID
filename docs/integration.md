@@ -146,9 +146,15 @@ for the Coolify settings and the required release tag.
 | `BLITZID_API_MAX_UPLOAD_MB` | no (20) | upload cap per file |
 | `BLITZID_API_JOB_TTL_SECONDS` | no (900) | how long results live |
 | `BLITZID_API_MAX_QUEUED_JOBS` | no (50) | queue depth before `503` |
-| `BLITZID_API_MAX_CONCURRENT_JOBS` | no (2) | worker threads |
+| `BLITZID_API_MAX_QUEUED_PER_ORG` | no (0) | per-organization queued-job cap (`0` disables; hosted stack uses 25) |
+| `BLITZID_API_MAX_STORED_RESULTS` | no (200) | cap on unclaimed stored results (`0` disables) |
+| `BLITZID_API_MAX_CONCURRENT_JOBS` | no (2) | worker threads, sized for an 8 vCPU host by default |
+| `BLITZID_API_LLM_CONCURRENCY` | no (2) | simultaneous structured/consistency LLM extractions per process |
+| `BLITZID_API_OCR_CONCURRENCY` | no (2) | independent OCR readers per process (bounded by workers) |
 | `BLITZID_API_MAX_INGEST_CONCURRENCY` | no (2) | simultaneous multipart parses/decodes/crops per process |
-| `BLITZID_API_CV_THREADS` | no (8) | OpenCV thread budget pinned for the API process |
+| `BLITZID_API_BODY_TIMEOUT_SECONDS` | no (30) | max seconds to read one upload body before `408` |
+| `BLITZID_API_CV_THREADS` | no (4) | OpenCV/branch/OCR thread budget pinned for the API process |
+| `BLITZID_API_CORS_ORIGINS` | no (empty) | comma-separated browser origins allowed to call the API directly (`*` allows any; default ports normalized) |
 | `BLITZID_API_JOB_TIMEOUT_SECONDS` | no (300) | wall-clock job budget (checked between sections/pages) |
 | `BLITZID_API_JOB_LEASE_SECONDS` | no (120) | crash-recovery lease |
 | `BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE` | no (1200) | shared per-minute cap on cache-miss API-key lookups |

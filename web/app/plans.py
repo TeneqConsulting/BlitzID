@@ -1,8 +1,7 @@
 """Hosted plan catalog and dashboard-side limits.
 
-The API enforces quotas and rate limits from ``PLAN_LIMITS`` in
-``src/blitzid/api/_auth.py``; both limits are mirrored here for
-the dashboard and a contract test in ``tests/test_api_auth.py`` fails
+The API enforces quotas and rate limits from its entitlement module;
+both limits are mirrored here for the dashboard, and contract tests fail
 when the two drift. ``max_keys`` is dashboard-only.
 """
 
@@ -30,6 +29,12 @@ class Plan:
 PLANS: dict[str, Plan] = {
     FREE_PLAN: Plan(
         monthly_price_usd=0, request_quota=100, max_keys=1, requests_per_minute=10
+    ),
+    "playground": Plan(
+        monthly_price_usd=None,
+        request_quota=2_000,
+        max_keys=None,
+        requests_per_minute=300,
     ),
     "starter": Plan(
         monthly_price_usd=20, request_quota=2_500, max_keys=1, requests_per_minute=60

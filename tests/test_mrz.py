@@ -7,6 +7,8 @@ Test vectors are the public ICAO 9303 specimen strings.
 from __future__ import annotations
 
 import sys
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -496,6 +498,34 @@ class TestMRZReaderParse:
         reader = MRZReader(reader=_FakeOCRReader([]))  # type: ignore[arg-type]
         with pytest.raises(MRZError, match="no MRZ found"):
             reader.parse([])
+
+    def test_fallback_recognizer_construction_is_serialized(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[int] = []
+        first_started = threading.Event()
+        release = threading.Event()
+
+        class _FakeRecognizer:
+            def __init__(self, **kwargs: object) -> None:
+                del kwargs
+                calls.append(1)
+                if len(calls) == 1:
+                    first_started.set()
+                    assert release.wait(timeout=2.0)
+
+        monkeypatch.setattr("blitzid.reading.mrz.MRZRecognizer", _FakeRecognizer)
+        reader = MRZReader(reader=_FakeOCRReader([]))  # type: ignore[arg-type]
+        first = threading.Thread(target=reader._fallback_recognizer)
+        second = threading.Thread(target=reader._fallback_recognizer)
+        first.start()
+        assert first_started.wait(timeout=2.0)
+        second.start()
+        time.sleep(0.05)
+        release.set()
+        first.join(timeout=2.0)
+        second.join(timeout=2.0)
+        assert len(calls) == 1
 
 
 class TestPrintedLines:

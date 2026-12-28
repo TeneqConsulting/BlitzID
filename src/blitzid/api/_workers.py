@@ -25,16 +25,31 @@ from blitzid.api._jobs import ClaimedJob, RedisJobStore, StaleClaimError
 from blitzid.api._routes import ANALYZE_ROUTE
 
 _LOG = logging.getLogger(__name__)
-#: Idle claim poll interval. Kept short so a submitted job starts without
-#: a perceptible queue delay; the stop event wakes workers immediately.
-_IDLE_POLL_SECONDS = 0.01
+#: How long a worker's blocking claim waits for the next job before
+#: re-checking the stop event. Job start latency stays near zero (the
+#: queue pop wakes on submit) while idle replicas issue about one
+#: Redis round trip per worker per second instead of polling.
+_CLAIM_BLOCK_SECONDS = 1.0
 #: How long shutdown waits for running analyses before handing their
 #: claims back to the queue. Must stay below Compose's stop grace period.
 _SHUTDOWN_DRAIN_SECONDS = 25.0
+#: Backoff after a store error before the next claim attempt.
+_STORE_BACKOFF_SECONDS = 1.0
 
 
 class _JobCancelled(Exception):
     """Raised in a worker whose claim on the running job was lost."""
+
+
+def _lease_lost(failures: int, interval: float, lease_seconds: float) -> bool:
+    """Whether consecutive renewal failures span the claim lease.
+
+    A Redis outage longer than the lease expires the claim key while
+    the analysis keeps running; the sweeper then requeues the job and
+    another worker re-runs it. Abandoning at the lease boundary keeps
+    that duplicate work bounded to one extra run per outage.
+    """
+    return failures * interval >= lease_seconds
 
 
 class Workers:
@@ -100,7 +115,11 @@ class Workers:
         try:
             released = self._store.release(claimed.job_id, claimed.token)
         except redis.RedisError as e:
-            _LOG.warning("job %s release on shutdown failed: %s", claimed.job_id, e)
+            _LOG.warning(
+                "job %s release on shutdown failed: %s",
+                claimed.job_id,
+                type(e).__name__,
+            )
             return
         if released:
             _LOG.info(
@@ -112,7 +131,6 @@ class Workers:
         while not self._stop.is_set():
             claimed = self._claim_safely()
             if claimed is None:
-                self._stop.wait(_IDLE_POLL_SECONDS)
                 continue
             if self._stop.is_set():
                 self._release_on_shutdown(claimed)
@@ -148,7 +166,7 @@ class Workers:
         cancelled = threading.Event()
         try:
             deadline = time.monotonic() + self._config.job_timeout_seconds
-            with self._lease_heartbeat(claimed, cancelled):
+            with self._lease_heartbeat(claimed, cancelled, deadline):
                 result = run_job(claimed.image, claimed.types, self._engines, deadline)
         except _JobCancelled:
             _LOG.warning(
@@ -170,7 +188,11 @@ class Workers:
                 claimed.job_id,
             )
         except redis.RedisError as e:
-            _LOG.error("job %s result lost (store unavailable): %s", claimed.job_id, e)
+            _LOG.error(
+                "job %s result lost (store unavailable): %s",
+                claimed.job_id,
+                type(e).__name__,
+            )
         else:
             self._record_analysis(claimed, result)
 
@@ -192,23 +214,27 @@ class Workers:
                 outcome=classify_analysis(result),
             )
         except Exception as e:
-            _LOG.warning("analysis metric dropped: %s", e)
+            _LOG.warning("analysis metric dropped: %s", type(e).__name__)
 
     @contextmanager
     def _lease_heartbeat(
-        self, claimed: ClaimedJob, cancelled: threading.Event
+        self,
+        claimed: ClaimedJob,
+        cancelled: threading.Event,
+        deadline: float | None = None,
     ) -> Iterator[None]:
         """Extend a job's claim lease on a background thread.
 
         Sets *cancelled* when the claim lease is lost (the running
         analysis is not interrupted); the check after the context
         exits raises :class:`_JobCancelled` so the worker discards
-        its result.
+        its result. Once *deadline* passes, renewal stops so a wedged
+        analysis cannot hold the claim forever.
         """
         stop = threading.Event()
         heartbeat = threading.Thread(
             target=self._heartbeat,
-            args=(claimed, stop, cancelled),
+            args=(claimed, stop, cancelled, deadline),
             name=f"blitzid-heartbeat-{claimed.job_id}",
             daemon=True,
         )
@@ -222,35 +248,61 @@ class Workers:
             raise _JobCancelled
 
     def _heartbeat(
-        self, claimed: ClaimedJob, stop: threading.Event, cancelled: threading.Event
+        self,
+        claimed: ClaimedJob,
+        stop: threading.Event,
+        cancelled: threading.Event,
+        deadline: float | None = None,
     ) -> None:
-        """Renew a job's claim lease until told to stop.
+        """Renew a job's claim lease until told to stop or past deadline.
 
         A failed renewal (the claim was lost) flags the result for
-        discard — the re-claimed worker owns the job now.
+        discard — the re-claimed worker owns the job now. Store errors
+        are transient, but once consecutive failures span the claim
+        lease (see :func:`_lease_lost`) the lease has necessarily
+        expired, so the worker abandons the result instead of racing
+        the sweeper's requeue. Once *deadline* passes, renewal stops
+        and the lease is left to expire for the sweeper.
         """
         interval = max(1.0, self._config.lease_seconds / 3)
-        while not stop.wait(interval):
+        failures = 0
+        while True:
+            wait = interval
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                wait = min(wait, remaining)
+            if stop.wait(wait):
+                return
+            if deadline is not None and time.monotonic() >= deadline:
+                return
             try:
                 if not self._store.renew(claimed.job_id, claimed.token):
                     cancelled.set()
                     return
+                failures = 0
             except redis.RedisError as e:
-                _LOG.warning("job %s lease renewal failed: %s", claimed.job_id, e)
+                failures += 1
+                _LOG.warning(
+                    "job %s lease renewal failed: %s", claimed.job_id, type(e).__name__
+                )
+                if _lease_lost(failures, interval, self._config.lease_seconds):
+                    cancelled.set()
+                    return
 
     def _claim_safely(self) -> ClaimedJob | None:
         """Claim the next job; a store outage backs off instead of spinning.
 
-        The loop polls quickly (``RedisJobStore.claim()`` is non-blocking);
-        self-hosters wanting the blocking variant can call
-        ``claim(timeout=...)`` — the store supports ``BLMOVE`` with a
-        bounded wait. The short poll keeps job start latency near zero
-        against a ~300 ms OCR-bound job without delaying shutdown.
+        The claim blocks up to :data:`_CLAIM_BLOCK_SECONDS` on the
+        queue pop (``BLMOVE``), waking the worker the moment a job is
+        submitted; the loop then re-checks the stop event, so shutdown
+        latency stays within one block.
         """
         try:
-            return self._store.claim()
+            return self._store.claim(timeout=_CLAIM_BLOCK_SECONDS)
         except redis.RedisError:
-            self._stop.wait(1.0)
+            self._stop.wait(_STORE_BACKOFF_SECONDS)
             return None
 
     def _sweep(self) -> None:
@@ -262,7 +314,7 @@ class Workers:
         try:
             recovered = self._store.sweep()
         except redis.RedisError as e:
-            _LOG.error("lease sweep failed: %s", e)
+            _LOG.error("lease sweep failed: %s", type(e).__name__)
         else:
             if recovered:
                 _LOG.warning("lease sweep recovered %d abandoned job(s)", recovered)

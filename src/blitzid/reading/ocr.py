@@ -33,7 +33,11 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 
 from blitzid._image import ImageInput, load_image
-from blitzid._models import default_intra_op_threads, default_model_dir
+from blitzid._models import (
+    DEFAULT_INTRA_OP_THREADS,
+    default_intra_op_threads,
+    default_model_dir,
+)
 from blitzid.exceptions import BlitzIDError, ModelError
 
 if TYPE_CHECKING:
@@ -288,6 +292,9 @@ class RapidOCRReader:
             scale so the shorter side reaches *det_limit_side_len*) or
             ``"max"`` (scale so the longer side fits it). ``"max"``
             with 960/640 can be faster on CPU for large photos.
+        intra_op_threads: Cap on OpenVINO/onnxruntime intra-op threads
+            per reader, further bounded by the host's usable CPUs
+            (default ``DEFAULT_INTRA_OP_THREADS``).
         fallback_model_type: Retry a weak read with this engine and
             return the stronger result (default ``"medium"``). ``None``
             disables escalation for a hard latency bound. A fallback
@@ -310,6 +317,7 @@ class RapidOCRReader:
         inference_precision: OCRPrecision = "f32",
         det_limit_side_len: int = 736,
         det_limit_type: OCRDetLimitType = "min",
+        intra_op_threads: int = DEFAULT_INTRA_OP_THREADS,
         fallback_model_type: OCRModelType | None = "medium",
     ) -> None:
         if engine not in _ENGINES:
@@ -342,6 +350,7 @@ class RapidOCRReader:
         self.inference_precision = inference_precision
         self.det_limit_side_len = det_limit_side_len
         self.det_limit_type = det_limit_type
+        self.intra_op_threads = intra_op_threads
         self.fallback_model_type: OCRModelType | None = fallback_model_type
         if fallback_model_type == model_type:
             self.fallback_model_type = None
@@ -484,7 +493,7 @@ class RapidOCRReader:
             self.use_angle_classifier,
             self.inference_precision,
         )
-        threads = default_intra_op_threads()
+        threads = default_intra_op_threads(self.intra_op_threads)
         selected_model = ModelType.MEDIUM if model_type == "medium" else ModelType.SMALL
         params: dict[str, object] = {
             "Global.model_root_dir": str(self.model_dir),

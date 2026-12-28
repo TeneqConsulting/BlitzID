@@ -8,6 +8,7 @@
       <a href="/docs">API docs</a>
       {% elif signed_in %}
       <a href="/dashboard"{% if page == "dashboard" %} aria-current="page"{% endif %}>Dashboard</a>
+      <a href="/dashboard/playground"{% if page == "playground" %} aria-current="page"{% endif %}>Playground</a>
       {% else %}
       <a href="/#pricing">Pricing</a>
       <a class="nav-faq" href="/#faq">FAQs</a>

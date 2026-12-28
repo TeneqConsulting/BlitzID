@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import stripe
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse, Response
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 
 from app import auth
@@ -120,7 +121,10 @@ def start_checkout(
     auth.check_csrf(request, csrf_token)
     if plan not in SELF_SERVE_PLANS:
         return RedirectResponse("/dashboard?error=choose-plan", status_code=303)
-    db.refresh(ctx.org, with_for_update=True)
+    try:
+        db.refresh(ctx.org, with_for_update=True)
+    except InvalidRequestError:
+        return RedirectResponse("/dashboard?error=already", status_code=303)
     if not can_checkout(ctx.org):
         return RedirectResponse("/dashboard?error=already", status_code=303)
     gateway = request.app.state.billing

@@ -230,7 +230,7 @@ def _assert_share_images(head: str, title: str, description: str) -> None:
         "description": description,
         "image": "http://testserver/static/og.png?v=3",
         "image:alt": (
-            "BlitzID extracts a document number from a specimen passport "
+            "BlitzID extracts a document number from a sample passport "
             "and returns it as JSON."
         ),
     }

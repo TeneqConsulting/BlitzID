@@ -65,7 +65,8 @@ Inputs are file paths, NumPy arrays (BGR), or PIL Images. Face outputs are
   includes omegaconf for weight downloads), `dev` (tests, lint, types,
   API test deps). See `pyproject.toml` for exact lists.
 - Tooling: mypy strict; ruff (line-length 88, target py312; E, W, F, I, UP, B,
-  SIM, RUF); pytest; pre-commit.
+  SIM, RUF); pytest; pre-commit; radon, vulture, bandit, and pip-audit as CI
+  gates (pinned in the `dev` extra).
 - Use uv for all Python development workflows; never pip or system Python for
   project work.
 
@@ -82,26 +83,27 @@ uv run mypy src/ scripts/
 uv run pytest tests/ -v
 ```
 
-CI runs `ruff check`, `ruff format --check`, and `mypy`; `pytest` runs on
-Python 3.12/3.13/3.14. This happens for PRs and pushes to `master`. Match it
-locally and never leave a change red.
+CI runs `ruff check`, `ruff format --check`, `mypy`, the radon and vulture
+gates, and `bandit`/`pip-audit`; `pytest` runs on Python 3.12/3.13/3.14. This
+happens for PRs and pushes to `master`. Match it locally and never leave a
+change red.
 
-Complexity and dead code are manual gates:
-
-```bash
-uvx radon cc src scripts tests -s | grep -E '\-\s(C|D|E|F)\s'   # must be empty
-uvx vulture src/ tests/ scripts/ --min-confidence 60            # review every hit
-```
-
-Security scans (adopt as CI gates when ready):
+Quality and security gates (CI runs the same commands):
 
 ```bash
-uvx bandit -r src scripts
-uv run --with pip-audit pip-audit
+uv run radon cc src scripts tests -s | grep -E '\-\s(C|D|E|F)\s'   # must be empty
+uv run vulture src/ tests/ scripts/ --min-confidence 60            # review every hit
+uv run bandit -r src
+uv run bandit -r scripts --skip B101
+uv run pip-audit --ignore-vuln CVE-2026-137940
 ```
 
 `B101` hits in `scripts/*_smoke.py` are expected: smoke scripts use asserts as
-checks. Do not suppress `B101` in `src`.
+checks. Do not suppress `B101` in `src`. The pip-audit ignore covers
+GHSA-rr9w-vmjp-9cg9 (ImageMath SIGFPE on crafted mode-`I` images): no fixed
+Pillow release exists yet and this package never calls `PIL.ImageMath`
+(pillow only preflights encoded-image headers), so drop the ignore when a
+fixed Pillow ships.
 
 Checklist:
 
@@ -207,6 +209,8 @@ Checklist:
 
 ### Complexity
 
+- Keep every Python module at or below 800 lines; split by responsibility
+  before it grows past the limit.
 - Every function/method ranks A or B (score ≤10), for the whole codebase. A
   pre-existing C/D/E/F block is a defect: fix it when you encounter it, never
   work around it or leave it for later.
@@ -225,7 +229,9 @@ Checklist:
 - Static-analysis exceptions: `@pytest.fixture`, mock attributes
   (`return_value` etc.), framework hooks vulture cannot see (FastAPI route
   handlers, Pydantic fields/validators), and optional-dependency shims marked
-  `# pragma: no cover`.
+  `# pragma: no cover`. The vulture exceptions live in `[tool.vulture]`
+  (`ignore_decorators`/`ignore_names` in `pyproject.toml`); review every
+  entry before adding one.
 - Review vulture hits; don't delete a framework hook just because vulture
   cannot see it. Everything else must have a call site.
 
@@ -236,6 +242,8 @@ Checklist:
   rationale, not what the code does. No decorative section banners, no
   restating the test name (`# should not raise`), and no narrating the next
   line (`# create image`).
+- Comments and docstrings never reference documentation or Markdown files;
+  state the constraint inline so it cannot drift from the code.
 - Public behavior changes update the README API reference and
   `CHANGELOG.md`; changed rules update this file.
 

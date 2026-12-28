@@ -27,7 +27,7 @@ services:
       # Loopback only: front it with your own auth proxy if you expose it.
       # A reverse proxy must still terminate TLS.
       # Host port is configurable: 8000 collides with other local
-      # stacks (see docker-compose.dev.yml, which uses 17800).
+      # stacks; the dev stack uses 17800.
       - "127.0.0.1:${BLITZID_API_HOST_PORT:-8000}:8000"
     environment:
       BLITZID_API_REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
@@ -37,7 +37,7 @@ services:
       BLITZID_OCR_ENGINE: ${BLITZID_OCR_ENGINE:-auto}
       BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
       # Weak-read escalation retries with this size ("none" disables);
-      # cls skip and bf16 are speed knobs — see .env.example.
+      # cls skip and bf16 are speed knobs.
       BLITZID_OCR_FALLBACK_MODEL_TYPE: ${BLITZID_OCR_FALLBACK_MODEL_TYPE:-medium}
       BLITZID_OCR_USE_ANGLE_CLASSIFIER: ${BLITZID_OCR_USE_ANGLE_CLASSIFIER:-0}
       BLITZID_OCR_PRECISION: ${BLITZID_OCR_PRECISION:-f32}
@@ -54,17 +54,26 @@ services:
       BLITZID_API_MAX_UPLOAD_MB: ${BLITZID_API_MAX_UPLOAD_MB:-20}
       BLITZID_API_JOB_TTL_SECONDS: ${BLITZID_API_JOB_TTL_SECONDS:-900}
       BLITZID_API_MAX_QUEUED_JOBS: ${BLITZID_API_MAX_QUEUED_JOBS:-50}
+      BLITZID_API_MAX_QUEUED_PER_ORG: ${BLITZID_API_MAX_QUEUED_PER_ORG:-0}
+      BLITZID_API_MAX_STORED_RESULTS: ${BLITZID_API_MAX_STORED_RESULTS:-200}
+      # Tuned for an 8 vCPU host: two analyses in flight, four effective
+      # OpenCV/branch/OCR threads (two OCR readers with two intra-op
+      # threads each), and two concurrent LLM calls.
       BLITZID_API_MAX_CONCURRENT_JOBS: ${BLITZID_API_MAX_CONCURRENT_JOBS:-2}
+      BLITZID_API_LLM_CONCURRENCY: ${BLITZID_API_LLM_CONCURRENCY:-2}
+      BLITZID_API_OCR_CONCURRENCY: ${BLITZID_API_OCR_CONCURRENCY:-2}
       BLITZID_API_MAX_INGEST_CONCURRENCY: ${BLITZID_API_MAX_INGEST_CONCURRENCY:-2}
+      BLITZID_API_BODY_TIMEOUT_SECONDS: ${BLITZID_API_BODY_TIMEOUT_SECONDS:-30}
       BLITZID_API_JOB_TIMEOUT_SECONDS: ${BLITZID_API_JOB_TIMEOUT_SECONDS:-300}
       BLITZID_API_JOB_LEASE_SECONDS: ${BLITZID_API_JOB_LEASE_SECONDS:-120}
-      BLITZID_API_CV_THREADS: ${BLITZID_API_CV_THREADS:-8}
+      BLITZID_API_CV_THREADS: ${BLITZID_API_CV_THREADS:-4}
       BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE: ${BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE:-1200}
       # Off by default: the models service pre-populates the writable
       # volume with the DocAligner fallback weights, and a missing volume
       # returns 503. On allows /v1/crop to fetch missing weights into the
       # mounted writable volume at request time.
       BLITZID_API_CROP_ALLOW_DOWNLOADS: ${BLITZID_API_CROP_ALLOW_DOWNLOADS:-0}
+      BLITZID_API_CORS_ORIGINS: ${BLITZID_API_CORS_ORIGINS:-}
       # Empty by default: missing engines stay 200 with a precise 400 on
       # submit; set the core engine list to fail health checks instead.
       BLITZID_API_HEALTH_REQUIRE_ENGINES: ${BLITZID_API_HEALTH_REQUIRE_ENGINES:-}
@@ -103,9 +112,9 @@ services:
     # service (or `docker compose run --rm models`) when upgrading to a
     # release that adds a model.
   logs:
-    # Rotating API and model log files are deleted by age after 14 days
-    # (Privacy Notice section 4.7); container stdout is disabled for the
-    # other services so no unrotated runtime copy is retained.
+    # Rotating API and model log files are deleted by age after 14 days;
+    # container stdout is disabled for the other services so no unrotated
+    # runtime copy is retained.
     image: alpine:3.20.10
     command:
       [

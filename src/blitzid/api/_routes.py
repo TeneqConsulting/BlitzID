@@ -8,6 +8,10 @@ OpenAPI examples on the same prefix.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+
 API_PREFIX = "/v1"
 
 ANALYZE_ROUTE = f"{API_PREFIX}/analyze"
@@ -18,10 +22,40 @@ LIVENESS_CHALLENGE_ROUTE = f"{API_PREFIX}/liveness/challenge"
 LIVENESS_SESSION_ROUTE = f"{API_PREFIX}/liveness/session"
 HEALTH_ROUTE = f"{API_PREFIX}/health"
 
-#: Job polls and health checks are infrastructure, not metered API work:
-#: neither is recorded in the activity metrics.
+#: Job polls and health checks are excluded from activity metrics.
 ANALYTICS_EXCLUDED_ROUTES = frozenset({JOB_ROUTE, HEALTH_ROUTE})
-#: Polling a job is part of the submit-poll-claim contract, not billable
-#: work: it consumes no quota and is never recorded as usage. It stays
-#: rate limited as the anti-abuse dial.
+#: Job polls consume no quota or usage but stay rate limited.
 UNMETERED_ENDPOINTS = frozenset({JOB_ROUTE})
+
+
+@dataclass(frozen=True)
+class UploadRoute:
+    """One multipart upload endpoint's shared contract.
+
+    Single source of truth for the body-limit budget, the bounded
+    multipart parser's file slots, and the OpenAPI request-body schema
+    name, so a route change cannot update one consumer and leave the
+    others stale.
+    """
+
+    path: str
+    schema_name: str
+    file_fields: tuple[str, ...]
+
+
+UPLOAD_ROUTES: Mapping[str, UploadRoute] = MappingProxyType(
+    {
+        ANALYZE_ROUTE: UploadRoute(ANALYZE_ROUTE, "AnalyzeUpload", ("image",)),
+        CROP_ROUTE: UploadRoute(CROP_ROUTE, "CropUpload", ("image",)),
+        VERIFY_ROUTE: UploadRoute(VERIFY_ROUTE, "VerifyUpload", ("image1", "image2")),
+        LIVENESS_SESSION_ROUTE: UploadRoute(
+            LIVENESS_SESSION_ROUTE, "LivenessFrames", ("frame1", "frame2", "frame3")
+        ),
+    }
+)
+
+
+def file_count_for_path(path: str) -> int:
+    """Upload file slots the route parses; keeps the body budget per route."""
+    route = UPLOAD_ROUTES.get(path)
+    return len(route.file_fields) if route is not None else 1

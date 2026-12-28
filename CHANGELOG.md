@@ -2,7 +2,137 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.8.0] - 2026-12-28
+
+### Added
+
+- `/dashboard/playground`: a signed-in playground that runs real identity
+  checks through the public API from the browser using a free, automatically
+  minted key in a hidden per-user `Playground` organization on a bounded
+  `playground` plan (one-hour expiry, 20 runs/user/day, never charged to the
+  user's plan). Pick a built-in sample ID,
+  upload a photo, or capture with the camera; selfie and liveness steps are
+  opt-in checks. Includes the nine analyses plus 1:1 verify and liveness, a
+  result summary over expandable JSON with copy buttons, and a generated
+  curl/Python reproduction snippet. Sample IDs ship as static assets so the
+  quick path needs no camera; phone layout has a scroll-snap sample picker and
+  sticky start bar.
+- Opt-in browser CORS on the API via `BLITZID_API_CORS_ORIGINS`
+  (comma-separated origins; allows `GET`/`POST`/`OPTIONS` and
+  `Authorization`/`Content-Type` headers). Server-to-server requests are
+  unchanged. The dev and Coolify compose files set their website origins;
+  `BLITZID_API_PUBLIC_URL` configures the Playground's API base URL.
+- Website settings and CSP now derive the API origin from
+  `BLITZID_API_PUBLIC_URL` so the Playground's browser-direct calls are
+  allowed; `docker-compose.dev.yml` points it at
+  `http://127.0.0.1:17800`.
+- API knobs `BLITZID_API_MAX_STORED_RESULTS` (default 200): unclaimed
+  stored results beyond the cap are evicted oldest-first on every
+  result write, bounding Redis result memory independently of the queue
+  cap; polls of evicted results return `410`.
+- API knob `BLITZID_API_MAX_QUEUED_PER_ORG` (default 0 = disabled): a
+  per-organization cap on queued jobs so one tenant cannot occupy every
+  queue slot; the Coolify stack defaults it to 25.
+- API knob `BLITZID_API_LLM_CONCURRENCY` (default 2): bounds concurrent
+  structured/consistency LLM extractions; the structured reader builds
+  a fresh HTTP client per call, so the cap protects the LLM endpoint
+  rather than serializing on a global lock.
+- `RapidOCRReader(intra_op_threads=...)` caps the reader's OpenVINO/ONNX
+  intra-op threads (default 16, clamped to usable CPUs); the API allocates
+  each pooled reader a share of `BLITZID_API_CV_THREADS`.
+- API knob `BLITZID_API_OCR_CONCURRENCY` (default 2, bounded by worker
+  count): runs a small pool of independent RapidOCR readers, each
+  allocated a share of the OpenCV thread budget and warmed at startup,
+  so OCR-bound jobs can overlap instead of serializing on one reader.
+
+### Changed
+
+- API error responses now share one envelope,
+  `{"error": {"code", "message"}}`, across auth, validation, upload,
+  job, and 413/5xx paths (previously a mix of `{"detail": ...}` and the
+  error envelope).
+- Unhandled 500s now carry CORS headers for allowed origins (and
+  no-store/nosniff), so browser-direct clients see the readable 500
+  instead of an opaque network error.
+- Multipart uploads admit at most `BLITZID_API_MAX_INGEST_CONCURRENCY`
+  in-flight requests and release the parse slot once the body is parsed;
+  body reads time out via `BLITZID_API_BODY_TIMEOUT_SECONDS` (default 30),
+  so buffered forms and worker-pool waiters stay bounded.
+- Worker claim loop uses a bounded blocking queue pop (~1 Redis round
+  trip per idle worker per second instead of ~100) and abandons a job's
+  result once consecutive lease-renewal failures span the lease window.
+- Hosted auth: Postgres statements are bounded by a 5 s statement
+  timeout on the auth pool, and per-request usage writes use a single
+  pooled connection instead of two.
+- API env knobs are validated at startup (non-positive values clamp to
+  their minimums), and CORS origins/build revision are resolved through
+  `ApiConfig` instead of being read directly in `create_app`.
+- Startup logs the effective per-process concurrency budget (workers,
+  branch pool, ingest, LLM concurrency, OCR readers, effective OpenCV
+  threads honoring CPU limits).
+- API concurrency defaults now target an 8 vCPU / 16 GB host: two
+  concurrent jobs, four effective OpenCV/branch/OCR threads (`OCR` pool
+  of two readers sharing four intra-op threads), and two concurrent LLM
+  extractions; all remain env-overridable.
+- Self-hosted and dev Compose stacks forward the new queue, result,
+  LLM, OCR, and CORS knobs from `.env`.
+- Engine construction moved to `blitzid.api._runtime` and pure
+  entitlement rules to `blitzid.api._entitlement`; upload route
+  descriptors (file fields, OpenAPI schema name) are centralized in
+  `blitzid.api._routes` and covered by a contract test.
+- CI adopts the manual quality and security checks as gates: radon
+  (no C–F complexity), vulture dead code with the framework-hook
+  whitelist in `pyproject.toml`, `bandit` (B101 skipped in `scripts/`
+  only), and `pip-audit`; the tools are lockfile-pinned in the `dev`
+  extra instead of fetched unpinned via `uvx`. `pip-audit` carries one
+  documented ignore (CVE-2026-137940, unfixed upstream and unreachable
+  from this package's pillow usage).
+
+### Fixed
+
+- `BLITZID_API_MAX_CONCURRENT_JOBS=0` silently produced zero workers
+  (queue starved); non-positive knobs now clamp to their minimums.
+- A sub-second blocking-claim timeout would have blocked forever
+  (`BLMOVE` truncates to zero); fractional timeouts now clamp to one
+  second.
+- Per-organization queue accounting uses a paired per-job marker, so
+  the pop→sweep→claim and expired-payload prune paths cannot leak or
+  double-decrement an organization's slot; legacy unmarked jobs no
+  longer drive counts negative.
+- Unmatched routes and wrong HTTP methods return the uniform
+  `{"error": ...}` envelope instead of FastAPI's `{"detail": ...}`.
+- A result-eviction Redis error no longer turns a committed result into
+  a logged result loss or skips analytics.
+- Per-organization queue markers no longer expire while a job waits,
+  expired queue entries are pruned on the sweeper and org-cap paths, and
+  requeues respect the organization cap.
+- A single OCR reader is always wrapped in the pool, closing the MRZ/OCR
+  concurrent-use race.
+- Worker lease heartbeats stop renewing once the job timeout passes;
+  usage, last-used, and endpoint breakdown writes are isolated per
+  statement so one failure does not roll back billing usage; unknown-prefix
+  requests no longer write negative-cache keys, and expired/revoked prefixes
+  are retired on first lookup.
+- CORS origins normalize default ports and support `*`; Coolify derives
+  `APP_BASE_URL`, `BLITZID_API_PUBLIC_URL`, and CORS origins from the
+  required custom domains; OpenAPI 422 responses use the error envelope.
+- Playground key creation is race-safe with a bounded plan, per-user
+  organization, account export/delete coverage, and frontend fixes for
+  camera cleanup, transient poll retries, cancellation, unmatched
+  liveness/verify summaries, liveness snippets, and empty-analysis uploads.
+- The multipart parser accepts nine repeated `types` fields: the
+  text-field cap sits above the full analysis-type set instead of
+  rejecting a valid all-types request.
+- Playground reproduction snippets issue and use one challenge: the curl
+  and Python snippets capture the fresh challenge id instead of
+  replaying the one the run already consumed (which answered `410`).
+- Result-cap eviction runs as one watched transaction, so a poll
+  claiming a result between the size check and the delete no longer
+  evicts a result that is still within the cap.
+- First-time playground key mints and account deletion serialize on the
+  user row; minting after a concurrent delete answers a clear 503
+  instead of an unhandled error, and a delete that lost the race
+  redirects to the account-deleted page.
 
 ## [0.7.5] - 2026-12-26
 

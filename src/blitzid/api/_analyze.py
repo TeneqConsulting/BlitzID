@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from types import MappingProxyType
 from typing import Any, cast
 
@@ -76,19 +76,27 @@ class Engines:
     ``detector_lock`` guards the one YuNet ``FaceDetectorDNN`` instance
     (every detection, including those behind the attribute, anti-spoof,
     verification, and document-crop paths), ``verifier_lock`` the SFace
-    recognizer's OpenCV DNN network, ``ocr_lock`` the RapidOCR pipeline
-    (its one text pass per job feeds the OCR, MRZ, and structured
-    sections; the MRZ reader's OCR-backed passes, including
-    ``MRZReader.parse`` over shared lines, also run under it), and
-    ``structured_lock`` the LLM reader. The FastFace and MiniFASNet
-    passes are plain onnxruntime sessions, which are thread-safe, so
-    they run outside any lock, and the zxing-cpp barcode decode is a
-    stateless per-call function. ``cropper`` defaults to a classical-only
-    :class:`DocumentCropper` (no DocAligner fallback, no model weights);
-    pass None to disable crop-first reading. Its classical pass is
-    model-free and safe to call concurrently.
-    Fields are None when an engine is unavailable (missing ``ocr`` or
-    missing zxing-cpp, missing weights, missing LLM configuration).
+    recognizer's OpenCV DNN network, ``ocr_lock`` the RapidOCR reader
+    pool (its one text pass per job feeds the OCR, MRZ, and structured
+    sections; the MRZ reader's OCR-backed passes also run through the
+    pool; the MRZ reader locks its own lazy fallback construction), and
+    ``structured_lock`` bounds concurrent LLM extractions — the reader
+    builds a fresh HTTP client per call, so reads are thread-safe and
+    the bound protects a small LLM endpoint rather than the reader
+    (sized by ``BLITZID_API_LLM_CONCURRENCY``). ``ocr_workers`` is the
+    number of independent OCR readers backing ``ocr_lock`` (sized by
+    ``BLITZID_API_OCR_CONCURRENCY`` and the worker count). The FastFace
+    and MiniFASNet passes are plain onnxruntime sessions, which are
+    thread-safe, so they run outside any lock, and the zxing-cpp
+    barcode decode is a stateless per-call function. ``cropper``
+    defaults to a classical-only :class:`DocumentCropper` (no
+    DocAligner fallback, no model weights); pass None to disable
+    crop-first reading. Its classical pass is model-free and safe to
+    call concurrently. ``branch_workers`` caps the per-job section
+    branch pool so concurrent jobs cannot multiply CPU parallelism past
+    the process's thread budget. Fields are None when an engine is
+    unavailable (missing ``ocr`` or missing zxing-cpp, missing weights,
+    missing LLM configuration).
     """
 
     detector: FaceDetectorDNN | None
@@ -102,8 +110,12 @@ class Engines:
     cropper: DocumentCropper | None = field(default_factory=_classical_cropper)
     detector_lock: Lock = field(default_factory=Lock)
     verifier_lock: Lock = field(default_factory=Lock)
-    ocr_lock: Lock = field(default_factory=Lock)
-    structured_lock: Lock = field(default_factory=Lock)
+    ocr_lock: BoundedSemaphore = field(default_factory=lambda: BoundedSemaphore(1))
+    structured_lock: BoundedSemaphore = field(
+        default_factory=lambda: BoundedSemaphore(1)
+    )
+    branch_workers: int = _MAX_BRANCH_WORKERS
+    ocr_workers: int = 1
 
 
 def _check_deadline(deadline: float | None) -> None:
@@ -142,10 +154,9 @@ def run_job(
         img = decode_image_bytes(image)
         if img is None or not dims_within_bounds(img):
             return {"state": "failed", "error": "stored image bytes failed validation"}
-        return {
-            "state": "done",
-            **_run_sections(img, types, engines, deadline, encoded=image),
-        }
+        sections = _run_sections(img, types, engines, deadline, encoded=image)
+        _check_deadline(deadline)
+        return {"state": "done", **sections}
     except BlitzIDError as e:
         return {"state": "failed", "error": str(e)}
 
@@ -162,9 +173,9 @@ def _run_pdf_job(
     try:
         for number, page in enumerate(pages, start=1):
             _check_deadline(deadline)
-            result.append(
-                {"page": number, **_run_sections(page, types, engines, deadline)}
-            )
+            sections = _run_sections(page, types, engines, deadline)
+            _check_deadline(deadline)
+            result.append({"page": number, **sections})
     except BlitzIDError as e:
         return {"state": "failed", "error": str(e)}
     finally:
@@ -242,11 +253,16 @@ def _run_branches(
     memo: _JobMemo,
     deadline: float | None,
 ) -> dict[str, dict[str, Any]]:
-    """Run section branches concurrently on a bounded thread pool."""
+    """Run section branches concurrently on a bounded thread pool.
+
+    The pool is capped by ``engines.branch_workers`` so that several
+    concurrent jobs cannot multiply branch parallelism past the
+    process's CPU budget (see ``_build_engines``).
+    """
     sections: dict[str, dict[str, Any]] = {}
     errors: list[Exception] = []
     with ThreadPoolExecutor(
-        max_workers=min(len(groups), _MAX_BRANCH_WORKERS),
+        max_workers=min(len(groups), engines.branch_workers, _MAX_BRANCH_WORKERS),
         thread_name_prefix="blitzid-analysis",
     ) as executor:
         futures = [
@@ -462,10 +478,8 @@ def _read_mrz(img: np.ndarray, engines: Engines, memo: _JobMemo) -> MRZRecord:
     def _load() -> MRZRecord:
         if memo.get("full_ocr_required", False):
             texts, source = _read_reading_texts(img, engines, memo)
-            with engines.ocr_lock:
-                return reader.parse(texts, img=source)
-        with engines.ocr_lock:
-            return reader.read(img)
+            return reader.parse(texts, img=source)
+        return reader.read(img)
 
     return memo.resolve("mrz", _load)
 

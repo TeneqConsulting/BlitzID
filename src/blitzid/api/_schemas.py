@@ -20,7 +20,7 @@ class ErrorDetail(BaseModel):
 
 
 class ErrorResponse(BaseModel):
-    """Error envelope for authentication, plan, and limit failures."""
+    """Error envelope for all API failures."""
 
     error: ErrorDetail = Field(description="Structured error details.")
 

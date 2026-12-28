@@ -14,14 +14,9 @@ from typing import Any
 
 import fakeredis
 import pytest
+from api_auth_support import KEY_A, KEY_B, VALID_KEY, FakeAuth, OrgFakeAuth
+from api_fakes import MemoryJobStore, _BrokenStore, _stub_engines, _tiny_image_bytes
 from fastapi.testclient import TestClient
-from test_api import (
-    MemoryJobStore,
-    _BrokenStore,
-    _stub_engines,
-    _tiny_image_bytes,
-)
-from test_api_auth import KEY_A, KEY_B, VALID_KEY, FakeAuth, OrgFakeAuth
 
 from blitzid.api._activity import (
     ANALYTICS_RETENTION_DAYS,

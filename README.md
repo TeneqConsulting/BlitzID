@@ -252,6 +252,16 @@ add the sandbox keys and prices to `.env` and run with `--profile stripe`; see
 [`web/README.md`](web/README.md) for the one-time webhook secret command. For a
 direct-Uvicorn website with SQLite, see [`web/README.md`](web/README.md).
 
+**Browser CORS.** The API answers browser requests only for the exact
+origins listed in the comma-separated `BLITZID_API_CORS_ORIGINS` env var
+(empty by default). Allowed origins receive
+`Access-Control-Allow-Origin`, methods `GET, POST, OPTIONS`, and the
+`Authorization` and `Content-Type` request headers, including for `OPTIONS`
+preflights; foreign origins get no CORS headers. Requests without an
+`Origin` header (all server-to-server traffic) are unaffected. The hosted
+dev stack sets the local website origins (`http://127.0.0.1:8001`,
+`http://localhost:8001`) and production sets `https://blitzid.io`.
+
 **POST /v1/analyze** submits a job (`multipart/form-data`): an `image`
 file (any OpenCV-decodable format, or a PDF of at most 10 pages) and
 `types` (repeated and/or comma-separated: `face`, `attributes`,
@@ -501,11 +511,16 @@ will decode: encoded image headers are size-checked before OpenCV
 allocates pixels, with a 40 MP decoded-pixel budget. `/v1/analyze`
 validates image uploads with a 1/4-scale decode (the worker decodes the
 full image). Worst-case Redis memory is bounded by the upload cap times
-the queue and TTL windows. Knobs live in
+the queue and TTL windows, plus unclaimed stored results capped by
+`BLITZID_API_MAX_STORED_RESULTS` (oldest evicted first; evicted polls
+see `410`). Knobs live in
 [`.env.example`](.env.example) (`BLITZID_API_REDIS_URL`,
 `BLITZID_API_MAX_UPLOAD_MB`, `BLITZID_API_JOB_TTL_SECONDS`,
-`BLITZID_API_MAX_QUEUED_JOBS`, `BLITZID_API_MAX_CONCURRENT_JOBS`,
-`BLITZID_API_MAX_INGEST_CONCURRENCY`, `BLITZID_API_JOB_TIMEOUT_SECONDS`,
+`BLITZID_API_MAX_QUEUED_JOBS`, `BLITZID_API_MAX_QUEUED_PER_ORG`,
+`BLITZID_API_MAX_STORED_RESULTS`, `BLITZID_API_MAX_CONCURRENT_JOBS`,
+`BLITZID_API_LLM_CONCURRENCY`, `BLITZID_API_OCR_CONCURRENCY`,
+`BLITZID_API_MAX_INGEST_CONCURRENCY`, `BLITZID_API_BODY_TIMEOUT_SECONDS`,
+`BLITZID_API_JOB_TIMEOUT_SECONDS`,
 `BLITZID_API_JOB_LEASE_SECONDS`, `BLITZID_API_CROP_ALLOW_DOWNLOADS`,
 `BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE`, `BLITZID_API_CV_THREADS`,
 `BLITZID_API_HEALTH_REQUIRE_ENGINES`). Every `v*` tag push publishes
@@ -532,8 +547,10 @@ is logged, dropped, and never fails an API request. Quota accounting
 Coolify deployment: the landing page, login, and a single docs page that
 combines the quickstart with an interactive API reference generated from the
 OpenAPI document baked into the image at build time. It is a FastAPI + Jinja
-app with Google/GitHub OAuth, API-key management, free and paid plans, and a
-usage dashboard with an API activity panel.
+app with Google/GitHub OAuth, API-key management, free and paid plans, a
+usage dashboard with an API activity panel, and a `/dashboard/playground`
+that runs real checks from the browser with a short-lived free Playground
+key.
 
 The website is not part of the self-hosted `docker-compose.yml` stack.
 Hosted production uses `docker-compose.coolify.yml`, which includes the
@@ -555,6 +572,13 @@ dashboard creates and rotates those keys. Job status polling
 as usage. Successful metered requests consume quota and are recorded as
 usage after the response; validation errors, server errors, and
 limit rejections are not counted.
+
+Browser-direct API access is opt-in per origin through
+`BLITZID_API_CORS_ORIGINS`: only the configured origins receive CORS
+headers (methods `GET`, `POST`, `OPTIONS`; headers `Authorization` and
+`Content-Type`), and requests without an `Origin` header keep the
+unchanged server-to-server behavior. The website's `/dashboard/playground`
+page uses this surface with a free auto-minted Playground key.
 
 All public symbols are exported from [`blitzid`](src/blitzid/__init__.py).
 
@@ -661,7 +685,8 @@ capped at `min(16, CPUs)`). `model_type="small"` is the fast default; `"medium"`
 is slower and slightly more accurate.
 
 Args: `model_dir`, `log_level`, `engine="auto"|"onnxruntime"|"openvino"`,
-`model_type="small"|"medium"`.
+`model_type="small"|"medium"`, `intra_op_threads` (per-reader cap; default
+16, further bounded by usable CPUs).
 
 | Method | Description |
 |---|---|
@@ -1071,9 +1096,10 @@ weak reads; the medium row above is that tier's standalone timing.
 Barcode, consistency, and liveness are model-free; the latter two are
 sub-millisecond pure functions. `StructuredOCRReader` (external LLM
 endpoint) and the HTTP/PDF request path are intentionally not timed
-by this library benchmark. At API startup one synthetic OCR warm-up
-read absorbs the first-inference graph compilation, and MRZ-only jobs
-use the bottom-zone fast path instead of the full OCR pass.
+by this library benchmark. At API startup each OCR reader in the pool
+is warmed over synthetic shapes to absorb first-inference graph
+compilation, and MRZ-only jobs use the bottom-zone fast path instead
+of the full OCR pass.
 
 For the NYS crop row, init includes the first lazy DocAligner load and
 the median includes the classical pass plus the fallback. The Docker
@@ -1086,8 +1112,8 @@ The benchmark reports the CPU model automatically, so results files in
 `results/` carry the same context. Re-run locally with
 `uv run python scripts/benchmark.py --markdown`. Numbers vary by machine: treat
 them as ballpark figures, not guarantees. The detector and recognizer
-run in OpenCV's CPU DNN engine; the HTTP API pins OpenCV to 8 threads
-(`BLITZID_API_CV_THREADS`, clamped to CPU count) so small kernels do not
+run in OpenCV's CPU DNN engine; the HTTP API pins OpenCV to 4 threads
+(`BLITZID_API_CV_THREADS`, default 4, clamped to CPU count) so small kernels do not
 oversubscribe large hosts — library callers can call
 `cv2.setNumThreads(4)` themselves for similar gains. In-house
 onnxruntime sessions cap intra-op threads (16, or 4 for the tiny

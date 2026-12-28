@@ -7,7 +7,7 @@ the upstream implementation: resize to 256x256 in BGR, scale to [0, 1],
 threshold each heatmap at 0.3, and use the centroid of its largest
 connected component.
 
-The weights are Apache 2.0; see ``THIRD_PARTY_NOTICES.md``.
+The weights are Apache 2.0.
 """
 
 from __future__ import annotations

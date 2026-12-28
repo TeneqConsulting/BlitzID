@@ -36,7 +36,7 @@ pop", read this file instead. Source of truth for tokens is
 ## Composition
 
 - Poster-first hero: brand, one headline, one supporting sentence, one CTA
-  group, one dominant visual. The hero demo (specimen + JSON) is that visual
+  group, one dominant visual. The hero demo (sample + JSON) is that visual
   and is product, not decoration.
 - One job per section; the page must be understood by scanning headlines.
 - No card grids as filler, no cards in the hero, no pill/label soup. The mono

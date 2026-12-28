@@ -16,6 +16,24 @@ jobs:
       - run: uv run ruff check src/ tests/ scripts/
       - run: uv run ruff format --check src/ tests/ scripts/
       - run: uv run mypy src/ scripts/
+      - run: test -z "$(uv run radon cc src scripts tests -s | grep -E '\-\s(C|D|E|F)\s')"
+      - run: uv run vulture src tests scripts --min-confidence 60
+
+  security:
+    # Mirrors the coding standard's security scans; bandit skips the
+    # assert-as-check pattern used by scripts/*_smoke.py (B101 stays
+    # enforced in src/). The pillow ignore covers GHSA-rr9w-vmjp-9cg9
+    # (ImageMath SIGFPE): no fixed release exists yet and blitzid never
+    # calls PIL.ImageMath (pillow only preflights encoded-image headers),
+    # so drop the ignore when a fixed Pillow ships.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6.0.2
+      - uses: astral-sh/setup-uv@v8.1.0
+      - run: uv sync --extra dev
+      - run: uv run bandit -r src
+      - run: uv run bandit -r scripts --skip B101
+      - run: uv run pip-audit --ignore-vuln CVE-2026-137940
 
   licenses:
     # Permissive-licenses-only gate over the full dependency set —

@@ -2,7 +2,7 @@
 
 # Image contains only code and dependencies — NO model weights.
 # Weights are mounted/populated at deploy time under their upstream
-# licenses (see THIRD_PARTY_NOTICES.md); Compose runs a one-shot models
+# licenses; Compose runs a one-shot models
 # service to populate the /models volume before the API starts.
 #
 # ── Builder: install deps ─────────────────────────────────────

@@ -1,48 +1,38 @@
 """Redis-backed job store for the blitzid API.
 
-Jobs live entirely in Redis memory (the server runs with persistence
-disabled): a queue list, a processing list, a job hash per submitted
-job (raw image bytes + requested types), a token-owned claim-lease key
-per running job, a result string key per finished job, an owner key
-binding each job to one organization, and a submission registry zset
-that distinguishes expired/claimed jobs (``410``) from unknown ids
-(``404``). Every key carries an ``EXPIRE`` bounded by the job TTL (the
-owner key lives to the registry grace window), and the registry zsets
-are pruned to a grace window (the results index prunes itself on every
-write), so memory stays bounded — nothing ever reaches disk.
+Jobs live entirely in Redis memory: a queue list, a processing list, a job
+hash (image bytes + types + org), token-owned claim leases, result/owner
+keys, and a submission registry zset that separates expired/claimed jobs
+(``410``) from unknown ids (``404``). Every key carries an ``EXPIRE``
+bounded by the job TTL or is deleted with its state transition (the
+queued-org marker), and the registry zsets prune to a grace window, so
+memory stays bounded.
 
-Claim protocol: ``BLMOVE`` pops a job id from the queue into the
-processing list and the claiming worker takes the claim key holding a
-unique token (``WATCH``/``MULTI`` on the claim and job keys — exactly
-one worker can own a job at a time, even when the sweeper requeues an
-id that was mid-claim). Results are written once and claimed by the
-read itself (claim-once — every subsequent read sees the id as gone).
-A running worker extends its claim lease (and status TTL) via
-:meth:`RedisJobStore.renew`, which only succeeds for the token owner;
-a worker whose lease was lost learns this from ``renew`` and abandons
-its result. A worker crash is recovered by the lease sweeper: ids
-still in processing past ``BLITZID_API_JOB_LEASE_SECONDS`` are pushed
-back onto the queue (respecting the queue cap; abandoned ids whose
-payload expired are retired outright).
+Claim protocol: ``BLMOVE`` pops a job id into processing and the claiming
+worker takes the claim key with a unique token under ``WATCH``/``MULTI``.
+Results are written once and claimed by the read itself (claim-once).
+A worker extends its claim lease via :meth:`RedisJobStore.renew`; a lost
+lease abandons the result, and the sweeper requeues processing ids past
+``BLITZID_API_JOB_LEASE_SECONDS`` (or retires expired payloads).
 
-Tenancy: with API-key auth enabled, each submission records its
-organization in an owner key (``blitzid:owner:<id>``) and every read is
-gated on it. Another organization sees the id as unknown (``404``) —
-never ``queued``/``running``/``done``/``410`` — and the result claim
-re-checks ownership inside the same watched transaction as the delete,
-so a foreign read can never consume a result. The owner key is
-extended wherever the status TTL or the submission registry is, so it
-outlives every tenant-visible record. Jobs submitted before owners
-existed (pre-rollout, or while auth was off) carry no owner and fail
-closed once auth is enabled; drain them before rollout: stop
-submissions, let workers finish the queue (``/v1/health`` ``jobs``
-counts reach zero), then wait out twice ``BLITZID_API_JOB_TTL_SECONDS``
-so stale results expire.
+Memory bounds: with ``max_results`` set, unclaimed results beyond the cap
+are evicted oldest-first on every write while the submission registry
+survives, so evicted polls see ``410``.
+
+Tenancy: submissions record their organization in an owner key
+(``blitzid:owner:<id>``) and every read is gated on it; another
+organization sees ``404`` and cannot consume a result. With
+``max_queued_per_org`` set, submissions and requeues respect the queued
+count (``blitzid:orgqueued``), paired with one ``blitzid:queuedorg:<id>``
+marker per counted job (no TTL) so pop/requeue/prune transitions cannot
+double-count or drift legacy jobs. Unowned pre-rollout jobs fail closed
+once auth is enabled; drain them before rollout.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import time
 import uuid
 from dataclasses import dataclass
@@ -51,6 +41,8 @@ from typing import Any, cast
 import redis
 
 from blitzid.exceptions import BlitzIDError
+
+_LOG = logging.getLogger(__name__)
 
 QUEUE_KEY = "blitzid:queue"
 PROCESSING_KEY = "blitzid:processing"
@@ -61,10 +53,19 @@ CLAIM_PREFIX = "blitzid:claim:"
 OWNER_PREFIX = "blitzid:owner:"
 SUBMITTED_KEY = "blitzid:submitted"
 RESULTS_KEY = "blitzid:results"
+#: Hash of organization id -> queued job count, paired with one
+#: ``QUEUED_ORG_PREFIX`` marker per counted job (see
+#: ``max_queued_per_org``). The payload keeps its ``org`` field so a
+#: requeue after claim can recreate the marker.
+ORG_QUEUE_KEY = "blitzid:orgqueued"
+#: Per-job marker for the queued counter; exists iff the id is counted in
+#: ``ORG_QUEUE_KEY``. Deleted atomically with the matching decrement; no
+#: TTL, so a long-queued job cannot outlive its accounting.
+QUEUED_ORG_PREFIX = "blitzid:queuedorg:"
 
 
 class QueueFullError(BlitzIDError):
-    """The queue already holds the maximum number of jobs."""
+    """The queue (global or per-organization) is at capacity."""
 
 
 class StaleClaimError(BlitzIDError):
@@ -118,6 +119,16 @@ def _text(value: Any) -> str:
     return value.decode() if isinstance(value, bytes) else value
 
 
+def _blocking_seconds(timeout: float) -> int:
+    """Whole seconds ``BLMOVE`` may block.
+
+    Redis treats a zero blocking timeout as "block forever", so a
+    fractional request is clamped up to one second instead of hanging
+    the caller.
+    """
+    return max(1, int(timeout))
+
+
 class RedisJobStore:
     """Async-job queue over Redis primitives.
 
@@ -129,6 +140,12 @@ class RedisJobStore:
         lease_seconds: Claim lease; a running job whose lease expired
             is requeued by :meth:`sweep` unless :meth:`renew` extends
             it.
+        max_results: Cap on unclaimed stored results; the oldest
+            (earliest-expiring) results beyond it are evicted on every
+            write, and their polls then see ``410``. ``0`` disables the
+            cap.
+        max_queued_per_org: Cap on one organization's queued jobs;
+            ``0`` disables the per-organization cap.
     """
 
     def __init__(
@@ -137,15 +154,25 @@ class RedisJobStore:
         ttl_seconds: int = 900,
         max_queued: int = 50,
         lease_seconds: int = 120,
+        max_results: int = 0,
+        max_queued_per_org: int = 0,
     ) -> None:
         self._redis = client
         self._ttl = ttl_seconds
         self._max_queued = max_queued
         self._lease = lease_seconds
+        self._max_results = max_results
+        self._max_queued_per_org = max_queued_per_org
 
     @classmethod
     def from_url(
-        cls, url: str, ttl_seconds: int, max_queued: int, lease_seconds: int
+        cls,
+        url: str,
+        ttl_seconds: int,
+        max_queued: int,
+        lease_seconds: int,
+        max_results: int = 0,
+        max_queued_per_org: int = 0,
     ) -> RedisJobStore:
         """Build a store from a Redis URL (``redis://host:port/db``)."""
         client = redis.Redis.from_url(
@@ -154,7 +181,14 @@ class RedisJobStore:
             socket_timeout=5,
             socket_connect_timeout=5,
         )
-        return cls(client, ttl_seconds, max_queued, lease_seconds)
+        return cls(
+            client,
+            ttl_seconds,
+            max_queued,
+            lease_seconds,
+            max_results,
+            max_queued_per_org,
+        )
 
     def ping(self) -> bool:
         """Whether Redis is reachable."""
@@ -191,37 +225,35 @@ class RedisJobStore:
     ) -> None:
         """Store the job payload (raw image bytes) and enqueue the id.
 
-        The capacity check and the enqueue run inside one watched
+        The capacity checks and the enqueue run inside one watched
         transaction, so concurrent submissions cannot push past the
-        queue cap. *org* is the owning organization resolved by API-key
-        auth (never a client-supplied value); ``None`` submits an
-        unowned job in the auth-disabled self-hosted flow.
+        queue cap or, with ``max_queued_per_org`` set, past one
+        organization's share of it. *org* is the owning organization
+        resolved by API-key auth (never a client-supplied value);
+        ``None`` submits an unowned job in the auth-disabled
+        self-hosted flow. The organization is stored on the payload and
+        in a per-job marker paired with the queued counter, so claim,
+        requeue, and prune transitions stay atomic and idempotent.
 
         Raises:
-            QueueFullError: If the queue is at capacity.
+            QueueFullError: If the queue or the organization's queue
+                share is at capacity.
             redis.RedisError: If Redis is unreachable.
         """
         now = time.time()
-        if int(self._redis.llen(QUEUE_KEY)) >= self._max_queued:
+        if int(self._redis.llen(QUEUE_KEY)) >= self._max_queued or (
+            self._org_queue_at_cap(self._redis, org)
+        ):
             self._prune_expired_queue_entries()
+        self._raise_if_org_queue_full(self._redis, org)
         with self._redis.pipeline() as pipe:
             while True:
                 try:
-                    pipe.watch(QUEUE_KEY)  # type: ignore[no-untyped-call]
-                    if int(pipe.llen(QUEUE_KEY)) >= self._max_queued:
-                        pipe.unwatch()
-                        raise QueueFullError(
-                            f"queue is full ({self._max_queued} queued jobs)"
-                        )
+                    pipe.watch(QUEUE_KEY, ORG_QUEUE_KEY)  # type: ignore[no-untyped-call]
+                    self._raise_if_queue_full(pipe)
+                    self._raise_if_org_queue_full(pipe, org)
                     pipe.multi()
-                    pipe.hset(
-                        JOB_PREFIX + job_id,
-                        mapping={"image": image, "types": json.dumps(types)},
-                    )
-                    pipe.expire(JOB_PREFIX + job_id, self._ttl)
-                    pipe.set(STATUS_PREFIX + job_id, "queued", ex=self._ttl)
-                    if org is not None:
-                        pipe.set(OWNER_PREFIX + job_id, org, ex=2 * self._ttl)
+                    self._store_payload(pipe, job_id, image, types, org)
                     pipe.lpush(QUEUE_KEY, job_id)
                     pipe.zadd(SUBMITTED_KEY, {job_id: now})
                     self._prune_registry(pipe, now)
@@ -229,6 +261,56 @@ class RedisJobStore:
                     return
                 except redis.WatchError:
                     continue
+
+    def _raise_if_queue_full(self, pipe: Any) -> None:
+        """Raise :class:`QueueFullError` when the queue is at capacity."""
+        if int(pipe.llen(QUEUE_KEY)) >= self._max_queued:
+            raise QueueFullError(f"queue is full ({self._max_queued} queued jobs)")
+
+    def _org_queue_at_cap(self, pipe: Any, org: str | None) -> bool:
+        """Whether *org* is at or above its queued-job cap."""
+        if org is None or self._max_queued_per_org <= 0:
+            return False
+        return int(pipe.hget(ORG_QUEUE_KEY, org) or 0) >= self._max_queued_per_org
+
+    def _raise_if_org_queue_full(self, pipe: Any, org: str | None) -> None:
+        """Raise :class:`QueueFullError` past the organization's share.
+
+        Works on both a raw client (the fast pre-check) and a watched
+        pipeline (the transactional check); a disabled cap or an
+        unowned submission never rejects.
+        """
+        if self._org_queue_at_cap(pipe, org):
+            raise QueueFullError(
+                f"organization queue is full ({self._max_queued_per_org} queued jobs)"
+            )
+
+    def _requeue_exceeds_org_cap(
+        self, pipe: Any, marker_org: Any, payload_org: Any
+    ) -> bool:
+        """Whether restoring the marker would exceed the organization cap."""
+        if marker_org is not None or payload_org is None:
+            return False
+        return self._org_queue_at_cap(pipe, _text(payload_org))
+
+    def _store_payload(
+        self,
+        pipe: Any,
+        job_id: str,
+        image: bytes,
+        types: list[str],
+        org: str | None,
+    ) -> None:
+        """Write one job's payload, status, owner, marker, and queue count."""
+        pipe.hset(JOB_PREFIX + job_id, "image", image)
+        pipe.hset(JOB_PREFIX + job_id, "types", json.dumps(types))
+        if org is not None:
+            pipe.hset(JOB_PREFIX + job_id, "org", org)
+            pipe.set(OWNER_PREFIX + job_id, org, ex=2 * self._ttl)
+            pipe.set(self._queued_org_key(job_id), org)
+            pipe.hincrby(ORG_QUEUE_KEY, org, 1)
+        pipe.expire(JOB_PREFIX + job_id, self._ttl)
+        pipe.set(STATUS_PREFIX + job_id, "queued", ex=self._ttl)
 
     def claim(self, timeout: float = 0.0) -> ClaimedJob | None:
         """Pop the oldest queued job into processing, or None if empty.
@@ -243,7 +325,8 @@ class RedisJobStore:
         With a positive *timeout* the queue pop blocks up to that many
         seconds (whole seconds — ``BLMOVE``) for the next job, waking
         the worker the moment one is submitted instead of on its next
-        poll.
+        poll; fractional values are clamped up to one second because
+        Redis treats a zero blocking timeout as "block forever".
 
         A claimed job holds a token-owned claim-lease key; the worker
         must call :meth:`renew` while it runs or the sweeper requeues
@@ -253,7 +336,11 @@ class RedisJobStore:
         while True:
             if timeout > 0:
                 raw_id = self._redis.blmove(
-                    QUEUE_KEY, PROCESSING_KEY, int(timeout), src="RIGHT", dest="LEFT"
+                    QUEUE_KEY,
+                    PROCESSING_KEY,
+                    _blocking_seconds(timeout),
+                    src="RIGHT",
+                    dest="LEFT",
                 )
             else:
                 raw_id = self._redis.lmove(QUEUE_KEY, PROCESSING_KEY, "RIGHT", "LEFT")
@@ -273,29 +360,29 @@ class RedisJobStore:
         foreign token — a duplicate queue copy from a requeue race —
         the processing entry is left alone: its owner's
         :meth:`write_result` or the sweeper cleans it up, so a crash
-        of the owner can never lose the job.
+        of the owner can never lose the job. Claiming (or retiring an
+        expired id) moves the job out of the queue, so the owning
+        organization's queued count drops in the same transaction.
         """
         claim_key = CLAIM_PREFIX + job_id
         job_key = JOB_PREFIX + job_id
+        marker_key = self._queued_org_key(job_id)
         with self._redis.pipeline() as pipe:
             while True:
                 try:
-                    pipe.watch(claim_key, job_key)  # type: ignore[no-untyped-call]
+                    pipe.watch(claim_key, job_key, marker_key)  # type: ignore[no-untyped-call]
                     if pipe.get(claim_key) is not None:
                         pipe.unwatch()
                         return None
                     raw = pipe.hgetall(job_key)
+                    owner = pipe.get(OWNER_PREFIX + job_id)
+                    marker_org = pipe.get(marker_key)
+                    pipe.multi()
                     if not raw:
-                        pipe.multi()
-                        pipe.lrem(PROCESSING_KEY, 0, job_id)
-                        pipe.delete(STATUS_PREFIX + job_id)
+                        self._retire_unloadable(pipe, job_id, marker_org)
                         pipe.execute()
                         return None
-                    owner = pipe.get(OWNER_PREFIX + job_id)
-                    pipe.multi()
-                    pipe.set(claim_key, token, ex=self._lease)
-                    pipe.set(STATUS_PREFIX + job_id, "running", ex=self._ttl)
-                    self._extend_owner(pipe, job_id)
+                    self._take_claim(pipe, job_id, token, marker_org)
                     pipe.execute()
                     return ClaimedJob(
                         job_id=job_id,
@@ -306,6 +393,47 @@ class RedisJobStore:
                     )
                 except redis.WatchError:
                     continue
+
+    @staticmethod
+    def _queued_org_key(job_id: str) -> str:
+        return QUEUED_ORG_PREFIX + job_id
+
+    def _release_org_marker(self, pipe: Any, job_id: str, marker_org: Any) -> None:
+        """Decrement the org count when the job's queued marker is present."""
+        if marker_org is None:
+            return
+        org = _text(marker_org)
+        pipe.hincrby(ORG_QUEUE_KEY, org, -1)
+        pipe.delete(self._queued_org_key(job_id))
+
+    def _restore_org_marker(
+        self, pipe: Any, job_id: str, marker_org: Any, payload_org: Any
+    ) -> None:
+        """Re-establish the queued marker after a claim is requeued.
+
+        If the marker survived (the claim had not consumed it), keep it.
+        Otherwise recreate it from the payload's ``org`` field when
+        present; legacy payloads without the field were never counted
+        and stay uncounted.
+        """
+        if marker_org is not None or payload_org is None:
+            return
+        org = _text(payload_org)
+        pipe.set(self._queued_org_key(job_id), org)
+        pipe.hincrby(ORG_QUEUE_KEY, org, 1)
+
+    def _take_claim(self, pipe: Any, job_id: str, token: str, marker_org: Any) -> None:
+        """Write the claim lease, running status, and retire the marker."""
+        pipe.set(CLAIM_PREFIX + job_id, token, ex=self._lease)
+        pipe.set(STATUS_PREFIX + job_id, "running", ex=self._ttl)
+        self._release_org_marker(pipe, job_id, marker_org)
+        self._extend_owner(pipe, job_id)
+
+    def _retire_unloadable(self, pipe: Any, job_id: str, marker_org: Any) -> None:
+        """Drop an expired payload from processing and retire its marker."""
+        pipe.lrem(PROCESSING_KEY, 0, job_id)
+        pipe.delete(STATUS_PREFIX + job_id)
+        self._release_org_marker(pipe, job_id, marker_org)
 
     def renew(self, job_id: str, token: str) -> bool:
         """Extend the claim lease and status TTL (worker heartbeat).
@@ -342,10 +470,11 @@ class RedisJobStore:
         """
         claim_key = CLAIM_PREFIX + job_id
         job_key = JOB_PREFIX + job_id
+        marker_key = self._queued_org_key(job_id)
         with self._redis.pipeline() as pipe:
             while True:
                 try:
-                    pipe.watch(claim_key, job_key, QUEUE_KEY)  # type: ignore[no-untyped-call]
+                    pipe.watch(claim_key, job_key, QUEUE_KEY, marker_key, ORG_QUEUE_KEY)  # type: ignore[no-untyped-call]
                     if pipe.get(claim_key) != token.encode():
                         pipe.unwatch()
                         return False
@@ -353,8 +482,11 @@ class RedisJobStore:
                         pipe.unwatch()
                         return False
                     payload_expired = int(pipe.hlen(job_key)) == 0
-                    if not payload_expired and int(pipe.llen(QUEUE_KEY)) >= (
-                        self._max_queued
+                    payload_org = pipe.hget(job_key, "org")
+                    marker_org = pipe.get(marker_key)
+                    if not payload_expired and (
+                        int(pipe.llen(QUEUE_KEY)) >= self._max_queued
+                        or self._requeue_exceeds_org_cap(pipe, marker_org, payload_org)
                     ):
                         pipe.unwatch()
                         return False
@@ -364,10 +496,12 @@ class RedisJobStore:
                     pipe.lrem(PROCESSING_KEY, 0, job_id)
                     if payload_expired:
                         pipe.delete(STATUS_PREFIX + job_id)
+                        self._release_org_marker(pipe, job_id, marker_org)
                     else:
                         pipe.lpush(QUEUE_KEY, job_id)
                         pipe.set(STATUS_PREFIX + job_id, "queued", ex=self._ttl)
                         pipe.zadd(SUBMITTED_KEY, {job_id: now})
+                        self._restore_org_marker(pipe, job_id, marker_org, payload_org)
                         self._extend_owner(pipe, job_id)
                         self._prune_registry(pipe, now)
                     pipe.execute()
@@ -382,6 +516,10 @@ class RedisJobStore:
         token: a worker whose lease was lost (the claim now holds a
         different token or vanished) discards its result with a
         :class:`StaleClaimError` instead of clobbering the re-run's.
+        With ``max_results`` set, the oldest unclaimed results beyond
+        the cap are evicted after the write, bounding result memory
+        independently of the queue cap; evicted polls see ``410``
+        because the submission registry entry survives.
         """
         claim_key = CLAIM_PREFIX + job_id
         with self._redis.pipeline() as pipe:
@@ -405,6 +543,43 @@ class RedisJobStore:
                         JOB_PREFIX + job_id,
                     )
                     self._extend_owner(pipe, job_id)
+                    pipe.execute()
+                    break
+                except redis.WatchError:
+                    continue
+        if self._max_results > 0:
+            try:
+                self._evict_overflow_results()
+            except redis.RedisError as e:
+                _LOG.warning("result eviction failed: %s", type(e).__name__)
+
+    def _evict_overflow_results(self) -> None:
+        """Delete the oldest unclaimed results beyond ``max_results``.
+
+        Runs outside the write transaction. ``RESULTS_KEY`` is watched so
+        the size check and the delete form one decision: a poll claiming
+        a result concurrently aborts the eviction, which then recomputes
+        against the smaller set instead of deleting a result that is
+        still within the cap. The submission registry entry is kept, so
+        a poll of an evicted result reports ``410`` (gone), not ``404``.
+        """
+        with self._redis.pipeline() as pipe:
+            while True:
+                try:
+                    pipe.watch(RESULTS_KEY)  # type: ignore[no-untyped-call]
+                    overflow = int(pipe.zcard(RESULTS_KEY)) - self._max_results
+                    if overflow <= 0:
+                        pipe.unwatch()
+                        return
+                    oldest = pipe.zrange(RESULTS_KEY, 0, overflow - 1)
+                    if not oldest:
+                        pipe.unwatch()
+                        return
+                    evicted_ids = [_text(raw_id) for raw_id in oldest]
+                    pipe.multi()
+                    for evicted_id in evicted_ids:
+                        pipe.delete(RESULT_PREFIX + evicted_id)
+                    pipe.zrem(RESULTS_KEY, *evicted_ids)
                     pipe.execute()
                     return
                 except redis.WatchError:
@@ -498,6 +673,7 @@ class RedisJobStore:
         """
         recovered = 0
         now = time.time()
+        self._prune_expired_queue_entries()
         for raw_id in self._redis.lrange(PROCESSING_KEY, 0, -1):
             if self._requeue(_text(raw_id), now):
                 recovered += 1
@@ -506,43 +682,48 @@ class RedisJobStore:
     def _requeue(self, job_id: str, now: float) -> bool:
         """Move an abandoned processing job back onto the queue.
 
-        Per-job claim and payload keys plus the queue are watched, not
-        the shared processing list, so unrelated result writes cannot
-        abort recovery. A competing requeue still changes the queue or
-        removes the processing membership checked below.
+        Per-job claim, payload, and queue-marker keys plus the queue are
+        watched, not the shared processing list, so unrelated result
+        writes cannot abort recovery. A competing requeue still changes
+        the queue or removes the processing membership checked below.
 
-        An id whose payload expired is retired outright; a still-live
+        An id whose payload expired is retired outright (releasing its
+        queued marker when the pop window never consumed it); a live
         payload is requeued unless the queue is at capacity, in which
         case it stays in processing for a later sweep.
         """
         claim_key = CLAIM_PREFIX + job_id
         job_key = JOB_PREFIX + job_id
+        marker_key = self._queued_org_key(job_id)
         with self._redis.pipeline() as pipe:
             while True:
                 try:
-                    pipe.watch(claim_key, job_key, QUEUE_KEY)  # type: ignore[no-untyped-call]
+                    pipe.watch(claim_key, job_key, QUEUE_KEY, marker_key, ORG_QUEUE_KEY)  # type: ignore[no-untyped-call]
                     if pipe.get(claim_key) is not None:
                         pipe.unwatch()
                         return False
                     if pipe.lpos(PROCESSING_KEY, job_id) is None:
                         pipe.unwatch()
                         return False
-                    payload_expired = int(pipe.hlen(JOB_PREFIX + job_id)) == 0
-                    if not payload_expired and int(pipe.llen(QUEUE_KEY)) >= (
-                        self._max_queued
+                    payload_expired = int(pipe.hlen(job_key)) == 0
+                    payload_org = pipe.hget(job_key, "org")
+                    marker_org = pipe.get(marker_key)
+                    if not payload_expired and (
+                        int(pipe.llen(QUEUE_KEY)) >= self._max_queued
+                        or self._requeue_exceeds_org_cap(pipe, marker_org, payload_org)
                     ):
                         pipe.unwatch()
                         return False
                     pipe.multi()
                     pipe.lrem(PROCESSING_KEY, 0, job_id)
                     if payload_expired:
-                        # nothing left to run: retire the id instead of
-                        # pushing the queue past its cap
                         pipe.delete(STATUS_PREFIX + job_id)
+                        self._release_org_marker(pipe, job_id, marker_org)
                     else:
                         pipe.lpush(QUEUE_KEY, job_id)
                         pipe.set(STATUS_PREFIX + job_id, "queued", ex=self._ttl)
                         pipe.zadd(SUBMITTED_KEY, {job_id: now})
+                        self._restore_org_marker(pipe, job_id, marker_org, payload_org)
                         self._extend_owner(pipe, job_id)
                         self._prune_registry(pipe, now)
                     pipe.execute()
@@ -551,27 +732,44 @@ class RedisJobStore:
                     continue
 
     def _prune_expired_queue_entries(self) -> None:
-        """Batch expired-ID checks when raw queue capacity is reached."""
-        job_ids = [_text(raw_id) for raw_id in self._redis.lrange(QUEUE_KEY, 0, -1)]
-        if not job_ids:
-            return
-        with self._redis.pipeline(transaction=False) as pipe:
-            for job_id in job_ids:
-                pipe.exists(JOB_PREFIX + job_id)
-            present = pipe.execute()
-        expired = [
-            job_id
-            for job_id, payload_exists in zip(job_ids, present, strict=True)
-            if not payload_exists
-        ]
-        if not expired:
-            return
+        """Batch expired-ID checks when raw queue capacity is reached.
+
+        Retired ids leave the queue and release their queued-organization
+        marker when present. The queue and marker keys are watched so a
+        concurrent claim or prune cannot decrement the same marker twice.
+        """
         with self._redis.pipeline() as pipe:
-            pipe.multi()
-            for job_id in expired:
-                pipe.lrem(QUEUE_KEY, 0, job_id)
-                pipe.delete(STATUS_PREFIX + job_id)
-            pipe.execute()
+            while True:
+                try:
+                    pipe.watch(QUEUE_KEY)  # type: ignore[no-untyped-call]
+                    job_ids = list(
+                        dict.fromkeys(
+                            _text(raw_id) for raw_id in pipe.lrange(QUEUE_KEY, 0, -1)
+                        )
+                    )
+                    expired = [
+                        job_id
+                        for job_id in job_ids
+                        if not pipe.exists(JOB_PREFIX + job_id)
+                    ]
+                    if not expired:
+                        pipe.unwatch()
+                        return
+                    marker_keys = [self._queued_org_key(job_id) for job_id in expired]
+                    pipe.watch(*marker_keys)  # type: ignore[no-untyped-call]
+                    markers = {
+                        job_id: pipe.get(self._queued_org_key(job_id))
+                        for job_id in expired
+                    }
+                    pipe.multi()
+                    for job_id in expired:
+                        pipe.lrem(QUEUE_KEY, 0, job_id)
+                        pipe.delete(STATUS_PREFIX + job_id)
+                        self._release_org_marker(pipe, job_id, markers[job_id])
+                    pipe.execute()
+                    return
+                except redis.WatchError:
+                    continue
 
     def _prune_registry(self, pipe: Any, now: float) -> None:
         """Prune the submission registry to its 2x-TTL grace window."""

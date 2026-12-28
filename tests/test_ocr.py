@@ -123,6 +123,19 @@ class TestEngineSelection:
         )
         assert captured["EngineConfig.onnxruntime.inter_op_num_threads"] == 1
 
+    def test_intra_op_threads_override_caps_engine_threads(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        captured: dict[str, object] = {}
+        _install_fake_rapidocr(monkeypatch, captured)
+        reader = RapidOCRReader(
+            model_dir=tmp_path, engine="onnxruntime", intra_op_threads=3
+        )
+        assert reader.intra_op_threads == 3
+        assert captured[
+            "EngineConfig.onnxruntime.intra_op_num_threads"
+        ] == default_intra_op_threads(3)
+
     def test_auto_prefers_openvino_when_installed(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:

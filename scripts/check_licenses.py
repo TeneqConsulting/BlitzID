@@ -41,6 +41,7 @@ ALLOWED_LICENSE_PATTERNS = (
     "isc license",
     "psf",
     "psf-2.0",
+    "psfl",
     "python software foundation license",
     "mpl-2.0",
     "mpl-2.0*",
@@ -69,7 +70,7 @@ ALLOWED_LICENSE_PATTERNS = (
 REVIEWED_LABEL_OVERRIDES = {
     # pypdfium2: own code BSD-3-Clause / Apache-2.0; bundles PDFium
     # (BSD-3-Clause). "dependency licenses" in the field covers that
-    # bundle. See THIRD_PARTY_NOTICES.md.
+    # bundle.
     "pypdfium2": "BSD-3-Clause AND Apache-2.0",
 }
 

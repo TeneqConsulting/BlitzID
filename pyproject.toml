@@ -1,6 +1,6 @@
 [project]
 name = "blitzid"
-version = "0.7.5"
+version = "0.8.0"
 description = "Modular DNN-based ID document reading framework (face detection, OCR, MRZ) optimized for CPU deployment"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -73,7 +73,7 @@ api = [
     "redis",
     # Hosted API-key store (api/_auth.py), used only when
     # BLITZID_API_AUTH_REQUIRED=1 and lazy-imported there. LGPL-3.0-only
-    # (linking is permitted; noted in THIRD_PARTY_NOTICES.md); actively
+    # (linking is permitted); actively
     # maintained by the psycopg org; CPU-only client plus connection
     # pool. Alternative considered: SQLAlchemy — a heavier ORM the auth
     # path does not need (three fixed SQL statements).
@@ -107,6 +107,12 @@ dev = [
     "python-multipart",
     "redis",
     "fakeredis",
+    # CI quality and security gates, lockfile-pinned instead of
+    # fetched unpinned via uvx.
+    "bandit",
+    "pip-audit",
+    "radon",
+    "vulture",
 ]
 all = [
     "blitzid[api,scripts,dev]",
@@ -121,6 +127,39 @@ build-backend = "hatchling.build"
 # rapidocr requires the GUI `opencv-python`; we already ship
 # `opencv-python-headless` (same `cv2` module), so drop the duplicate.
 override-dependencies = ["opencv-python; sys_platform == 'never'"]
+
+[tool.vulture]
+paths = ["src", "tests", "scripts"]
+min_confidence = 60
+# Framework hooks vulture cannot see; reviewed per docs/coding-standard.md.
+ignore_decorators = [
+    "@app.post",
+    "@app.get",
+    "@app.exception_handler",
+    "@pytest.fixture",
+    "@model_validator",
+]
+ignore_names = [
+    # request.state attributes written by dependencies and read in _activity.
+    "activity_org",
+    "activity_code",
+    # Pydantic response-model fields (serialized, never called).
+    "status_url",
+    "crop_base64",
+    "alternatives",
+    "expires_in",
+    "live",
+    "jobs",
+    "processing_time_ms",
+    "model_config",
+    "barcode_comparisons",
+    # Attribute set on a third-party agent object (pydantic-ai).
+    "instrument",
+    # Mock kwarg and fixture-injected parameters.
+    "side_effect",
+    "recording_auth",
+    "recording_activity",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/blitzid"]

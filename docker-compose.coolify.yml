@@ -29,8 +29,8 @@
 # gets active health checks and short retries below, but true zero-downtime
 # releases need web and api as standalone Coolify Docker Image resources
 # with Postgres and Redis kept outside the per-release stack. See
-# web/README.md. Redis is intentionally RAM-only (privacy notice): any
-# deploy that recreates its container drops queued and running jobs.
+# Redis is intentionally RAM-only: any deploy that recreates its container
+# drops queued and running jobs.
 #
 # POSTGRES_PASSWORD is interpolated into connection URLs: use a URL-safe
 # password, or set percent-encoded BLITZID_DATABASE_URL (web/migrate) and
@@ -100,7 +100,8 @@ services:
       ENVIRONMENT: production
       DATABASE_URL: ${BLITZID_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in Coolify Environment}@postgres:5432/${POSTGRES_DB:-blitzid}}
       SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in Coolify Environment (openssl rand -hex 32)}
-      APP_BASE_URL: ${APP_BASE_URL:?Set APP_BASE_URL in Coolify Environment (e.g. https://blitzid.io)}
+      APP_BASE_URL: ${APP_BASE_URL:-${BLITZID_WEB_DOMAIN:?Set BLITZID_WEB_DOMAIN in Coolify Environment (e.g. https://blitzid.io)}}
+      BLITZID_API_PUBLIC_URL: ${BLITZID_API_PUBLIC_URL:-${BLITZID_API_DOMAIN:?Set BLITZID_API_DOMAIN in Coolify Environment (e.g. https://api.blitzid.io)}}
       # Version and build revision are baked into the image at release
       # time (BLITZID_WEB_VERSION / BLITZID_BUILD_REVISION). Do not
       # re-export them here: an empty Coolify default would overwrite
@@ -168,7 +169,7 @@ services:
       BLITZID_OCR_ENGINE: ${BLITZID_OCR_ENGINE:-auto}
       BLITZID_OCR_MODEL_TYPE: ${BLITZID_OCR_MODEL_TYPE:-small}
       # Weak-read escalation retries with this size ("none" disables);
-      # cls skip and bf16 are speed knobs — see .env.example.
+      # cls skip and bf16 are speed knobs.
       BLITZID_OCR_FALLBACK_MODEL_TYPE: ${BLITZID_OCR_FALLBACK_MODEL_TYPE:-medium}
       BLITZID_OCR_USE_ANGLE_CLASSIFIER: ${BLITZID_OCR_USE_ANGLE_CLASSIFIER:-0}
       BLITZID_OCR_PRECISION: ${BLITZID_OCR_PRECISION:-f32}
@@ -179,17 +180,28 @@ services:
       BLITZID_LLM_BASE_URL: ${BLITZID_LLM_BASE_URL:-}
       BLITZID_LLM_API_KEY: ${BLITZID_LLM_API_KEY:-}
       BLITZID_LLM_MODEL: ${BLITZID_LLM_MODEL:-}
-      # Hosted privacy notice: OCR text must not be sent to a tracing provider.
+      # Plain hosted privacy: OCR text must not be sent to a tracing provider.
       LANGFUSE_PUBLIC_KEY: ""
       LANGFUSE_SECRET_KEY: ""
       BLITZID_API_MAX_UPLOAD_MB: ${BLITZID_API_MAX_UPLOAD_MB:-20}
       BLITZID_API_JOB_TTL_SECONDS: ${BLITZID_API_JOB_TTL_SECONDS:-900}
       BLITZID_API_MAX_QUEUED_JOBS: ${BLITZID_API_MAX_QUEUED_JOBS:-50}
-      BLITZID_API_MAX_CONCURRENT_JOBS: ${BLITZID_API_MAX_CONCURRENT_JOBS:-4}
+      # Per-tenant queue cap: half the global queue by default, so one
+      # organization cannot occupy every slot on the shared queue.
+      BLITZID_API_MAX_QUEUED_PER_ORG: ${BLITZID_API_MAX_QUEUED_PER_ORG:-25}
+      BLITZID_API_MAX_STORED_RESULTS: ${BLITZID_API_MAX_STORED_RESULTS:-200}
+      # Tuned for the 8 vCPU / 16 GB target: two analyses in flight,
+      # four effective OpenCV/branch/OCR threads (two OCR readers with
+      # two intra-op threads each), and two concurrent LLM calls. Raise
+      # only with matching CPU and memory headroom.
+      BLITZID_API_MAX_CONCURRENT_JOBS: ${BLITZID_API_MAX_CONCURRENT_JOBS:-2}
+      BLITZID_API_LLM_CONCURRENCY: ${BLITZID_API_LLM_CONCURRENCY:-2}
+      BLITZID_API_OCR_CONCURRENCY: ${BLITZID_API_OCR_CONCURRENCY:-2}
       BLITZID_API_MAX_INGEST_CONCURRENCY: ${BLITZID_API_MAX_INGEST_CONCURRENCY:-2}
+      BLITZID_API_BODY_TIMEOUT_SECONDS: ${BLITZID_API_BODY_TIMEOUT_SECONDS:-30}
       BLITZID_API_JOB_TIMEOUT_SECONDS: ${BLITZID_API_JOB_TIMEOUT_SECONDS:-300}
       BLITZID_API_JOB_LEASE_SECONDS: ${BLITZID_API_JOB_LEASE_SECONDS:-120}
-      BLITZID_API_CV_THREADS: ${BLITZID_API_CV_THREADS:-8}
+      BLITZID_API_CV_THREADS: ${BLITZID_API_CV_THREADS:-4}
       BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE: ${BLITZID_API_AUTH_LOOKUP_LIMIT_PER_MINUTE:-1200}
       # Off by default: the models service pre-populates the writable
       # volume with the DocAligner fallback weights, and a missing volume
@@ -204,6 +216,7 @@ services:
       BLITZID_SAAS_DATABASE_URL: ${BLITZID_SAAS_DATABASE_URL:-postgresql://${POSTGRES_USER:-blitzid}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in Coolify Environment}@postgres:5432/${POSTGRES_DB:-blitzid}}
       # The public hosted API always enforces site keys.
       BLITZID_API_AUTH_REQUIRED: "1"
+      BLITZID_API_CORS_ORIGINS: ${BLITZID_API_CORS_ORIGINS:-${BLITZID_WEB_DOMAIN:?Set BLITZID_WEB_DOMAIN in Coolify Environment (e.g. https://blitzid.io)}}
     mem_limit: 8g
     logging:
       driver: none
@@ -249,9 +262,9 @@ services:
       retries: 3
 
   logs:
-    # Rotating API/web/migration log files are deleted by age after 14 days
-    # (Privacy Notice section 4.7); container stdout is disabled for the
-    # other services so no unrotated runtime copy is retained. Reusing the
+    # Rotating API/web/migration log files are deleted by age after 14 days;
+    # container stdout is disabled for the other services so no unrotated
+    # runtime copy is retained. Reusing the
     # web image keeps /var/log/blitzid owned by appuser whichever container
     # initializes the named volume first on a fresh deploy.
     <<: *web-image
