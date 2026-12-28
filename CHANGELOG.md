@@ -6,6 +6,20 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- MRZ composite-only failures now raise `MRZError` with an `advisory`
+  marker (exception attribute) so callers can soften their policy —
+  e.g. accept Dominican cédulas whose printed composite follows the
+  JCE's own convention while every other field check validates. The
+  marker never appears when any other check digit failed, and the
+  marker survives the aggregated "no valid MRZ" errors.
+
+- MRZ overflow parsing now locates the extended-number check digit
+  right after the overflow characters instead of at the end of the
+  optional field, tolerating a `<` separator plus extra issuer data
+  (e.g. Dominican cédulas that pack the national number behind the
+  card serial). The plain extended-number form parses unchanged, and
+  inconsistent overflow data still fails with the doc-number mismatch.
+
 - The `structured` extraction's `id` prompt no longer steers models away
   from document serials that read like a personal ID: the number rule is
   format-agnostic (serial exactly as printed, separators and letter

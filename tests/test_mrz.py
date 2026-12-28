@@ -337,6 +337,68 @@ class TestParse:
         with pytest.raises(MRZError, match="requires overflow and a check digit"):
             _parse([line, base + str(_check_digit(composite)), TD1_EXTENDED[2]])
 
+    def test_td1_overflow_check_before_separator_data(self) -> None:
+        """A card in the Dominican cédula style: the doc-number check
+        digit sits right after the overflow digits, with extra optional
+        data behind a '<' separator. The check digit must be located
+        right after the overflow characters, not at the end of the
+        optional field.
+        """
+        l1 = "IDD0MCW0012345<65<9876543210<<"
+        l2 = "8002022F3512311D0M<<<<<<<<<<<7"
+        l3 = "RODRIGEZ<<MARIA<ELENA<<<<<<<<<"
+        record = _parse([l1, l2, l3])
+        assert record.document_number == "CW00123456"
+        assert record.optional_data1 == "65<9876543210<<"
+        assert (record.issuer, record.nationality, record.sex) == ("DOM", "DOM", "F")
+        assert (record.birth_date, record.expiry_date) == ("800202", "351231")
+        assert (record.surname, record.given_names) == ("RODRIGEZ", "MARIA ELENA")
+
+    def test_td1_overflow_without_separator_unchanged(self) -> None:
+        """The plain extended-number form (no separator) parses as before."""
+        l1 = "IDD0M001123456<789<<<<<<<<<<<<"
+        l2 = "7501012F3012316D0M<<<<<<<<<<<8"
+        record = _parse([l1, l2, "PEREZ<GOMEZ<<JUAN<ANTONIO<<<<<"])
+        assert record.document_number == "00112345678"
+        assert record.optional_data1 == "789<<<<<<<<<<<<"
+
+    def test_td1_overflow_separator_no_valid_split(self) -> None:
+        l1 = "IDD0MCW0012345<65X9876543210<<"
+        l2 = "8002022F3512311D0M<<<<<<<<<<<7"
+        l3 = "RODRIGEZ<<MARIA<ELENA<<<<<<<<<"
+        with pytest.raises(
+            MRZError,
+            match=r"TD1 document number check digit mismatch: printed '0', computed 6",
+        ) as excinfo:
+            _parse([l1, l2, l3])
+        assert excinfo.value.advisory is False
+
+    def test_td1_composite_only_failure_is_advisory(self) -> None:
+        """A card in the Dominican cédula style whose only failing check
+        is the composite: the raised error carries the advisory marker so
+        callers may soften their policy."""
+        l1 = "IDD0M001123456<789<<<<<<<<<<<<"
+        l2 = "7501012F3012316D0M<<<<<<<<<<<9"
+        l3 = "PEREZ<GOMEZ<<JUAN<ANTONIO<<<<<"
+        with pytest.raises(
+            MRZError,
+            match=r"TD1 composite check digit mismatch: printed '9', computed 8",
+        ) as excinfo:
+            _parse([l1, l2, l3])
+        assert excinfo.value.advisory is True
+
+    def test_td1_second_failure_drops_advisory(self) -> None:
+        """A birth-check error next to the composite raises without the
+        advisory marker: the marker never masks a second defect."""
+        l1 = "IDD0M001123456<789<<<<<<<<<<<<"
+        l2 = "7501013F3012316D0M<<<<<<<<<<<8"
+        with pytest.raises(
+            MRZError,
+            match=r"TD1 birth date check digit mismatch: printed '3', computed 2",
+        ) as excinfo:
+            _parse([l1, l2, "PEREZ<GOMEZ<<JUAN<ANTONIO<<<<<"])
+        assert excinfo.value.advisory is False
+
     def test_td3_document_check_filler_rejected(self) -> None:
         base = TD3[1][:9] + "<" + TD3[1][10:-1]
         composite = base[:10] + base[13:20] + base[21:28] + base[28:43]

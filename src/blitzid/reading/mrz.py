@@ -12,7 +12,10 @@ wrong guess still raises. A zone that does not validate raises
 is invented or partially repaired. One check digit is never required:
 ICAO fills the document-number check position with ``"<"`` for numbers
 longer than the field (overflow in the optional-data field); the
-composite check digit still covers the full number.
+composite check digit still covers the full number. When a composite
+check digit fails while every other field validated, the raised
+:class:`~blitzid.exceptions.MRZError` is marked advisory — callers
+decide whether to soften their policy; the parser itself stays strict.
 """
 
 from __future__ import annotations
@@ -138,20 +141,44 @@ def _verify_document_number(
 
     ICAO 9303 TD1/TD2: a number longer than its field puts overflow and
     a full-number check digit at the start of optional data, and fills
-    the primary check position with ``"<"``. The returned value excludes
-    the check digit, which is verified against the reconstructed number.
+    the primary check position with ``"<"``. The check digit follows the
+    overflow characters; whatever follows it is optional data behind
+    fillers or a separator (real issuers pack extra fields there). Every
+    consistent split of the optional field is checked and exactly one
+    must validate — none or several are reported, never guessed. The
+    returned value excludes the check digit, which is verified against
+    the reconstructed number.
 
     Raises:
         MRZError: If either printed check does not match the computed one,
-            the filler form has no overflow, or the overflow has no check.
+            the filler form has no overflow, the overflow has no check,
+            no split checks out, or several splits check out.
     """
     if expected == "<":
         extended = optional_data.rstrip("<")
         if len(extended) < 2:
             raise MRZError(f"{label} extended form requires overflow and a check digit")
-        full_number = text.rstrip("<") + extended[:-1]
-        _verify(label, full_number, extended[-1])
-        return full_number
+        base = text.rstrip("<")
+        valid: list[int] = []
+        for split in range(1, len(extended)):
+            digit = _fix_digits(extended[split])
+            remainder = extended[split + 1 :]
+            if not digit.isdigit() or (remainder and not remainder.startswith("<")):
+                continue
+            if _check_digit(base + extended[:split]) == int(digit):
+                valid.append(split)
+        if not valid:
+            raise MRZError(
+                f"{label} check digit mismatch: "
+                f"printed {extended[-1]!r}, "
+                f"computed {_check_digit(base + extended[:-1])}"
+            )
+        if len(valid) > 1:
+            raise MRZError(
+                f"{label} check digit ambiguous: "
+                f"{len(valid)} consistent overflow splits"
+            )
+        return base + extended[: valid[0]]
     _verify(label, text, expected)
     return text.rstrip("<")
 
@@ -297,6 +324,7 @@ def _read_mrz(texts: list[OCRText]) -> MRZRecord:
         MRZError: If there is no candidate group or none validates.
     """
     errors: list[str] = []
+    advisory = False
     attempts = 0
     for lines in _select_mrz_lines(texts):
         attempts += 1
@@ -306,12 +334,13 @@ def _read_mrz(texts: list[OCRText]) -> MRZRecord:
             message = str(e)
             if message not in errors and len(errors) < MAX_MRZ_ERROR_DETAILS:
                 errors.append(message)
+            advisory = advisory or e.advisory
     if errors:
         summary = "; ".join(errors)
         remaining = attempts - len(errors)
         if remaining > 0:
             summary += f"; {remaining} more candidate(s) failed"
-        raise MRZError(f"no valid MRZ: {summary}")
+        raise MRZError(f"no valid MRZ: {summary}", advisory=advisory)
     raise MRZError("no MRZ found among OCR text lines")
 
 
@@ -378,19 +407,22 @@ def _parse_td1(l1: str, l2: str, l3: str) -> MRZRecord:
     )
     _verify("TD1 birth date", birth_date, birth_check)
     _verify("TD1 expiry date", expiry_date, expiry_check)
-    _verify(
-        "TD1 composite",
-        document_number
-        + doc_check
-        + optional1
-        + birth_date
-        + birth_check
-        + expiry_date
-        + expiry_check
-        + optional2,
-        l2[29],
-    )
     surname, given_names = _parse_name(_verify_name("TD1 name", l3))
+    try:
+        _verify(
+            "TD1 composite",
+            document_number
+            + doc_check
+            + optional1
+            + birth_date
+            + birth_check
+            + expiry_date
+            + expiry_check
+            + optional2,
+            l2[29],
+        )
+    except MRZError as exc:
+        raise MRZError(str(exc), advisory=True) from exc
     return MRZRecord(
         mrz_type="TD1",
         document_code=code,
@@ -424,18 +456,21 @@ def _parse_td2(l1: str, l2: str) -> MRZRecord:
     )
     _verify("TD2 birth date", birth_date, birth_check)
     _verify("TD2 expiry date", expiry_date, expiry_check)
-    _verify(
-        "TD2 composite",
-        document_number
-        + doc_check
-        + birth_date
-        + birth_check
-        + expiry_date
-        + expiry_check
-        + optional_data,
-        l2[35],
-    )
     surname, given_names = _parse_name(_verify_name("TD2 name", l1[5:36]))
+    try:
+        _verify(
+            "TD2 composite",
+            document_number
+            + doc_check
+            + birth_date
+            + birth_check
+            + expiry_date
+            + expiry_check
+            + optional_data,
+            l2[35],
+        )
+    except MRZError as exc:
+        raise MRZError(str(exc), advisory=True) from exc
     return MRZRecord(
         mrz_type="TD2",
         document_code=code,
@@ -468,19 +503,22 @@ def _parse_td3(l1: str, l2: str) -> MRZRecord:
     _verify("TD3 birth date", birth_date, birth_check)
     _verify("TD3 expiry date", expiry_date, expiry_check)
     _verify("TD3 personal number", optional_data, optional_check)
-    _verify(
-        "TD3 composite",
-        document_number
-        + doc_check
-        + birth_date
-        + birth_check
-        + expiry_date
-        + expiry_check
-        + optional_data
-        + optional_check,
-        l2[43],
-    )
     surname, given_names = _parse_name(_verify_name("TD3 name", l1[5:44]))
+    try:
+        _verify(
+            "TD3 composite",
+            document_number
+            + doc_check
+            + birth_date
+            + birth_check
+            + expiry_date
+            + expiry_check
+            + optional_data
+            + optional_check,
+            l2[43],
+        )
+    except MRZError as exc:
+        raise MRZError(str(exc), advisory=True) from exc
     return MRZRecord(
         mrz_type="TD3",
         document_code=code,
