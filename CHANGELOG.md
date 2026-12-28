@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- The `structured` extraction's `id` prompt no longer steers models away
+  from document serials that read like a personal ID: the number rule is
+  format-agnostic (serial exactly as printed, separators and letter
+  suffixes kept), the German Personalausweis disambiguation stays, and
+  month-name dates in any language are called out. On a Dominican
+  cédula the model previously dropped the printed serial.
+
 ## [0.8.0] - 2026-12-28
 
 ### Added
