@@ -103,6 +103,10 @@ def _error_code(status_code: int) -> str:
 def _error_message(detail: object) -> str:
     if isinstance(detail, str):
         return detail
+    if isinstance(detail, dict):
+        message = detail.get("message")
+        if isinstance(message, str):
+            return message
     if isinstance(detail, list):
         parts = [
             f"{'.'.join(str(item) for item in error.get('loc', ['body']))}: "
@@ -113,6 +117,30 @@ def _error_message(detail: object) -> str:
         if parts:
             return "; ".join(parts)
     return "request failed"
+
+
+def _validation_details(errors: object) -> dict[str, Any] | None:
+    """Collect dotted field locations from FastAPI validation errors."""
+    if not isinstance(errors, list):
+        return None
+    fields = [
+        ".".join(str(part) for part in error.get("loc", []))
+        for error in errors
+        if isinstance(error, dict)
+    ]
+    return {"fields": fields} if fields else None
+
+
+def _explicit_error(detail: object) -> tuple[str, str, dict[str, Any] | None] | None:
+    """Return ``(code, message, details)`` when *detail* is a coded error."""
+    if not isinstance(detail, dict):
+        return None
+    code = detail.get("code")
+    message = detail.get("message")
+    if not isinstance(code, str) or not isinstance(message, str):
+        return None
+    details = detail.get("details")
+    return code, message, details if isinstance(details, dict) else None
 
 
 _OPENAPI_TAGS: list[dict[str, str]] = [
@@ -140,11 +168,10 @@ Analyze identity documents and faces.
 
 ## Quickstart
 
-Create an API key in the [dashboard](/dashboard), then follow the
-[hosted quickstart](https://github.com/TeneqConsulting/BlitzID/blob/HEAD/docs/integration.md#hosted-quickstart).
-
-Submit an image or PDF to `POST /v1/analyze` and poll the returned `status_url`.
-Save the first `done` or `failed` response; later reads return `410`.
+Create an API key in the [dashboard](/dashboard), then submit an image
+or PDF to `POST /v1/analyze` and poll the returned `status_path`.
+Finished results stay readable for a short grace window so retries are
+idempotent; after the grace window later reads return `410`.
 `POST /v1/verify` is a separate endpoint for 1:1 face comparison.
 
 ## Authentication
@@ -154,14 +181,15 @@ key's organization. Self-hosted deployments do not require a key by default.
 
 ## Errors
 
-Every error response uses one envelope: `{"error": {"code", "message"}}`.
-`400` bad upload or unavailable engine · `401` invalid key · `403` no active
-plan · `404` unknown job id · `410` result claimed or expired · `413` upload
-too large · `415` PDF on an image-only route · `422` invalid field or no
-usable face · `429 rate_limited` or `429 auth_rate_limited` check the key if
-applicable and honor `Retry-After` · `429 quota_exceeded` wait for the budget
-reset or upgrade · `503` temporarily unavailable (retry with backoff and
-honor `Retry-After` when present).
+Every error response uses one envelope: `{"error": {"code", "message",
+"details"}}` — `details` is optional machine-readable context. `400` bad
+upload or unavailable engine · `401` invalid key · `403` no active plan ·
+`404` unknown job id · `410` result expired after its read grace window ·
+`413` upload too large · `415` PDF on an image-only route · `422` invalid
+field or no usable face · `429 rate_limited` or `429 auth_rate_limited` check
+the key if applicable and honor `Retry-After` · `429 quota_exceeded` wait for
+the budget reset or upgrade · `503` temporarily unavailable (retry with
+backoff and honor `Retry-After` when present).
 
 """
 
@@ -226,6 +254,50 @@ def _normalize_validation_error_responses(schema: dict[str, Any]) -> None:
             schemas.pop(name, None)
 
 
+def _error_content(error_ref: str) -> dict[str, Any]:
+    return {"application/json": {"schema": {"$ref": error_ref}}}
+
+
+def _attach_error_content(responses: dict[str, Any], content: dict[str, Any]) -> None:
+    """Wrap every declared 4xx/5xx status without content in ErrorResponse."""
+    for code in list(responses):
+        try:
+            status = int(code)
+        except (TypeError, ValueError):
+            continue
+        response = responses[code]
+        if status >= 400 and isinstance(response, dict) and "content" not in response:
+            responses[code] = {**response, "content": content}
+
+
+def _add_implicit_responses(
+    operation: dict[str, Any], responses: dict[str, Any], content: dict[str, Any]
+) -> None:
+    """Document the body-timeout and unhandled-error responses."""
+    if "requestBody" in operation and "408" not in responses:
+        responses["408"] = {"description": "Request body timeout.", "content": content}
+    responses.setdefault(
+        "500", {"description": "Internal server error.", "content": content}
+    )
+
+
+def _normalize_error_responses(schema: dict[str, Any]) -> None:
+    """Attach the ErrorResponse schema to every declared error status."""
+    paths = schema.get("paths")
+    if not isinstance(paths, dict):
+        return
+    content = _error_content("#/components/schemas/ErrorResponse")
+    for path_item in paths.values():
+        if not isinstance(path_item, dict):
+            continue
+        for operation in path_item.values():
+            responses = _response_map(operation)
+            if responses is None:
+                continue
+            _attach_error_content(responses, content)
+            _add_implicit_responses(operation, responses, content)
+
+
 def _openapi_schema(app: FastAPI) -> dict[str, Any]:
     """Build the OpenAPI schema with auth, upload bodies, and links."""
     if app.openapi_schema is not None:
@@ -267,6 +339,7 @@ def _openapi_schema(app: FastAPI) -> dict[str, Any]:
             },
         }
     _normalize_validation_error_responses(schema)
+    _normalize_error_responses(schema)
     app.openapi_schema = schema
     return schema
 
@@ -470,14 +543,20 @@ def create_app(
     async def _http_error(
         _request: Request, exc: StarletteHTTPException
     ) -> JSONResponse:
+        explicit = _explicit_error(exc.detail)
+        if explicit is not None:
+            code, message, details = explicit
+            error: dict[str, Any] = {"code": code, "message": message}
+            if details is not None:
+                error["details"] = details
+        else:
+            error = {
+                "code": _error_code(exc.status_code),
+                "message": _error_message(exc.detail),
+            }
         return JSONResponse(
             status_code=exc.status_code,
-            content={
-                "error": {
-                    "code": _error_code(exc.status_code),
-                    "message": _error_message(exc.detail),
-                }
-            },
+            content={"error": error},
             headers=exc.headers,
         )
 
@@ -485,15 +564,15 @@ def create_app(
     async def _validation_error(
         _request: Request, exc: RequestValidationError
     ) -> JSONResponse:
-        return JSONResponse(
-            status_code=422,
-            content={
-                "error": {
-                    "code": "validation_error",
-                    "message": _error_message(exc.errors()),
-                }
-            },
-        )
+        errors = exc.errors()
+        content: dict[str, Any] = {
+            "code": "validation_error",
+            "message": _error_message(errors),
+        }
+        details = _validation_details(errors)
+        if details is not None:
+            content["details"] = details
+        return JSONResponse(status_code=422, content={"error": content})
 
     def _error_response(request: Request) -> JSONResponse:
         headers = {

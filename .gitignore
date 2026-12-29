@@ -64,9 +64,6 @@ models/**
 .env.*
 !.env.example
 
-# Internal review notes (not published)
-docs/api-architecture-review.md
-
 results/*
 data/*
 

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier, Thread
 from typing import Any
@@ -39,15 +40,15 @@ from api_helpers import (
 )
 
 from blitzid.api._analyze import Engines, _run_sections
+from blitzid.api._job_types import JobSnapshot, QueueFullError, StaleClaimError
 from blitzid.api._jobs import (
     CLAIM_PREFIX,
     JOB_PREFIX,
     PROCESSING_KEY,
     QUEUE_KEY,
-    JobSnapshot,
-    QueueFullError,
+    RESULT_GRACE_SECONDS,
+    RESULT_PREFIX,
     RedisJobStore,
-    StaleClaimError,
 )
 
 _INTEGRATION = bool(os.environ.get("BLITZID_OCR_INTEGRATION"))
@@ -108,7 +109,40 @@ class TestRedisJobStore:
         snapshot = store.get("a")
         assert snapshot.status == "done"
         assert snapshot.result == {"state": "done"}
+        # Idempotent retry within the grace window.
+        assert store.get("a").status == "done"
+        store._redis.delete(RESULT_PREFIX + "a")
         assert store.get("a").status == "gone"
+
+    def test_claim_accepts_legacy_payload_without_option_fields(self) -> None:
+        store = self._store()
+        store._redis.lpush(QUEUE_KEY, "legacy")
+        store._redis.hset(
+            JOB_PREFIX + "legacy", mapping={"image": b"legacy", "types": '["face"]'}
+        )
+        claimed = store.claim()
+        assert claimed is not None
+        assert (claimed.include_crops, claimed.include_raw_text) == (True, False)
+
+    def test_reported_expiry_matches_the_grace_window(self) -> None:
+        store = self._store()
+        self._submit(store, "a")
+        claimed = store.claim()
+        assert claimed is not None
+        store.write_result(
+            "a",
+            claimed.token,
+            {"state": "done", "expires_at": "2099-01-01T00:00:00+00:00"},
+        )
+        first = store.get("a")
+        assert first.status == "done" and first.result is not None
+        now = datetime.now(UTC)
+        expiry = datetime.fromisoformat(first.result["expires_at"])
+        assert now <= expiry <= now + timedelta(seconds=RESULT_GRACE_SECONDS + 2)
+        retry = store.get("a")
+        assert retry.status == "done" and retry.result is not None
+        retry_expiry = datetime.fromisoformat(retry.result["expires_at"])
+        assert abs((retry_expiry - expiry).total_seconds()) < 2
 
     def test_result_committed_during_poll_is_claimed(
         self, monkeypatch: pytest.MonkeyPatch
@@ -135,7 +169,7 @@ class TestRedisJobStore:
         assert snapshot.result == {"state": "done"}
         assert len(probes) == 2
 
-    def test_concurrent_result_reads_have_one_winner(self) -> None:
+    def test_concurrent_result_reads_are_idempotent(self) -> None:
         store = self._store()
         self._submit(store, "a")
         claimed = store.claim()
@@ -153,8 +187,17 @@ class TestRedisJobStore:
             thread.start()
         for thread in threads:
             thread.join()
-        assert [snapshot.status for snapshot in snapshots].count("done") == 1
-        assert [snapshot.status for snapshot in snapshots].count("gone") == 7
+        assert [snapshot.status for snapshot in snapshots].count("done") == 8
+
+    def test_result_grace_window_is_bounded(self) -> None:
+        store = self._store()
+        self._submit(store, "a")
+        claimed = store.claim()
+        assert claimed is not None
+        store.write_result("a", claimed.token, {"state": "done"})
+        assert store.get("a").status == "done"
+        ttl = store._redis.ttl(RESULT_PREFIX + "a")
+        assert 0 < ttl <= RESULT_GRACE_SECONDS
 
     def test_other_org_reads_missing_without_consuming_the_result(self) -> None:
         store = self._store()
@@ -184,6 +227,7 @@ class TestRedisJobStore:
         assert claimed is not None
         store.write_result("a", claimed.token, {"state": "done"})
         assert store.get("a", "org-a").status == "done"
+        store._redis.delete(RESULT_PREFIX + "a")
         assert store.get("a", "org-a").status == "gone"
         assert store.get("a", "org-b").status == "missing"
 
@@ -205,8 +249,7 @@ class TestRedisJobStore:
         snapshots = self._race_gets(store, "a", ["org-a"] * 4 + ["org-b"] * 4)
         owners = [s.status for org, s in snapshots if org == "org-a"]
         intruders = [s.status for org, s in snapshots if org == "org-b"]
-        assert owners.count("done") == 1
-        assert owners.count("gone") == 3
+        assert owners == ["done"] * 4
         assert intruders == ["missing"] * 4
 
     def test_unknown_id_missing(self) -> None:
@@ -378,7 +421,7 @@ class TestRedisJobStore:
         claimed = store.claim()
         assert claimed is not None
         store.write_result("a", claimed.token, {"state": "done"})
-        assert store.counts()["stored"] == 1
+        assert store.counts()["results_pending_claim"] == 1
         # simulate the result key's TTL window passing without a
         # claim-once read: the index entry's expiry score is due
         store._redis.zadd("blitzid:results", {"a": 0})
@@ -386,7 +429,7 @@ class TestRedisJobStore:
         claimed_b = store.claim()
         assert claimed_b is not None
         store.write_result("b", claimed_b.token, {"state": "done"})
-        assert store.counts()["stored"] == 1
+        assert store.counts()["results_pending_claim"] == 1
 
     def test_requeued_id_is_claimed_once(self) -> None:
         """When the sweeper requeues an id that a worker popped but
@@ -484,10 +527,14 @@ class TestRedisJobStore:
         store.write_result("a", claimed.token, {"state": "done"})
         self._submit(store, "b")
         assert store.ping() is True
-        assert store.counts() == {"queued": 1, "running": 0, "stored": 1}
+        assert store.counts() == {
+            "queued": 1,
+            "running": 0,
+            "results_pending_claim": 1,
+        }
         assert store._redis.llen(QUEUE_KEY) == 1
-        assert store.get("a").status == "done"  # claim-once drops stored count
-        assert store.counts()["stored"] == 0
+        assert store.get("a").status == "done"
+        assert store.counts()["results_pending_claim"] == 0
 
 
 class TestRealEngines:

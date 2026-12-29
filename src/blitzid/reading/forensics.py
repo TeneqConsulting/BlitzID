@@ -265,6 +265,17 @@ def _regions_from_mask(
         component_score = float(scores[labels == label].mean())
         components.append((component_score, label))
     components.sort(reverse=True)
+    if not components:
+        flat = int(np.argmax(scores))
+        row, col = divmod(flat, scores.shape[1])
+        return (
+            _to_source_region(
+                (col * block, row * block, block, block),
+                scale=scale,
+                width=width,
+                height=height,
+            ),
+        )
     regions: list[SuspectRegion] = []
     for _, label in components[:_MAX_REGIONS]:
         x, y, box_w, box_h, _ = stats[label]

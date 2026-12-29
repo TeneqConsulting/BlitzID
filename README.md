@@ -151,8 +151,9 @@ zone from OCR output, reassembles the lines by position, validates
 every check digit plus the letter-only fields (document code, issuer,
 nationality), and parses TD1 (3x30), TD2 (2x36), and TD3 (2x44) into an
 `MRZRecord`. Document numbers longer than their field follow the ICAO
-convention (overflow at the start of `optional_data1`, no printed check
-digit). When every candidate group fails validation, a dedicated
+convention (overflow and its check digit occupy the start of the optional
+field and are folded into `document_number`; `optional_data1` keeps only
+the remaining optional data, without `<` fillers). When every candidate group fails validation, a dedicated
 37-character CTC recognizer re-reads the code-strip pixels and its
 output passes through the same check-digit gates — a fallback that
 still does not validate raises `MRZError` like the primary failure,
@@ -266,47 +267,57 @@ dev stack sets the local website origins (`http://127.0.0.1:8001`,
 file (any OpenCV-decodable format, or a PDF of at most 10 pages) and
 `types` (repeated and/or comma-separated: `face`, `attributes`,
 `antispoof`, `ocr`,
-`mrz`, `barcode`, `structured`, `consistency`, `forensics` — `attributes` predicts
-age group and gender per face, `antispoof` scores live vs spoof
+`mrz`, `barcode`, `structured`, `consistency`, `forensics`; `types` is
+required). Optional boolean fields: `include_crops` (default `true`) and
+`include_raw_text` (default `false`, for `structured`). `attributes` predicts
+age group and sex per face, `antispoof` scores live vs spoof
 (printed photos and screen replays), `barcode` decodes the PDF417/AAMVA payload
 from a driver's-license back, `structured` rebuilds the OCR text into a
 typed record via the LLM, `consistency` cross-checks that printed
 record against the machine-readable zone (MRZ, or the barcode on a
 US-style license back) and the portrait's age band
-and gender against the birth date and sex, and `forensics` returns
+and sex against the birth date and sex, and `forensics` returns
 advisory classical tamper signals; the photo rows need the
 `attributes` engine and `structured`/`consistency` need the
 `BLITZID_LLM_*` config).
 Validation is eager, before the job exists: `422` unknown type or
 missing fields, `400` undecodable bytes, a PDF outside the page or
 page-size bounds, or an analysis whose engine is
-unavailable (`ocr`/`mrz` when the RapidOCR engine failed to start,
-`barcode` when the zxing-cpp engine failed to start, and
+unavailable (`code: "engine_unavailable"`; `ocr`/`mrz` when the RapidOCR
+failed to start, `barcode` when the zxing-cpp engine failed to start,
 `structured`/`consistency` when the OCR or LLM engine is unavailable),
 `413` above the upload cap, and `503` when a required backend is
 unavailable or the queue is full. Back off and honor `Retry-After` when
-present. Accepted jobs return `202`:
+present. Accepted jobs return `202` with a relative `status_path`, a
+`Location` header with the absolute URL, `expires_in`, and a recommended
+`poll_after_ms`:
 
 ```bash
 curl -F image=@id.jpg -F types=face,ocr localhost:8000/v1/analyze
-# {"job_id": "<uuid>", "status": "queued", "status_url": "/v1/jobs/<uuid>"}
+# {"job_id": "<uuid>", "status_path": "/v1/jobs/<uuid>", "expires_in": 900,
+#  "poll_after_ms": 250}
 ```
 
 **GET /v1/jobs/{job_id}** polls: `{"status": "queued"}` / `running`; done
 returns `200` with one section per requested type (`face`,
 `attributes`, `antispoof`, `ocr`,
-`mrz`, `barcode`, `structured`, `consistency`, `forensics`; a failing section carries
-`{"error": ...}` while
-the others still return). PDF jobs return one entry per page in
-`"pages"` instead: `[{"page": 1, "<type>": <section>, ...}, ...]`.
-The read claims the result, so every later
-read gets `410 Gone`; unknown ids get `404` (an expired job reads `410` until
-twice the TTL past submission, then `404`); results expire after
-`BLITZID_API_JOB_TTL_SECONDS` (default 900). With hosted API-key auth,
-a job belongs to the key's organization: another organization's key
-gets the same `404` as an unknown id — without claiming the result or
-seeing its state — while any key of the owning organization keeps
-access across rotation.
+`mrz`, `barcode`, `structured`, `consistency`, `forensics`), plus
+`input` (`kind`, `types`, `page_count`), `expires_at`, and job-level
+`processing_time_ms`. Each section
+carries `status: "ok"` and for an error `status: "error"` with a
+structured `error: {"code", "message", "details"}` while the others
+still return. A job whose requested sections all failed reports
+`status: "failed"` with the section errors kept. PDF jobs return one
+entry per page in `"pages"` instead:
+`[{"page": 1, "<type>": <section>, ...}, ...]`. Finished results stay
+readable for a 60-second grace window after the first read (retries are
+idempotent); later reads get `410 result_expired`. Unknown ids get
+`404` (an expired job reads `410` until twice the TTL past submission,
+then `404`); results expire after `BLITZID_API_JOB_TTL_SECONDS`
+(default 900). With hosted API-key auth, a job belongs to the key's
+organization: another organization's key gets the same `404` as an
+unknown id — without consuming or seeing its state — while any key of
+the owning organization keeps access across rotation.
 
 What a done result looks like (abbreviated; timings and model
 confidences are illustrative):
@@ -314,9 +325,12 @@ confidences are illustrative):
 ```json
 {
   "status": "done",
+  "input": {"kind": "image", "types": ["face", "attributes", "ocr", "mrz", "structured", "consistency"]},
   "face": {
+    "status": "ok",
     "faces": [
       {
+        "index": 0,
         "bbox": [49, 94, 85, 114],
         "confidence": 0.93,
         "landmarks": [[72.2, 138.0], [113.5, 137.9], [91.7, 160.0], [72.8, 175.9], [108.2, 177.3]],
@@ -326,53 +340,61 @@ confidences are illustrative):
     "processing_time_ms": 39.1
   },
   "attributes": {
-    "faces": [{"bbox": [49, 94, 85, 114], "confidence": 0.93,
-               "age": "40-49", "gender": "Female",
+    "status": "ok",
+    "faces": [{"index": 0, "bbox": [49, 94, 85, 114], "confidence": 0.93,
+               "age": "40-49", "sex": "F",
                "age_confidence": 0.6, "gender_confidence": 0.95}],
     "processing_time_ms": 96.4
   },
   "ocr": {
+    "status": "ok",
     "lines": [{"bbox": [20, 359, 70, 17], "text": "Specimen", "confidence": 1.0}, …],
     "processing_time_ms": 1126.9
   },
   "mrz": {
+    "status": "ok",
     "record": {
       "mrz_type": "TD1", "document_code": "I<", "issuer": "NLD",
-      "document_number": "SPECI2014", "birth_date": "650310", "sex": "F",
-      "expiry_date": "240309", "nationality": "NLD",
+      "document_number": "SPECI2014", "birth_date": "1965-03-10", "sex": "F",
+      "expiry_date": "2024-03-09", "nationality": "NLD",
       "surname": "DE BRUIJN", "given_names": "WILLEKE LISELOTTE",
-      "optional_data1": "999999…", "optional_data2": ""
+      "optional_data1": "999999990", "optional_data2": ""
     },
     "processing_time_ms": 1059.4
   },
   "structured": {
+    "status": "ok",
     "record": {
       "document_type": "id",
-      "fields": [
-        {"name": "surname", "value": "DE BRUIJN", "confidence": 0.95},
-        {"name": "date_of_birth", "value": "1965-03-10", "confidence": 0.9}
-      ],
-      "raw_text": "Specimen\nDE BRUIJN\n…"
+      "empty": false,
+      "fields": {
+        "surname": {"value": "DE BRUIJN", "confidence": 0.95},
+        "date_of_birth": {"value": "1965-03-10", "confidence": 0.9}
+      }
     },
     "processing_time_ms": 2450.3
   },
   "consistency": {
+    "status": "ok",
     "comparisons": [
       {"field": "document_number", "verdict": "match",
-       "mrz_value": "SPECI2014", "printed_value": "SPECI2014",
+       "code_value": "SPECI2014", "printed_value": "SPECI2014",
        "printed_confidence": 0.95},
       {"field": "date_of_birth", "verdict": "match",
-       "mrz_value": "650310", "printed_value": "1965-03-10",
+       "code_value": "1965-03-10", "printed_value": "1965-03-10",
        "printed_confidence": 0.9}
     ],
     "photo_comparisons": [
       {"field": "age", "verdict": "match", "document_value": "61",
        "photo_value": "60-69", "photo_confidence": 0.55},
       {"field": "sex", "verdict": "match", "document_value": "F",
-       "photo_value": "Female", "photo_confidence": 0.97}
+       "photo_value": "F", "photo_confidence": 0.97}
     ],
     "barcode_comparisons": [],
     "consistent": true,
+    "document_consistent": true,
+    "photo_consistent": true,
+    "summary": {"matched": 8, "partial": 0, "mismatched": 0, "unavailable": 0},
     "processing_time_ms": 4871.0
   }
 }
@@ -381,27 +403,28 @@ confidences are illustrative):
 When the document carries a PDF417 barcode (a US/Canadian license back),
 `consistency` also gets `barcode_comparisons` rows comparing the
 barcode's fields (names, birth/expiry dates, sex, license number)
-against the printed side. The MRZ value is included when available but
-does not affect the barcode verdict. A license back with no MRZ still
-reports its barcode rows.
+against the printed side. The code-strip value is included when
+available but does not affect the barcode verdict. A license back with
+no MRZ still reports its barcode rows; `comparisons` and
+`photo_comparisons` are empty inapplicable blocks rather than rows of
+`unavailable` values.
 
 A `forensics` section pairs each signal's raw score and `flagged`
-boolean with suspect regions in source pixels, plus a fixed advisory
-note:
+boolean with suspect regions in source pixels; `metadata` is `null`
+when no encoded file was inspected (e.g. PDF pages):
 
 ```json
 {
   "forensics": {
+    "status": "ok",
     "width": 980, "height": 642,
-    "analyzed_width": 980, "analyzed_height": 642,
     "flagged": false,
-    "advisory": "Advisory tamper signals only; not proof of forgery.",
     "copy_move": {"flagged": false, "inliers": 11, "matches": 297, "regions": []},
     "ela": {"flagged": false, "ratio": 1.66, "regions": []},
     "jpeg_grid": {"flagged": false, "z_score": 9.7, "regions": []},
     "metadata": {
       "format": "WEBP", "software": null,
-      "has_exif": false, "editing_software": false, "flagged": false
+      "has_exif": false, "editing_software": false
     },
     "processing_time_ms": 123.7
   }
@@ -412,23 +435,24 @@ On a US driver's-license back, a `barcode` section looks like this:
 
 ```json
 {
-  "record": {
-    "jurisdiction": "636014",
-    "aamva_version": "08",
-    "jurisdiction_version": "00",
-    "family_name": "PUBLIC",
-    "given_name": "JOHN",
-    "middle_name": "QUINCY",
-    "birth_date": "1989-01-24",
-    "issue_date": "2013-06-04",
-    "expiry_date": "2035-01-31",
-    "sex": "M",
-    "license_number": "D12345678",
-    "height": "069 in",
-    "extra_tags": {"ZCB": "…"},
-    "symbology": "PDF417"
-  },
-  "processing_time_ms": 87.2
+  "barcode": {
+    "status": "ok",
+    "record": {
+      "issuer_id": "636014",
+      "aamva_version": "08",
+      "jurisdiction_version": "00",
+      "family_name": "PUBLIC",
+      "given_name": "JOHN",
+      "middle_name": "QUINCY",
+      "birth_date": "1989-01-24",
+      "issue_date": "2013-06-04",
+      "expiry_date": "2035-01-31",
+      "sex": "M",
+      "license_number": "D12345678",
+      "height": {"value": 69, "unit": "in"}
+    },
+    "processing_time_ms": 87.2
+  }
 }
 ```
 
@@ -438,18 +462,22 @@ FastViT-T8 runs on CPU (see the benchmark table for current timings,
 including the lazy model load). The response is the perspective-corrected canonical crop plus
 quality checks (`document_found`, `aspect_ratio`, `resolution`,
 `sharpness`, `brightness`, and the side-aware `face_present`, which
-never fails a document). Optional `side` field (`front` / `back` /
-`unknown`). Returns `503` when the fallback is required but its weights
-are unavailable (Compose's `models` service pre-populates the writable
-models volume with DocAligner; a missing volume returns `503`; set
-`BLITZID_API_CROP_ALLOW_DOWNLOADS=1` to let `/v1/crop` fetch missing
-weights into the writable volume on request):
+never fails a document). Each check carries `status` plus its measured
+`value`/threshold, `reason` on `warn`/`fail`, and `found` for
+`face_present`. Optional `side`
+field (`front` / `back` / `unknown`) and `include_crop` (default
+`true`). Returns `503` with code `crop_unavailable` when the fallback is
+required but its weights are unavailable (Compose's `models` service
+pre-populates the writable models volume with DocAligner; a missing
+volume returns `503`; set `BLITZID_API_CROP_ALLOW_DOWNLOADS=1` to let
+`/v1/crop` fetch missing weights into the writable volume on request):
 
 ```bash
 curl -F image=@id.jpg localhost:8000/v1/crop
-# {"quad": [...], "crop_base64": "...", "width": 856, "height": 540,
-#  "side": "unknown", "face_found": true, "checks": {...},
-#  "verdict": "pass"}
+# {"quad": [...], "crop": {"base64": "...", "width": 856, "height": 540,
+#  "mime": "image/jpeg"},
+#  "checks": {"sharpness": {"status": "pass", "value": 320.1, "threshold": 120.0}, ...},
+#  "verdict": "pass", "processing_time_ms": 42.1}
 ```
 
 The crop is the canonical image to keep and to re-submit to `/v1/analyze`
@@ -464,44 +492,57 @@ handy when a document carries a ghost portrait). Unpinned images use
 the highest-confidence face. The chosen faces are aligned to the
 SFace template and compared by cosine similarity; an image with no
 usable face is `422`. The response is the verdict plus the evidence
-used: each compared face with its `bbox`, `confidence`, a
-`crop_base64` thumbnail, and `alternatives` listing the candidates
-that were not picked. The verifier (YuNet + SFace weights) loads at
+used: each compared face with its `index`, `bbox`, `confidence`, a
+`crop_base64` thumbnail, and `alternatives` entries carrying their own
+`index`, `bbox`, `confidence`, and optional crop. `margin` is the signed
+distance `similarity - threshold`. The verifier (YuNet + SFace weights) loads at
 service startup alongside the other engines and shows as `verify` in
 `/v1/health`, so the first call carries no warm-up at the cost of
 loading the additional weights in every deployment:
 
 ```bash
 curl -F image1=@id.jpg -F image2=@selfie.jpg localhost:8000/v1/verify
-# {"verified": true, "similarity": 0.71, "threshold": 0.363,
-#  "face1": {"bbox": [49, 94, 85, 114], "confidence": 0.93,
-#            "crop_base64": "/9j/4AAQ…", "alternatives": []},
-#  "face2": {"bbox": [402, 90, 470, 560], "confidence": 0.97,
-#            "crop_base64": "/9j/4AAQ…", "alternatives": []},
-#  "processing_time_ms": 42.0, "backend": "OpenCV DNN (SFace)"}
+# {"verified": true, "similarity": 0.71, "threshold": 0.363, "margin": 0.347,
+#  "faces": {
+#    "image1": {"index": 0, "bbox": [49, 94, 85, 114], "confidence": 0.93,
+#               "crop_base64": "/9j/4AAQ…", "alternatives": []},
+#    "image2": {"index": 0, "bbox": [402, 90, 470, 560], "confidence": 0.97,
+#               "crop_base64": "/9j/4AAQ…", "alternatives": []}},
+#  "processing_time_ms": 42.0}
 ```
+
+Pass `include_crops=false` as a form field to omit the two evidence
+crops. `processing_time_ms` covers the full request (validation,
+detection, alignment, and comparison).
 
 **GET /v1/health** reports engine, Redis, and job availability for
 container orchestration. It returns `503` when the job store is
 unreachable (the container is unhealthy: it cannot accept or process
-jobs), or when an engine listed in `BLITZID_API_HEALTH_REQUIRE_ENGINES`
-is unavailable; otherwise a missing engine stays `200` with its `models`
-flag false, since submitting that analysis yields a precise `400`.
+jobs), when hosted auth is not ready, or when an engine listed in
+`BLITZID_API_HEALTH_REQUIRE_ENGINES` is unavailable; otherwise a missing
+engine stays `200` with its `models` flag false, since submitting that
+analysis yields a `400` with code `engine_unavailable`. `models` is keyed by analysis type (`face`,
+`attributes`, `antispoof`, `ocr`, `mrz`, `barcode`, `structured`,
+`consistency`, `forensics`) plus `verify` and `crop`.
 
 It also returns `version` from the installed `blitzid` package and `revision`
 from the image's `BLITZID_BUILD_REVISION` build argument (the Git commit SHA in
-release images, `null` when unspecified). OpenAPI reports the same package
+release images, null when unspecified). OpenAPI reports the same package
 version. Engine flags indicate initialization, not an inference or LLM
-connectivity check. On the hosted API, the flags, job counts, `revision`,
-`redis`, and `auth` fields are visible only with a valid API key
-(quota- and rate-free); anonymous callers get `status` and `version` with
-the status code still carrying the verdict.
+connectivity check. `auth` is `ready`, `unavailable`, or `disabled`.
+`jobs` carries `queued`, `running`, and `results_pending_claim` (or is
+omitted / `null` when Redis is unreachable). On the hosted API, the
+flags, job counts, `revision`, `redis`, and `auth` fields are visible
+only with a valid API key (quota- and rate-free); anonymous callers get
+only `status` and `version` with the status code still carrying the
+verdict.
 
 Privacy: auth runs before the multipart body is parsed, upload parts
 stay in bounded in-memory buffers (no temporary files), and job payloads
 and results live in RAM. They are stored as raw image bytes (never
 base64-inflated), Redis runs with persistence disabled, and results are
-claim-once and TTL-bounded. The body-limit middleware rejects
+TTL-bounded with a 60-second idempotent read grace window (later reads
+return `410`). The body-limit middleware rejects
 declared-oversized bodies before parsing and aborts chunked bodies while
 they stream; the bounded multipart parser caps each file at the upload
 limit and each text field at 64 KiB, and restricts the multipart charset
@@ -715,10 +756,12 @@ Compares one document's two data copies and its portrait photo.
 
 **`ConsistencyReport`** — frozen dataclass: `comparisons` (printed
 text vs code strip, one `FieldComparison` per field), `photo_comparisons`
-(two `PhotoComparison` rows: `age` and `sex`), `barcode_comparisons`
-(one `BarcodeComparison` row per barcode field when a `BarcodeRecord`
-was supplied, empty otherwise), and `consistent` (false
-on any outright mismatch or when no comparison has usable evidence).
+(two `PhotoComparison` rows: `age` and `sex`, or empty without photo
+attributes), `barcode_comparisons` (one `BarcodeComparison` row per
+barcode field when a `BarcodeRecord` was supplied, empty otherwise),
+and `consistent` (false on any outright mismatch or when no comparison
+has usable evidence). All-unavailable row blocks are omitted; each row
+exposes `code_value` as the code strip's value.
 Unavailable individual rows do not invalidate other usable evidence.
 Every row keeps both values and the model's confidence.
 
@@ -791,10 +834,14 @@ All measurements are normalized by the inter-eye distance
 | `verify_action(action, faces)` | Returns a `MotionEvidence`; raises `BlitzIDError` unless *faces* holds exactly three |
 | `LivenessAction` | Literal of `"turn_head"`, `"smile"`, `"move_closer"` |
 | `LIVENESS_ACTIONS` | The action tuple a challenge may pick from |
+| `MOTION_METRICS` | Deciding `MotionEvidence` attribute per action |
+| `MOTION_THRESHOLDS` | Minimum passing value per action |
 
 **`MotionEvidence`** — frozen dataclass: `verified` (bool), `nose_shift`
-(nose travel in eye-gap units), `mouth_ratio_change` (relative mouth
-widening), `size_ratio` (face height of the last frame over the first).
+(nose travel magnitude in eye-gap units), `signed_nose_shift` (signed
+travel, positive toward the image-right eye axis), `mouth_ratio_change`
+(relative mouth widening), `size_ratio` (face height of the last frame
+over the first). The verdict uses the rounded exposed value.
 
 ### `FaceAttributeReader`
 
@@ -825,7 +872,10 @@ Selects MRZ lines from OCR text, validates them via ICAO 9303 check
 digits, and parses TD1 (3x30, ID cards), TD2 (2x36), and TD3 (2x44,
 passports) zones. Obvious OCR confusions (0/O, 1/I, …) are resolved by
 each field's alphabet first; the check digits then gate acceptance,
-and a zone that fails raises `MRZError`.
+and a zone that fails raises `MRZError`. When only the composite check
+digit fails while every field validates, the record is returned with a
+structured `MRZWarning`; a fully valid candidate still wins over an
+advisory one.
 
 | Method | Description |
 |---|---|
@@ -848,7 +898,10 @@ structured-extraction prompt.
 **`MRZRecord`** — frozen dataclass: `mrz_type`, `document_code`,
 `issuer`, `document_number`, `birth_date` (YYMMDD), `sex` (`M`/`F`/`X`),
 `expiry_date` (YYMMDD), `nationality`, `surname`, `given_names`,
-`optional_data1`, `optional_data2`.
+`optional_data1`, `optional_data2` (fillers and extended-number
+overflow/check prefix removed), and `warning` (None, or an `MRZWarning`
+with `code`, `advisory`, and `message` when only the composite check
+digit failed).
 
 ```python
 from blitzid import MRZReader
@@ -875,8 +928,8 @@ invented or repaired.
 identification number), `aamva_version` (AAMVA version, `"02"`–`"14"`),
 `jurisdiction_version`, `family_name`, `given_name`, `middle_name`,
 `birth_date` / `issue_date` / `expiry_date` (`datetime.date`), `sex`
-(`"M"`/`"F"`/`"X"`), `license_number`, `height` (with its unit, or
-None), `extra_tags` (every un-mapped element kept raw, jurisdiction
+(`"M"`/`"F"`/`"X"`), `license_number`, `height` (`BarcodeHeight(value,
+unit)` or None), `extra_tags` (every un-mapped element kept raw, jurisdiction
 `Z..` extras included), and `symbology` (the decoded barcode symbology,
 stamped by the reader). `to_dict()` returns a JSON-safe mapping
 (dates as ISO 8601 strings).
@@ -913,8 +966,8 @@ model, stamped by the reader).
 **`ExtractedField`** — pydantic model: `name` (snake_case label),
 `value` (`datetime.date` for date-named fields like `date_of_birth` /
 `birth_date` — ISO 8601 or `DD.MM.YYYY` input — upper-case text
-otherwise), `confidence` in `[0, 1]` (default `0.0` when the model
-omits it — treat such fields as unreliable).
+otherwise), `confidence` in `[0, 1]` or `None` when the model omits it
+(treat unrated fields as unreliable).
 
 ```python
 from blitzid import RapidOCRReader, StructuredOCRReader
@@ -941,7 +994,9 @@ the classical-only path.
 
 **`QualityReport`** — frozen dataclass: `quad` (corners clockwise from
 top-left, or None), `width`, `height`, `side`, `face_found`, `checks`
-(each `pass` / `warn` / `fail` / `n/a`), `verdict` (`pass` — no fail,
+(each `pass` / `warn` / `fail` / `n/a`), `metrics` (raw aspect ratio,
+short side, sharpness variance, and mean brightness), `verdict` (`pass`
+— no fail,
 `warn` — warns only, `reject` — any fail). The optional `detector`
 constructor argument (a `FaceDetectorDNN`) enables the side-aware
 `face_present` check: `front` without a face warns, `back` is not

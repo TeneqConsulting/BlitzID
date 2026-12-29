@@ -832,7 +832,18 @@
       if (runToken !== state.runToken) throw abortError();
       if (data.status === "done") return data;
       if (data.status === "failed") {
-        throw new ApiError(500, data.error || "The analysis failed.", "job_failed");
+        const failure = data.error;
+        const message =
+          typeof failure === "string"
+            ? failure
+            : failure && typeof failure.message === "string"
+              ? failure.message
+              : "The analysis failed.";
+        const code =
+          failure && typeof failure === "object" && typeof failure.code === "string"
+            ? failure.code
+            : "job_failed";
+        throw new ApiError(500, message, code);
       }
       if (data.status !== "queued" && data.status !== "running") {
         throw new ApiError(
@@ -846,7 +857,7 @@
 
   async function analyzeFile(file, runToken, signal) {
     const created = await submitAnalyze(file, signal);
-    return waitForJob(created.status_url, runToken, signal);
+    return waitForJob(created.status_path, runToken, signal);
   }
 
   async function submitVerify(signal) {
@@ -932,7 +943,7 @@
       }
     }
     if (context === "job") {
-      if (code === "job_failed") {
+      if (code === "stored_image_invalid" || code === "job_failed") {
         return "Could not read the file as an image or PDF. Try another file or a sample.";
       }
       if (status === 410) {
@@ -1073,11 +1084,9 @@
       "            timeout=30,",
       "        )",
       "    submitted.raise_for_status()",
-      "    status_url = submitted.json()[\"status_url\"]",
-      "    if not status_url.startswith(\"http\"):",
-      "        status_url = f\"{API_BASE}{status_url}\"",
+      "    status_path = submitted.json()[\"status_path\"]",
       "    while True:",
-      "        poll = requests.get(status_url, headers=HEADERS, timeout=30)",
+      "        poll = requests.get(f\"{API_BASE}{status_path}\", headers=HEADERS, timeout=30)",
       "        poll.raise_for_status()",
       "        result = poll.json()",
       "        if result[\"status\"] in {\"done\", \"failed\"}:",

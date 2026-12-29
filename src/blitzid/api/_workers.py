@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import redis
@@ -21,7 +21,9 @@ import redis
 from blitzid.api._activity import ActivitySink, classify_analysis
 from blitzid.api._analyze import Engines, run_job
 from blitzid.api._config import ApiConfig
-from blitzid.api._jobs import ClaimedJob, RedisJobStore, StaleClaimError
+from blitzid.api._job_types import ClaimedJob, StaleClaimError
+from blitzid.api._jobs import RedisJobStore
+from blitzid.api._pdf import is_pdf_bytes
 from blitzid.api._routes import ANALYZE_ROUTE
 
 _LOG = logging.getLogger(__name__)
@@ -131,6 +133,10 @@ class Workers:
         while not self._stop.is_set():
             claimed = self._claim_safely()
             if claimed is None:
+                # Real Redis BLMOVE already waited the block window; a
+                # fake or server that returns immediately must not spin.
+                if not self._stop.is_set():
+                    self._stop.wait(0.01)
                 continue
             if self._stop.is_set():
                 self._release_on_shutdown(claimed)
@@ -164,10 +170,18 @@ class Workers:
         fields, which must not reach the polled result or the logs.
         """
         cancelled = threading.Event()
+        started = time.perf_counter()
         try:
             deadline = time.monotonic() + self._config.job_timeout_seconds
             with self._lease_heartbeat(claimed, cancelled, deadline):
-                result = run_job(claimed.image, claimed.types, self._engines, deadline)
+                result = run_job(
+                    claimed.image,
+                    claimed.types,
+                    self._engines,
+                    deadline,
+                    include_crops=claimed.include_crops,
+                    include_raw_text=claimed.include_raw_text,
+                )
         except _JobCancelled:
             _LOG.warning(
                 "job %s abandoned by this worker (claim lost mid-run)",
@@ -179,7 +193,17 @@ class Workers:
             result = {
                 "state": "failed",
                 "error": f"internal error ({type(e).__name__})",
+                "error_code": "internal_error",
+                "input": {
+                    "kind": "pdf" if is_pdf_bytes(claimed.image) else "image",
+                    "types": list(dict.fromkeys(claimed.types)),
+                    "page_count": None,
+                },
             }
+        result["processing_time_ms"] = round((time.perf_counter() - started) * 1000, 1)
+        result["expires_at"] = (
+            datetime.now(UTC) + timedelta(seconds=self._config.ttl_seconds)
+        ).isoformat()
         try:
             self._store.write_result(claimed.job_id, claimed.token, result)
         except StaleClaimError:

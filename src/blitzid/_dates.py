@@ -13,7 +13,7 @@ import contextlib
 from datetime import date, datetime
 from typing import overload
 
-__all__ = ["parse_date"]
+__all__ = ["parse_date", "parse_mrz_date"]
 
 _DATE_FORMATS = ("%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y", "%m%d%Y", "%Y%m%d")
 
@@ -40,3 +40,26 @@ def parse_date(value: object) -> object:
             if parsed.strftime(fmt) == value:
                 return parsed
     return value
+
+
+def parse_mrz_date(raw: str, *, expiry: bool, today: date | None = None) -> date | None:
+    """Parse a raw ``YYMMDD`` MRZ date.
+
+    Expiry dates land in the 2000s. Birth dates take the most recent
+    century that does not put the date after *today* (or the current
+    local date when *today* is omitted).
+    """
+    if len(raw) != 6 or not raw.isdigit():
+        return None
+    yy, mm, dd = int(raw[:2]), int(raw[2:4]), int(raw[4:])
+    try:
+        parsed = date(2000 + yy, mm, dd)
+    except ValueError:
+        return None
+    reference = today or date.today()
+    if not expiry and parsed > reference:
+        try:
+            return date(1900 + yy, mm, dd)
+        except ValueError:
+            return None
+    return parsed

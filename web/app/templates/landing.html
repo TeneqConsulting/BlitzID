@@ -111,12 +111,10 @@ with open("td3_passport_specimen.jpg", "rb") as image:
         timeout=30,
     )
 submitted.raise_for_status()
-status_url = submitted.json()["status_url"]
-if not status_url.startswith("http"):
-    status_url = f"{api_base}{status_url}"
+status_path = submitted.json()["status_path"]
 while True:
     poll = requests.get(
-        status_url,
+        f"{api_base}{status_path}",
         headers={"Authorization": f"Bearer {api_key}"},
         timeout=30,
     )
@@ -145,11 +143,10 @@ const submitted = await fetch(`${apiBase}/v1/analyze`, {
   body,
 });
 if (!submitted.ok) throw new Error(`Submit failed: ${submitted.status}`);
-let statusUrl = (await submitted.json()).status_url;
-if (!statusUrl.startsWith("http")) statusUrl = `${apiBase}${statusUrl}`;
+const statusPath = (await submitted.json()).status_path;
 
 for (;;) {
-  const response = await fetch(statusUrl, {
+  const response = await fetch(`${apiBase}${statusPath}`, {
     headers: { Authorization: `Bearer ${apiKey}` },
   });
   if (!response.ok) throw new Error(`Poll failed: ${response.status}`);
@@ -161,7 +158,7 @@ for (;;) {
   }
   await sleep(1000);
 }</pre>
-                <p class="demo__caption">Returns 202 with a status_url to poll. Python needs Python 3 with <code class="inline-code">requests</code>; Node.js needs Node.js 20+. <a href="https://raw.githubusercontent.com/TeneqConsulting/BlitzID/HEAD/images/td3_passport_specimen.jpg">Get the specimen</a></p>
+                <p class="demo__caption">Returns 202 with a status_path to poll. Python needs Python 3 with <code class="inline-code">requests</code>; Node.js needs Node.js 20+. <a href="https://raw.githubusercontent.com/TeneqConsulting/BlitzID/HEAD/images/td3_passport_specimen.jpg">Get the specimen</a></p>
               </div>
             </div>
           </div>
@@ -196,17 +193,17 @@ for (;;) {
   <span class="k">"record"</span>: {
     <span class="k">"mrz_type"</span>: <span class="s">"TD3"</span>,
     <span class="k">"document_number"</span>: <span class="s">"L898902C3"</span>,
-    <span class="k">"expiry_date"</span>: <span class="s">"120415"</span>,
+    <span class="k">"expiry_date"</span>: <span class="s">"2012-04-15"</span>,
     <span class="k">"surname"</span>: <span class="s">"ERIKSSON"</span>,
     <span class="k">"given_names"</span>: <span class="s">"ANNA MARIA"</span>,
-    <span class="k">"optional_data1"</span>: <span class="s">"ZE184226B&lt;&lt;&lt;&lt;&lt;10"</span>
+    <span class="k">"optional_data1"</span>: <span class="s">"ZE184226B"</span>
   }
 },
 <span class="k">"barcode"</span>: {
   <span class="k">"record"</span>: {
-    <span class="k">"jurisdiction"</span>: <span class="s">"636014"</span>,
+    <span class="k">"issuer_id"</span>: <span class="s">"636014"</span>,
     <span class="k">"license_number"</span>: <span class="s">"D1234567"</span>,
-    <span class="k">"symbology"</span>: <span class="s">"PDF417"</span>
+    <span class="k">"aamva_version"</span>: <span class="s">"08"</span>
   }
 }</pre>
             </article>
@@ -245,6 +242,7 @@ for (;;) {
                 </svg>
                 <pre class="ledger__fields"><span class="k">"face"</span>: {
   <span class="k">"faces"</span>: [{
+    <span class="k">"index"</span>: <span class="n">0</span>,
     <span class="k">"bbox"</span>: [<span class="n">143</span>, <span class="n">132</span>, <span class="n">164</span>, <span class="n">198</span>],
     <span class="k">"confidence"</span>: <span class="n">0.99</span>,
     <span class="k">"landmarks"</span>: [
@@ -257,9 +255,9 @@ for (;;) {
 },
 <span class="k">"antispoof"</span>: {
   <span class="k">"faces"</span>: [{
+    <span class="k">"index"</span>: <span class="n">0</span>,
     <span class="k">"bbox"</span>: [<span class="n">143</span>, <span class="n">132</span>, <span class="n">164</span>, <span class="n">198</span>],
-    <span class="k">"live_score"</span>: <span class="n">0.97</span>,
-    <span class="k">"spoof_score"</span>: <span class="n">0.03</span>
+    <span class="k">"live_score"</span>: <span class="n">0.97</span>
   }]
 }</pre>
               </div>
@@ -281,7 +279,7 @@ for (;;) {
   <span class="k">"comparisons"</span>: [{
     <span class="k">"field"</span>: <span class="s">"document_number"</span>,
     <span class="k">"verdict"</span>: <span class="s">"match"</span>,
-    <span class="k">"mrz_value"</span>: <span class="s">"L898902C3"</span>,
+    <span class="k">"code_value"</span>: <span class="s">"L898902C3"</span>,
     <span class="k">"printed_value"</span>: <span class="s">"L898902C3"</span>,
     <span class="k">"printed_confidence"</span>: <span class="n">0.99</span>
   }],
@@ -289,7 +287,7 @@ for (;;) {
     <span class="k">"field"</span>: <span class="s">"sex"</span>,
     <span class="k">"verdict"</span>: <span class="s">"match"</span>,
     <span class="k">"document_value"</span>: <span class="s">"F"</span>,
-    <span class="k">"photo_value"</span>: <span class="s">"Female"</span>,
+    <span class="k">"photo_value"</span>: <span class="s">"F"</span>,
     <span class="k">"photo_confidence"</span>: <span class="n">0.97</span>
   }],
   <span class="k">"barcode_comparisons"</span>: [],
@@ -310,7 +308,6 @@ for (;;) {
               </div>
               <pre class="ledger__fields"><span class="k">"forensics"</span>: {
   <span class="k">"flagged"</span>: <span class="n">false</span>,
-  <span class="k">"advisory"</span>: <span class="s">"Advisory tamper signals only; not proof of forgery."</span>,
   <span class="k">"copy_move"</span>: { <span class="k">"flagged"</span>: <span class="n">false</span>, <span class="k">"regions"</span>: [] },
   <span class="k">"ela"</span>: { <span class="k">"flagged"</span>: <span class="n">false</span>, <span class="k">"ratio"</span>: <span class="n">1.66</span> },
   <span class="k">"jpeg_grid"</span>: { <span class="k">"flagged"</span>: <span class="n">false</span>, <span class="k">"z_score"</span>: <span class="n">9.7</span> },
@@ -344,7 +341,7 @@ for (;;) {
                 <li>
                   <h3>Poll from your backend</h3>
                   <p>
-                    Poll the returned <code class="inline-code">status_url</code>
+                    Poll the returned <code class="inline-code">status_path</code>
                     with spaced GET requests.
                   </p>
                 </li>

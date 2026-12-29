@@ -50,13 +50,13 @@ def test_same_org_rotated_key_reads_the_result() -> None:
         assert "face" in body
 
 
-def test_owner_still_sees_410_after_the_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_owner_still_sees_the_result_on_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     with _org_client(monkeypatch) as client:
         job_id = _submit_job(client, KEY_A)
         _finish_job(client, job_id)
         assert _poll_job(client, KEY_A, job_id).status_code == 200
-        assert _poll_job(client, KEY_A, job_id).status_code == 410
-        assert _poll_job(client, KEY_A_ROTATED, job_id).status_code == 410
+        assert _poll_job(client, KEY_A, job_id).status_code == 200
+        assert _poll_job(client, KEY_A_ROTATED, job_id).status_code == 200
 
 
 def test_other_org_gets_404_without_consuming_the_result(
@@ -71,7 +71,7 @@ def test_other_org_gets_404_without_consuming_the_result(
         assert intruder.json() == unknown.json()
         assert _poll_job(client, KEY_A, job_id).json() == {
             "status": "done",
-            "face": {},
+            "face": {"status": "ok", "faces": []},
         }
 
 
@@ -94,14 +94,14 @@ def test_other_org_cannot_see_the_job_while_it_is_running(
         assert _poll_job(client, KEY_A, job_id).json() == {"status": "running"}
 
 
-def test_other_org_cannot_see_the_job_after_it_is_claimed(
+def test_other_org_cannot_see_the_job_after_it_is_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with _org_client(monkeypatch) as client:
         job_id = _submit_job(client, KEY_A)
         _finish_job(client, job_id)
         assert _poll_job(client, KEY_A, job_id).status_code == 200
-        assert _poll_job(client, KEY_A, job_id).status_code == 410
+        assert _poll_job(client, KEY_A, job_id).status_code == 200
         assert _poll_job(client, KEY_B, job_id).status_code == 404
         assert (
             _poll_job(client, KEY_B, job_id).json()
@@ -137,7 +137,7 @@ def test_organization_comes_from_the_key_not_the_request(
         assert _poll_job(client, KEY_B, response.json()["job_id"]).status_code == 404
         assert _poll_job(client, KEY_A, response.json()["job_id"]).json() == {
             "status": "done",
-            "face": {},
+            "face": {"status": "ok", "faces": []},
         }
 
 

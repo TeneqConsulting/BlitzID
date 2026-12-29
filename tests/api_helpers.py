@@ -37,7 +37,7 @@ def _assert_face_sections(body: dict[str, Any]) -> None:
     """Assert the face-branch sections carry the stub results."""
     assert body["face"]["faces"][0]["bbox"] == [10, 10, 60, 60]
     assert body["attributes"]["faces"][0]["age"] == "30-39"
-    assert body["attributes"]["faces"][0]["gender"] == "Male"
+    assert body["attributes"]["faces"][0]["sex"] == "M"
     assert body["antispoof"]["faces"][0]["live_score"] == pytest.approx(0.93)
 
 
@@ -48,7 +48,7 @@ def _assert_reading_sections(body: dict[str, Any]) -> None:
     ]
     assert body["mrz"]["record"]["surname"] == "SPECIMEN"
     assert body["barcode"]["record"]["license_number"] == "123456789"
-    assert body["structured"]["record"]["fields"][0]["value"] == "SPECIMEN"
+    assert body["structured"]["record"]["fields"]["surname"]["value"] == "SPECIMEN"
     assert body["consistency"]["consistent"] is True
 
 
@@ -141,7 +141,11 @@ def _submit(
     client: TestClient,
     types: str | list[str] = "face",
     data: bytes | None = None,
+    fields: dict[str, str] | None = None,
 ) -> Any:
+    form: dict[str, Any] = {"types": types}
+    if fields:
+        form.update(fields)
     return client.post(
         f"{_API}/analyze",
         files={
@@ -151,7 +155,7 @@ def _submit(
                 "image/png",
             )
         },
-        data={"types": types},
+        data=form,
     )
 
 

@@ -44,10 +44,10 @@ import json
 import logging
 import secrets
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated, Any, cast
+from typing import Any, cast
 
 import redis
-from fastapi import Header, Request
+from fastapi import Request
 
 from blitzid.api._entitlement import (
     PLAN_LIMITS,
@@ -709,10 +709,7 @@ def build_api_auth(
     return PostgresApiAuth(database_url, redis_url, lookup_limit_per_minute)
 
 
-def require_api_key(
-    request: Request,
-    authorization: Annotated[str | None, Header()] = None,
-) -> str | None:
+def require_api_key(request: Request) -> str | None:
     """FastAPI dependency for protected routes (no-op when auth is off).
 
     Runs once per request: it authenticates, enforces plan, rate, and
@@ -743,7 +740,9 @@ def require_api_key(
     route = request.scope.get("route")
     endpoint = getattr(route, "path", "")
     metered = endpoint not in UNMETERED_ENDPOINTS
-    usage = resolver.authenticate_and_enforce(authorization, charge_quota=metered)
+    usage = resolver.authenticate_and_enforce(
+        request.headers.get("authorization"), charge_quota=metered
+    )
     if usage is None:
         raise SaasError(
             503, "auth_unavailable", "Authentication is temporarily unavailable."

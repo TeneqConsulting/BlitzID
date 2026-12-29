@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from importlib.metadata import version
 from types import ModuleType
 from typing import Any
@@ -14,8 +15,10 @@ import pytest
 
 from blitzid import (
     BarcodeError,
+    Face,
     ImageError,
     ModelError,
+    MRZWarning,
     QualityReport,
 )
 
@@ -30,6 +33,7 @@ from api_fakes import (
     _face,
     _frames,
     _image_bytes,
+    _mrz_record,
     _ocr_text,
     _quality_report,
     _RecordingOCRReader,
@@ -73,10 +77,13 @@ class TestCrop:
             body = response.json()
             assert body["verdict"] == "pass"
             assert body["quad"] is not None and len(body["quad"]) == 4
-            assert body["face_found"] is True
-            assert body["checks"]["face_present"] == "pass"
-            crop = _decode_base64_jpeg(body["crop_base64"])
-            assert crop.shape[:2] == (body["height"], body["width"])
+            assert body["checks"]["face_present"]["status"] == "pass"
+            assert body["checks"]["face_present"]["found"] is True
+            assert body["checks"]["sharpness"]["value"] is not None
+            assert body["checks"]["sharpness"]["reason"] is None
+            crop = _decode_base64_jpeg(body["crop"]["base64"])
+            assert crop.shape[:2] == (body["crop"]["height"], body["crop"]["width"])
+            assert body["crop"]["mime"] == "image/jpeg"
 
     def test_uniform_image_rejected_without_crop(self) -> None:
         with _client(store=MemoryJobStore()) as client:
@@ -84,9 +91,10 @@ class TestCrop:
             assert response.status_code == 200
             body = response.json()
             assert body["verdict"] == "reject"
-            assert body["checks"]["document_found"] == "fail"
+            assert body["checks"]["document_found"]["status"] == "fail"
+            assert body["checks"]["document_found"]["reason"]
             assert body["quad"] is None
-            assert body["crop_base64"] is None
+            assert body["crop"] is None
 
     def test_crop_model_unavailable_returns_503(self) -> None:
         class _UnavailableCropper:
@@ -98,11 +106,10 @@ class TestCrop:
             response = self._crop(client, np.full((600, 800, 3), 128, dtype=np.uint8))
             assert response.status_code == 503
             assert response.headers["Retry-After"] == "60"
-            assert "fallback unavailable" in response.json()["error"]["message"]
-            assert (
-                "BLITZID_API_CROP_ALLOW_DOWNLOADS"
-                in response.json()["error"]["message"]
-            )
+            error = response.json()["error"]
+            assert error["code"] == "crop_unavailable"
+            assert "unavailable" in error["message"]
+            assert "BLITZID_API_CROP_ALLOW_DOWNLOADS" not in error["message"]
 
     def test_back_side_face_not_expected(
         self, synthetic_document: Callable[..., np.ndarray]
@@ -112,7 +119,7 @@ class TestCrop:
             response = self._crop(client, synthetic_document(), side="back")
             assert response.status_code == 200
             body = response.json()
-            assert body["checks"]["face_present"] == "n/a"
+            assert body["checks"]["face_present"]["status"] == "n/a"
             assert body["verdict"] == "pass"
 
     def test_front_without_face_warns_not_rejects(
@@ -122,7 +129,7 @@ class TestCrop:
         with _client(store=MemoryJobStore(), engines=engines) as client:
             response = self._crop(client, synthetic_document(), side="front")
             body = response.json()
-            assert body["checks"]["face_present"] == "warn"
+            assert body["checks"]["face_present"]["status"] == "warn"
             assert body["verdict"] == "warn"
 
     def test_invalid_side_422(
@@ -198,17 +205,54 @@ class TestStructuredJob:
             body = _poll_done(client, response.json()["job_id"])
             record = body["structured"]["record"]
             assert record["document_type"] == "id"
-            assert record["fields"][0]["name"] == "surname"
-            assert record["fields"][0]["value"] == "MUSTERMANN"
-            assert record["raw_text"] == "ID"
+            assert record["fields"]["surname"]["value"] == "MUSTERMANN"
+            assert record["fields"]["surname"]["confidence"] == pytest.approx(0.9)
+            assert "raw_text" not in record
+            assert record["empty"] is False
             assert "processing_time_ms" in body["structured"]
+
+    def test_structured_raw_text_is_opt_in(self) -> None:
+        engines = _stub_engines()
+        with _client(store=MemoryJobStore(), engines=engines) as client:
+            response = _submit(
+                client, types="structured", fields={"include_raw_text": "true"}
+            )
+            assert response.status_code == 202
+            body = _poll_done(client, response.json()["job_id"])
+            assert body["structured"]["record"]["raw_text"] == "ID"
+
+    def test_mrz_section_returns_iso_dates_and_warning(self) -> None:
+        record = replace(
+            _mrz_record(),
+            warning=MRZWarning(
+                message="TD3 composite check digit mismatch: printed '1', computed 2"
+            ),
+        )
+        with _client(
+            store=MemoryJobStore(), engines=_stub_engines(mrz=record)
+        ) as client:
+            response = _submit(client, types="mrz")
+            body = _poll_done(client, response.json()["job_id"])
+        section = body["mrz"]["record"]
+        assert section["birth_date"] == "1994-01-20"
+        assert section["expiry_date"] == "2026-01-20"
+        assert section["warning"]["code"] == "mrz_composite_mismatch"
+        assert section["warning"]["advisory"] is True
+        assert "composite" in section["warning"]["message"]
+
+    def test_analyze_include_crops_false_omits_face_evidence(self) -> None:
+        with _client(store=MemoryJobStore(), engines=_stub_engines()) as client:
+            response = _submit(client, types="face", fields={"include_crops": "false"})
+            body = _poll_done(client, response.json()["job_id"])
+        assert body["face"]["faces"][0]["bbox"] == [10, 10, 60, 60]
+        assert body["face"]["faces"][0].get("crop_base64") is None
 
     def test_structured_error_is_section_error(self) -> None:
         engines = _stub_engines(structured=ModelError("LLM endpoint unreachable"))
         with _client(store=MemoryJobStore(), engines=engines) as client:
             response = _submit(client, types="structured,face")
             body = _poll_done(client, response.json()["job_id"])
-            assert body["structured"]["error"] == "LLM endpoint unreachable"
+            assert body["structured"]["error"]["message"] == "LLM endpoint unreachable"
             assert "faces" in body["face"]
 
     def test_structured_engine_unavailable_400(self) -> None:
@@ -255,7 +299,9 @@ class TestCropFirstReading:
         assert ocr.calls == 1
         assert len(ocr.inputs) == 1
         assert ocr.inputs[0].shape == self.CROP.shape
-        assert sections["structured"]["record"]["fields"][0]["value"] == "SPECIMEN"
+        assert (
+            sections["structured"]["record"]["fields"]["surname"]["value"] == "SPECIMEN"
+        )
         assert sections["consistency"]["consistent"] is True
 
     @pytest.mark.parametrize(
@@ -281,7 +327,10 @@ class TestCropFirstReading:
         engines.ocr_reader = ocr
         engines.cropper = cropper
         sections = _run_sections(self.PLANE, ["structured"], engines)
-        assert sections["structured"]["record"]["fields"][0]["value"] == "MUSTERMANN"
+        assert (
+            sections["structured"]["record"]["fields"]["surname"]["value"]
+            == "MUSTERMANN"
+        )
         assert cropper.calls == 1
         assert ocr.calls == 1
         assert len(ocr.inputs) == 1
@@ -293,7 +342,10 @@ class TestCropFirstReading:
         engines.ocr_reader = ocr
         engines.cropper = None
         sections = _run_sections(self.PLANE, ["structured"], engines)
-        assert sections["structured"]["record"]["fields"][0]["value"] == "MUSTERMANN"
+        assert (
+            sections["structured"]["record"]["fields"]["surname"]["value"]
+            == "MUSTERMANN"
+        )
         assert ocr.calls == 1
         assert ocr.inputs[0].shape == self.PLANE.shape
 
@@ -338,6 +390,21 @@ class TestCropFirstReading:
         assert any("ImageError" in message for message in messages)
         assert all("sensitive document text" not in message for message in messages)
 
+    def test_ocr_section_orders_jittered_rows_left_to_right(self) -> None:
+        from blitzid.api._sections import _reading_order
+        from blitzid.reading.ocr import OCRText
+
+        lines = [
+            OCRText(bbox=(80, 112, 20, 20), text="RIGHT", confidence=0.9),
+            OCRText(bbox=(0, 110, 20, 20), text="LEFT", confidence=0.9),
+            OCRText(bbox=(0, 0, 60, 20), text="TOP", confidence=0.9),
+        ]
+        assert [line.text for line in _reading_order(lines)] == [
+            "TOP",
+            "LEFT",
+            "RIGHT",
+        ]
+
     def test_ocr_section_shares_full_page_pass(self) -> None:
         engines = _stub_engines(
             structured=_consistent_record(), barcode=_consistent_barcode()
@@ -353,6 +420,17 @@ class TestCropFirstReading:
         assert sections["structured"]["record"]["document_type"] == "id"
 
 
+def _assert_barcode_record(record: dict[str, Any]) -> None:
+    assert record["issuer_id"] == "636014"
+    assert record["aamva_version"] == "08"
+    assert record["family_name"] == "PUBLIC"
+    assert record["birth_date"] == "1989-01-24"
+    assert record["sex"] == "M"
+    assert record["height"] == {"value": 69, "unit": "in"}
+    assert "symbology" not in record
+    assert "extra_tags" not in record
+
+
 class TestBarcodeJob:
     def test_barcode_section_returns_record(self) -> None:
         engines = _stub_engines()
@@ -360,14 +438,7 @@ class TestBarcodeJob:
             response = _submit(client, types="barcode")
             assert response.status_code == 202
             body = _poll_done(client, response.json()["job_id"])
-        record = body["barcode"]["record"]
-        assert record["jurisdiction"] == "636014"
-        assert record["aamva_version"] == "08"
-        assert record["family_name"] == "PUBLIC"
-        assert record["birth_date"] == "1989-01-24"
-        assert record["sex"] == "M"
-        assert record["symbology"] == "PDF417"
-        assert record["extra_tags"] == {"ZCZ": "EXTRA"}
+        _assert_barcode_record(body["barcode"]["record"])
         assert "processing_time_ms" in body["barcode"]
 
     def test_barcode_error_is_section_error(self) -> None:
@@ -375,7 +446,7 @@ class TestBarcodeJob:
         with _client(store=MemoryJobStore(), engines=engines) as client:
             response = _submit(client, types="barcode,face")
             body = _poll_done(client, response.json()["job_id"])
-            assert body["barcode"]["error"] == "no PDF417 barcode found"
+            assert body["barcode"]["error"]["message"] == "no PDF417 barcode found"
             assert "faces" in body["face"]
 
     def test_barcode_engine_unavailable_400(self) -> None:
@@ -417,6 +488,9 @@ class TestSmokeChecks:
                     "mrz",
                     "barcode",
                     "structured",
+                    "consistency",
+                    "forensics",
+                    "crop",
                 ),
                 True,
             ),
@@ -445,7 +519,8 @@ class TestSmokeChecks:
     ) -> None:
         with pytest.raises(AssertionError, match="ocr section failed"):
             smoke_module("api")._section(
-                {"status": "done", "ocr": {"error": "failed OCR"}}, "ocr"
+                {"status": "done", "ocr": {"error": {"message": "failed OCR"}}},
+                "ocr",
             )
 
     def test_liveness_smoke_uses_real_routes_and_covers_each_action(
@@ -458,13 +533,20 @@ class TestSmokeChecks:
             smoke.cv2, "imread", lambda path: np.zeros((100, 100, 3), np.uint8)
         )
         detector = _SequenceDetector(
-            [[_zoom_face(height)] for height in (40, 50, 60)] * 3
+            [[_zoom_face(height)] for height in (40, 50, 60)] * 6
         )
         engines = _stub_engines()
         engines.detector = detector
         with _client(store=MemoryJobStore(), engines=engines) as client:
             smoke._check_liveness(client)
         assert detector._batches == []
+
+
+def _assert_liveness_evidence(body: dict[str, Any]) -> None:
+    assert body["reason"] is None or "below threshold" in body["reason"]
+    assert "signed_nose_shift" in body
+    assert [frame["frame"] for frame in body["frames"]] == [1, 2, 3]
+    assert len(body["frames"][0]["bbox"]) == 4
 
 
 class TestLiveness:
@@ -475,7 +557,8 @@ class TestLiveness:
         with _client(store=MemoryJobStore(), engines=_stub_engines()) as client:
             body = client.post(f"{_API}/liveness/challenge").json()
         assert body["action"] == "move_closer"
-        assert body["expires_in"] == pytest.approx(120.0)
+        assert body["expires_in_seconds"] == 120
+        assert isinstance(body["expires_in_seconds"], int)
 
     def test_session_verifies_the_action(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("blitzid.api._liveness.secrets.randbelow", lambda n: 2)
@@ -498,12 +581,17 @@ class TestLiveness:
             ).json()
         assert body["live"] is True
         assert body["action"] == "move_closer"
-        assert body["size_ratio"] == pytest.approx(8 / 6, rel=1e-3)
+        assert body["check"]["metric"] == "size_ratio"
+        assert body["check"]["value"] == pytest.approx(8 / 6, rel=1e-3)
+        assert body["check"]["threshold"] == pytest.approx(1.25)
+        assert body["check"]["passed"] is True
+        _assert_liveness_evidence(body)
+        assert body["signed_nose_shift"] == pytest.approx(0.0)
 
     def test_challenge_is_claim_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("blitzid.api._liveness.secrets.randbelow", lambda n: 0)
         stub = _stub_engines()
-        detector = _SequenceDetector([[_face()], [_face()], [_face()]])
+        detector = _SequenceDetector([[_face()]] * 9)
         engines = Engines(
             detector=detector,
             ocr_reader=stub.ocr_reader,
@@ -519,7 +607,7 @@ class TestLiveness:
         assert replay.status_code == 410
 
     def test_missing_face_in_a_frame_422(self) -> None:
-        detector = _SequenceDetector([[_face()], [], [_face()]])
+        detector = _SequenceDetector([[_face()], [], [_face()]] + [[_face()]] * 6)
         stub = _stub_engines()
         engines = Engines(
             detector=detector,
@@ -529,13 +617,80 @@ class TestLiveness:
         )
         with _client(store=MemoryJobStore(), engines=engines) as client:
             challenge = client.post(f"{_API}/liveness/challenge").json()
+            data = {"challenge_id": challenge["challenge_id"]}
             response = client.post(
+                f"{_API}/liveness/session",
+                data=data,
+                files=_frames(),
+            )
+            # A no-face frame does not consume the challenge; a retry works.
+            assert response.status_code == 422
+            retry = client.post(f"{_API}/liveness/session", data=data, files=_frames())
+            assert retry.status_code == 200
+            replay = client.post(f"{_API}/liveness/session", data=data, files=_frames())
+            assert replay.status_code == 410
+            assert replay.json()["error"]["code"] == "challenge_expired"
+        assert "frame 2" in response.json()["error"]["message"]
+
+    def test_degenerate_geometry_does_not_burn_challenge(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("blitzid.api._liveness.secrets.randbelow", lambda n: 2)
+        degenerate = Face(
+            bbox=(30, 10, 40, 60),
+            confidence=0.9,
+            landmarks=((40.0, 40.0),) * 5,
+        )
+        detector = _SequenceDetector(
+            [
+                [degenerate],
+                [degenerate],
+                [degenerate],
+                [_zoom_face(60)],
+                [_zoom_face(70)],
+                [_zoom_face(80)],
+            ]
+        )
+        stub = _stub_engines()
+        engines = Engines(
+            detector=detector,
+            ocr_reader=stub.ocr_reader,
+            mrz_reader=stub.mrz_reader,
+            detector_lock=stub.detector_lock,
+        )
+        with _client(store=MemoryJobStore(), engines=engines) as client:
+            challenge = client.post(f"{_API}/liveness/challenge").json()
+            data = {"challenge_id": challenge["challenge_id"]}
+            failed = client.post(f"{_API}/liveness/session", data=data, files=_frames())
+            retry = client.post(f"{_API}/liveness/session", data=data, files=_frames())
+        assert failed.status_code == 422
+        assert retry.status_code == 200
+        assert retry.json()["live"] is True
+
+    def test_failed_check_reports_reason_and_signed_shift(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("blitzid.api._liveness.secrets.randbelow", lambda n: 0)
+        detector = _SequenceDetector([[_face()], [_face()], [_face()]])
+        stub = _stub_engines()
+        engines = Engines(
+            detector=detector,
+            ocr_reader=stub.ocr_reader,
+            mrz_reader=stub.mrz_reader,
+            detector_lock=stub.detector_lock,
+        )
+        with _client(store=MemoryJobStore(), engines=engines) as client:
+            challenge = client.post(f"{_API}/liveness/challenge").json()
+            body = client.post(
                 f"{_API}/liveness/session",
                 data={"challenge_id": challenge["challenge_id"]},
                 files=_frames(),
-            )
-        assert response.status_code == 422
-        assert "frame 2" in response.json()["error"]["message"]
+            ).json()
+        assert body["live"] is False
+        assert body["check"]["passed"] is False
+        assert "below threshold" in body["reason"]
+        _assert_liveness_evidence(body)
+        assert body["signed_nose_shift"] == pytest.approx(0.0)
 
     def test_liveness_engine_unavailable_400(self) -> None:
         engines = Engines(detector=None, ocr_reader=None, mrz_reader=None)
@@ -605,15 +760,16 @@ class TestAntiSpoofJob:
         first = body["faces"][0]
         assert "processing_time_ms" in body
         assert first["bbox"] == [10, 10, 60, 60]
+        assert first["index"] == 0
         assert first["live_score"] == pytest.approx(0.93)
-        assert first["spoof_score"] == pytest.approx(0.07)
+        assert "spoof_score" not in first
 
     def test_antispoof_error_is_section_error(self) -> None:
         engines = _stub_engines(antispoof=ModelError("weights not loaded"))
         with _client(store=MemoryJobStore(), engines=engines) as client:
             response = _submit(client, types="antispoof,face")
             body = _poll_done(client, response.json()["job_id"])
-            assert body["antispoof"]["error"] == "weights not loaded"
+            assert body["antispoof"]["error"]["message"] == "weights not loaded"
             assert "faces" in body["face"]
 
     def test_antispoof_engine_unavailable_400(self) -> None:
@@ -637,13 +793,15 @@ class TestAttributesJob:
         assert "processing_time_ms" in body
         first = body["faces"][0]
         assert first["bbox"] == [10, 10, 60, 60]
+        assert first["index"] == 0
         assert first["age"] == "30-39"
-        assert first["gender"] == "Male"
+        assert first["sex"] == "M"
         assert set(first) == {
+            "index",
             "bbox",
             "confidence",
             "age",
-            "gender",
+            "sex",
             "age_confidence",
             "gender_confidence",
         }
@@ -653,7 +811,7 @@ class TestAttributesJob:
         with _client(store=MemoryJobStore(), engines=engines) as client:
             response = _submit(client, types="attributes,face")
             body = _poll_done(client, response.json()["job_id"])
-            assert body["attributes"]["error"] == "weights not loaded"
+            assert body["attributes"]["error"]["message"] == "weights not loaded"
             assert "faces" in body["face"]
 
     def test_attributes_engine_unavailable_400(self) -> None:

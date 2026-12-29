@@ -113,7 +113,7 @@ def test_actual_response_includes_allowed_origin_headers(
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == _DEV_TWO
     assert "origin" in response.headers["vary"].lower()
-    assert set(response.json()) == {"challenge_id", "action", "expires_in"}
+    assert set(response.json()) == {"challenge_id", "action", "expires_in_seconds"}
 
 
 def test_foreign_origin_gets_no_cors_headers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -141,7 +141,7 @@ def test_server_to_server_requests_are_unchanged(
         response = client.post(_CHALLENGE)
         options = client.options(_CHALLENGE)
     assert response.status_code == 200
-    assert set(response.json()) == {"challenge_id", "action", "expires_in"}
+    assert set(response.json()) == {"challenge_id", "action", "expires_in_seconds"}
     assert "access-control-allow-origin" not in response.headers
     assert "vary" not in response.headers
     assert options.status_code == 405

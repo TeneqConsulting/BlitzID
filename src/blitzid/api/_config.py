@@ -76,6 +76,9 @@ HEALTH_MODEL_NAMES = frozenset(
         "mrz",
         "barcode",
         "structured",
+        "consistency",
+        "forensics",
+        "crop",
     }
 )
 

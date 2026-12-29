@@ -1,8 +1,9 @@
 """Short-lived liveness challenges (claim-once, Redis-backed).
 
 A challenge is one random action with a one-use id. The session
-endpoint consumes it before checking anything, so a response can never
-be replayed for a second signup. Challenges live in Redis so every
+endpoint consumes it atomically only after frame validation and face
+selection, so a response can never be replayed for a second signup and
+a bad upload does not burn the challenge. Challenges live in Redis so every
 replica behind a load balancer sees the same store — an in-process
 dict would tie a session to the replica that issued its challenge.
 
@@ -39,6 +40,11 @@ class ChallengeStore:
     ) -> None:
         self._redis = client
         self._ttl = ttl_seconds
+
+    @property
+    def ttl_seconds(self) -> float:
+        """Configured challenge lifetime in seconds."""
+        return self._ttl
 
     @classmethod
     def from_url(cls, url: str, ttl_seconds: float = _CHALLENGE_TTL) -> ChallengeStore:

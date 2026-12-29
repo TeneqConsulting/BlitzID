@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 import zxingcpp
 
-from blitzid import BarcodeError, BarcodeReader, BlitzIDError
+from blitzid import BarcodeError, BarcodeHeight, BarcodeReader, BlitzIDError
 from blitzid.reading.barcode import _parse_aamva
 
 _VERSIONS = tuple(f"{number:02d}" for number in range(2, 15))
@@ -233,7 +233,7 @@ class TestParseRecord:
         assert (record.sex, record.license_number, record.height) == (
             "M",
             "D12345678",
-            "069 in",
+            BarcodeHeight(value=69, unit="in"),
         )
 
     def test_canadian_date_format(self) -> None:
@@ -286,6 +286,17 @@ class TestParseRecord:
         record = _parse_aamva(_payload("14", elements=elements))
         assert record.middle_name == ""
         assert record.height is None
+
+    @pytest.mark.parametrize("raw", ["069", "69 ft", "seventy in", "in"])
+    def test_invalid_height_rejected(self, raw: str) -> None:
+        elements = _elements("08", DAU=raw)
+        with pytest.raises(BarcodeError, match="invalid height"):
+            _parse_aamva(_payload("08", elements=elements))
+
+    def test_height_parses_centimetres(self) -> None:
+        elements = _elements("08", DAU="170 cm")
+        record = _parse_aamva(_payload("08", elements=elements))
+        assert record.height == BarcodeHeight(value=170, unit="cm")
 
     def test_strips_values_and_treats_blank_optional_fields_as_absent(self) -> None:
         elements = _elements(
@@ -366,7 +377,7 @@ class TestPublishedSample:
         assert (record.sex, record.license_number, record.height) == (
             "M",
             "T64235789",
-            "068 in",
+            BarcodeHeight(value=68, unit="in"),
         )
         assert (
             record.extra_tags["DCU"],
@@ -383,6 +394,7 @@ class TestSectionBody:
         assert body["expiry_date"] == "2035-01-31"
         assert body["extra_tags"] == {"DCA": "D", "DCG": "USA"}
         assert body["symbology"] is None
+        assert body["height"] == {"value": 69, "unit": "in"}
 
 
 class TestParseValidation:

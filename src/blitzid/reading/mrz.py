@@ -13,9 +13,9 @@ is invented or partially repaired. One check digit is never required:
 ICAO fills the document-number check position with ``"<"`` for numbers
 longer than the field (overflow in the optional-data field); the
 composite check digit still covers the full number. When a composite
-check digit fails while every other field validated, the raised
-:class:`~blitzid.exceptions.MRZError` is marked advisory — callers
-decide whether to soften their policy; the parser itself stays strict.
+check digit fails while every other field validated, the parser returns
+the record with a structured ``warning`` object, preferring a fully
+valid candidate group when one exists.
 """
 
 from __future__ import annotations
@@ -23,12 +23,12 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import combinations
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
@@ -41,7 +41,7 @@ from blitzid.reading.ocr import OCRText, RapidOCRReader
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-__all__ = ["MRZReader", "MRZRecord", "printed_lines"]
+__all__ = ["MRZReader", "MRZRecord", "MRZWarning", "printed_lines"]
 
 _CHARSET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<")
 _LETTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
@@ -65,6 +65,22 @@ _OCR_TO_DIGITS = str.maketrans("OIZSBG", "012586")
 
 
 @dataclass(frozen=True)
+class MRZWarning:
+    """Structured advisory attached when only the composite digit failed.
+
+    Attributes:
+        code: Stable warning code, ``"mrz_composite_mismatch"``.
+        advisory: Always True: the record fields validated; only the
+            composite check digit disagreed.
+        message: Human-readable mismatch summary.
+    """
+
+    message: str
+    code: Literal["mrz_composite_mismatch"] = "mrz_composite_mismatch"
+    advisory: bool = True
+
+
+@dataclass(frozen=True)
 class MRZRecord:
     """Parsed ICAO 9303 machine-readable zone.
 
@@ -81,8 +97,12 @@ class MRZRecord:
         nationality: Three-character nationality code.
         surname: Primary identifier, fillers as spaces.
         given_names: Secondary identifier, fillers as spaces.
-        optional_data1: Raw first optional field (TD3: personal number).
-        optional_data2: Raw second optional field, empty outside TD1.
+        optional_data1: First optional field (TD3: personal number),
+            cleaned of ``<`` fillers and any extended document-number
+            overflow/check-digit prefix.
+        optional_data2: Second optional field (TD1), cleaned if non-empty.
+        warning: Structured advisory when only the composite check digit
+            failed, otherwise None.
     """
 
     mrz_type: str
@@ -97,6 +117,7 @@ class MRZRecord:
     given_names: str
     optional_data1: str
     optional_data2: str = ""
+    warning: MRZWarning | None = None
 
 
 def _char_value(ch: str) -> int:
@@ -136,7 +157,7 @@ def _verify(label: str, text: str, expected: str) -> None:
 
 def _verify_document_number(
     label: str, text: str, expected: str, optional_data: str
-) -> str:
+) -> tuple[str, str | None]:
     """Validate a document number and return its full logical value.
 
     ICAO 9303 TD1/TD2: a number longer than its field puts overflow and
@@ -147,7 +168,9 @@ def _verify_document_number(
     consistent split of the optional field is checked and exactly one
     must validate — none or several are reported, never guessed. The
     returned value excludes the check digit, which is verified against
-    the reconstructed number.
+    the reconstructed number. Returns ``(document_number, remaining)``;
+    ``remaining`` is the cleaned optional data after the overflow and
+    check digit (None when the document number is not extended).
 
     Raises:
         MRZError: If either printed check does not match the computed one,
@@ -178,9 +201,15 @@ def _verify_document_number(
                 f"{label} check digit ambiguous: "
                 f"{len(valid)} consistent overflow splits"
             )
-        return base + extended[: valid[0]]
+        remainder = extended[valid[0] + 1 :]
+        return base + extended[: valid[0]], _clean_optional(remainder)
     _verify(label, text, expected)
-    return text.rstrip("<")
+    return text.rstrip("<"), None
+
+
+def _clean_optional(raw: str) -> str:
+    """Strip leading/trailing ``<`` fillers while keeping internal ones."""
+    return raw.strip("<")
 
 
 def _fix_letters(code: str) -> str:
@@ -317,31 +346,52 @@ def _select_mrz_lines(texts: list[OCRText]) -> Iterator[list[str]]:
             yield [text for _, text in sorted(combo)]
 
 
+def _track_failed_candidate(
+    exc: MRZError, errors: list[str], advisory_record: MRZRecord | None
+) -> MRZRecord | None:
+    """Record one failed candidate, keeping the first advisory record."""
+    if exc.advisory and isinstance(exc.record, MRZRecord):
+        return advisory_record or replace(
+            exc.record, warning=MRZWarning(message=str(exc))
+        )
+    message = str(exc)
+    if message not in errors and len(errors) < MAX_MRZ_ERROR_DETAILS:
+        errors.append(message)
+    return advisory_record
+
+
+def _mrz_failure(errors: list[str], attempts: int) -> MRZError:
+    """Build the error when no candidate group validated."""
+    if not errors:
+        return MRZError("no MRZ found among OCR text lines")
+    summary = "; ".join(errors)
+    remaining = attempts - len(errors)
+    if remaining > 0:
+        summary += f"; {remaining} more candidate(s) failed"
+    return MRZError(f"no valid MRZ: {summary}")
+
+
 def _read_mrz(texts: list[OCRText]) -> MRZRecord:
     """Parse the first candidate MRZ line group that validates.
+
+    An advisory candidate (only the composite digit failed) is kept as a
+    fallback, but later fully valid candidates still win.
 
     Raises:
         MRZError: If there is no candidate group or none validates.
     """
     errors: list[str] = []
-    advisory = False
+    advisory_record: MRZRecord | None = None
     attempts = 0
     for lines in _select_mrz_lines(texts):
         attempts += 1
         try:
             return _parse(lines)
         except MRZError as e:
-            message = str(e)
-            if message not in errors and len(errors) < MAX_MRZ_ERROR_DETAILS:
-                errors.append(message)
-            advisory = advisory or e.advisory
-    if errors:
-        summary = "; ".join(errors)
-        remaining = attempts - len(errors)
-        if remaining > 0:
-            summary += f"; {remaining} more candidate(s) failed"
-        raise MRZError(f"no valid MRZ: {summary}", advisory=advisory)
-    raise MRZError("no MRZ found among OCR text lines")
+            advisory_record = _track_failed_candidate(e, errors, advisory_record)
+    if advisory_record is not None:
+        return advisory_record
+    raise _mrz_failure(errors, attempts)
 
 
 def printed_lines(texts: Sequence[OCRText]) -> list[OCRText]:
@@ -361,13 +411,18 @@ def printed_lines(texts: Sequence[OCRText]) -> list[OCRText]:
         The lines that are not part of the validated code strip.
     """
     machine_lines: set[str] = set()
+    advisory_lines: list[str] | None = None
     for lines in _select_mrz_lines(list(texts)):
         try:
             _parse(lines)
-        except MRZError:
+        except MRZError as e:
+            if e.record is not None and advisory_lines is None:
+                advisory_lines = lines
             continue
         machine_lines.update(lines)
         break
+    if not machine_lines and advisory_lines is not None:
+        machine_lines.update(advisory_lines)
     return [
         text for text in texts if _normalize_mrz_line(text.text) not in machine_lines
     ]
@@ -402,12 +457,30 @@ def _parse_td1(l1: str, l2: str, l3: str) -> MRZRecord:
     expiry_check = _fix_digits(l2[14])
     nationality = _verify_letters("TD1 nationality", l2[15:18])
     optional2 = l2[18:29]
-    parsed_document_number = _verify_document_number(
+    parsed_document_number, remaining_optional = _verify_document_number(
         "TD1 document number", document_number, doc_check, optional1
     )
     _verify("TD1 birth date", birth_date, birth_check)
     _verify("TD1 expiry date", expiry_date, expiry_check)
     surname, given_names = _parse_name(_verify_name("TD1 name", l3))
+    record = MRZRecord(
+        mrz_type="TD1",
+        document_code=code,
+        issuer=issuer,
+        document_number=parsed_document_number,
+        birth_date=birth_date,
+        sex=_normalize_sex(l2[7]),
+        expiry_date=expiry_date,
+        nationality=nationality,
+        surname=surname,
+        given_names=given_names,
+        optional_data1=(
+            _clean_optional(optional1)
+            if remaining_optional is None
+            else remaining_optional
+        ),
+        optional_data2=_clean_optional(optional2),
+    )
     try:
         _verify(
             "TD1 composite",
@@ -422,21 +495,8 @@ def _parse_td1(l1: str, l2: str, l3: str) -> MRZRecord:
             l2[29],
         )
     except MRZError as exc:
-        raise MRZError(str(exc), advisory=True) from exc
-    return MRZRecord(
-        mrz_type="TD1",
-        document_code=code,
-        issuer=issuer,
-        document_number=parsed_document_number,
-        birth_date=birth_date,
-        sex=_normalize_sex(l2[7]),
-        expiry_date=expiry_date,
-        nationality=nationality,
-        surname=surname,
-        given_names=given_names,
-        optional_data1=optional1,
-        optional_data2=optional2,
-    )
+        raise MRZError(str(exc), advisory=True, record=record) from exc
+    return record
 
 
 def _parse_td2(l1: str, l2: str) -> MRZRecord:
@@ -451,12 +511,29 @@ def _parse_td2(l1: str, l2: str) -> MRZRecord:
     expiry_date = _verify_date("TD2 expiry date", l2[21:27])
     expiry_check = _fix_digits(l2[27])
     optional_data = l2[28:35]
-    parsed_document_number = _verify_document_number(
+    parsed_document_number, remaining_optional = _verify_document_number(
         "TD2 document number", document_number, doc_check, optional_data
     )
     _verify("TD2 birth date", birth_date, birth_check)
     _verify("TD2 expiry date", expiry_date, expiry_check)
     surname, given_names = _parse_name(_verify_name("TD2 name", l1[5:36]))
+    record = MRZRecord(
+        mrz_type="TD2",
+        document_code=code,
+        issuer=issuer,
+        document_number=parsed_document_number,
+        birth_date=birth_date,
+        sex=_normalize_sex(l2[20]),
+        expiry_date=expiry_date,
+        nationality=nationality,
+        surname=surname,
+        given_names=given_names,
+        optional_data1=(
+            _clean_optional(optional_data)
+            if remaining_optional is None
+            else remaining_optional
+        ),
+    )
     try:
         _verify(
             "TD2 composite",
@@ -470,20 +547,8 @@ def _parse_td2(l1: str, l2: str) -> MRZRecord:
             l2[35],
         )
     except MRZError as exc:
-        raise MRZError(str(exc), advisory=True) from exc
-    return MRZRecord(
-        mrz_type="TD2",
-        document_code=code,
-        issuer=issuer,
-        document_number=parsed_document_number,
-        birth_date=birth_date,
-        sex=_normalize_sex(l2[20]),
-        expiry_date=expiry_date,
-        nationality=nationality,
-        surname=surname,
-        given_names=given_names,
-        optional_data1=optional_data,
-    )
+        raise MRZError(str(exc), advisory=True, record=record) from exc
+    return record
 
 
 def _parse_td3(l1: str, l2: str) -> MRZRecord:
@@ -504,6 +569,19 @@ def _parse_td3(l1: str, l2: str) -> MRZRecord:
     _verify("TD3 expiry date", expiry_date, expiry_check)
     _verify("TD3 personal number", optional_data, optional_check)
     surname, given_names = _parse_name(_verify_name("TD3 name", l1[5:44]))
+    record = MRZRecord(
+        mrz_type="TD3",
+        document_code=code,
+        issuer=issuer,
+        document_number=document_number.rstrip("<"),
+        birth_date=birth_date,
+        sex=_normalize_sex(l2[20]),
+        expiry_date=expiry_date,
+        nationality=nationality,
+        surname=surname,
+        given_names=given_names,
+        optional_data1=_clean_optional(optional_data),
+    )
     try:
         _verify(
             "TD3 composite",
@@ -518,20 +596,8 @@ def _parse_td3(l1: str, l2: str) -> MRZRecord:
             l2[43],
         )
     except MRZError as exc:
-        raise MRZError(str(exc), advisory=True) from exc
-    return MRZRecord(
-        mrz_type="TD3",
-        document_code=code,
-        issuer=issuer,
-        document_number=document_number.rstrip("<"),
-        birth_date=birth_date,
-        sex=_normalize_sex(l2[20]),
-        expiry_date=expiry_date,
-        nationality=nationality,
-        surname=surname,
-        given_names=given_names,
-        optional_data1=optional_data,
-    )
+        raise MRZError(str(exc), advisory=True, record=record) from exc
+    return record
 
 
 class MRZReader:
@@ -597,7 +663,8 @@ class MRZReader:
             image_input: Path, NumPy array (BGR), or PIL Image.
 
         Returns:
-            The parsed :class:`MRZRecord`.
+            The parsed :class:`MRZRecord`; a composite-only advisory record
+            is kept when no fully valid read exists.
 
         Raises:
             ImageError: If the image cannot be loaded or is invalid.
@@ -605,11 +672,17 @@ class MRZReader:
             MRZError: If no MRZ is found or a check digit fails.
         """
         img = load_image(image_input, self.logger)
+        zone_record: MRZRecord | None = None
         if self.fast_crop and img.shape[0] * MRZ_ZONE_FRACTION >= 32:
-            record = self._read_zone(img)
-            if record is not None:
-                return record
-        return self._read_full(img)
+            zone_record = self._read_zone(img)
+            if zone_record is not None and zone_record.warning is None:
+                return zone_record
+        try:
+            return self._read_full(img)
+        except MRZError:
+            if zone_record is not None:
+                return zone_record
+            raise
 
     def _read_zone(self, img: NDArray[np.uint8]) -> MRZRecord | None:
         """Parse the MRZ from the bottom zone; None when it holds none."""
@@ -658,25 +731,46 @@ class MRZReader:
         return self._read_lines(lines, img)
 
     def _read_lines(self, lines: list[OCRText], img: NDArray[np.uint8]) -> MRZRecord:
-        """Parse the lines, running the dedicated fallback on failure."""
+        """Parse the lines, running the dedicated fallback on failure.
+
+        An advisory composite-only record is a fallback rather than a
+        final answer: the dedicated recognizer gets a chance to return a
+        fully valid record, and the advisory record is kept if it does
+        not.
+        """
         try:
             record = _read_mrz(lines)
         except MRZError:
-            fallback_lines = self._deep_read(img, lines)
-            if fallback_lines is not None:
-                try:
-                    record = _read_mrz(fallback_lines)
-                except MRZError:
-                    pass
-                else:
-                    self.logger.info(
-                        "MRZ read: %s (dedicated recognizer fallback)",
-                        record.mrz_type,
-                    )
-                    return record
-            raise
+            fallback = self._fallback_record(img, lines)
+            if fallback is None:
+                raise
+            self._log_fallback(fallback)
+            return fallback
+        if record.warning is not None:
+            fallback = self._fallback_record(img, lines)
+            if fallback is not None and fallback.warning is None:
+                self._log_fallback(fallback)
+                return fallback
         self.logger.info("MRZ read: %s", record.mrz_type)
         return record
+
+    def _log_fallback(self, record: MRZRecord) -> None:
+        self.logger.info(
+            "MRZ read: %s (dedicated recognizer fallback)",
+            record.mrz_type,
+        )
+
+    def _fallback_record(
+        self, img: NDArray[np.uint8], lines: list[OCRText]
+    ) -> MRZRecord | None:
+        """Read the strips with the dedicated recognizer, if it yields a record."""
+        fallback_lines = self._deep_read(img, lines)
+        if fallback_lines is None:
+            return None
+        try:
+            return _read_mrz(fallback_lines)
+        except MRZError:
+            return None
 
     def _deep_read(
         self, img: NDArray[np.uint8], texts: list[OCRText]

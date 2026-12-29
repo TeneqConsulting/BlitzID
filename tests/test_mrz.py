@@ -155,10 +155,20 @@ class TestReadMrz:
         with pytest.raises(MRZError, match=r"no valid MRZ: .*birth date"):
             _read_mrz(_texts(TD1[0], bad_digit, TD1[2]))
 
-    def test_invalid_group_reports_field(self) -> None:
+    def test_advisory_composite_failure_returns_record_with_warning(self) -> None:
         bad = [TD3[0], TD3[1][:-1] + "1"]
-        with pytest.raises(MRZError, match="TD3 composite"):
-            _read_mrz(_texts(*bad))
+        record = _read_mrz(_texts(*bad))
+        assert record.document_number == "L898902C3"
+        assert record.warning is not None
+        assert record.warning.code == "mrz_composite_mismatch"
+        assert record.warning.advisory is True
+        assert "TD3 composite" in record.warning.message
+
+    def test_valid_candidate_wins_over_earlier_advisory_candidate(self) -> None:
+        bad = [TD3[0], TD3[1][:-1] + "1"]
+        record = _read_mrz(_texts(*TD3, *bad))
+        assert record.document_number == "L898902C3"
+        assert record.warning is None
 
 
 class TestParse:
@@ -257,7 +267,7 @@ class TestParse:
             "120415",
         )
         assert (record.surname, record.given_names) == ("ERIKSSON", "ANNA MARIA")
-        assert (record.optional_data1, record.optional_data2) == ("<" * 15, "<" * 11)
+        assert (record.optional_data1, record.optional_data2) == ("", "")
 
     def test_td2(self) -> None:
         record = _parse(TD2)
@@ -273,7 +283,7 @@ class TestParse:
             "120415",
         )
         assert (record.surname, record.given_names) == ("ERIKSSON", "ANNA MARIA")
-        assert (record.optional_data1, record.optional_data2) == ("<<<<<<<", "")
+        assert (record.optional_data1, record.optional_data2) == ("", "")
 
     def test_td3(self) -> None:
         record = _parse(TD3)
@@ -290,7 +300,7 @@ class TestParse:
         )
         assert (record.surname, record.given_names) == ("ERIKSSON", "ANNA MARIA")
         assert (record.optional_data1, record.optional_data2) == (
-            "ZE184226B<<<<<",
+            "ZE184226B",
             "",
         )
 
@@ -302,14 +312,14 @@ class TestParse:
     def test_td1_extended_document_number_accepted(self) -> None:
         record = _parse(TD1_EXTENDED)
         assert record.document_number == "D23145890123"
-        assert record.optional_data1.startswith("1233")
+        assert record.optional_data1 == ""
 
     def test_td2_extended_document_number_accepted(self) -> None:
         body = "D23145890<UTO7408122F12041591233<<<"
         composite_text = body[:10] + body[13:20] + body[21:28] + body[28:35]
         record = _parse([TD2[0], body + str(_check_digit(composite_text))])
         assert record.document_number == "D23145890123"
-        assert record.optional_data1 == "1233<<<"
+        assert record.optional_data1 == ""
 
     def test_td3_extended_document_number_rejected(self) -> None:
         with pytest.raises(MRZError, match="TD3 document number"):
@@ -349,7 +359,7 @@ class TestParse:
         l3 = "RODRIGEZ<<MARIA<ELENA<<<<<<<<<"
         record = _parse([l1, l2, l3])
         assert record.document_number == "CW00123456"
-        assert record.optional_data1 == "65<9876543210<<"
+        assert record.optional_data1 == "9876543210"
         assert (record.issuer, record.nationality, record.sex) == ("DOM", "DOM", "F")
         assert (record.birth_date, record.expiry_date) == ("800202", "351231")
         assert (record.surname, record.given_names) == ("RODRIGEZ", "MARIA ELENA")
@@ -360,7 +370,7 @@ class TestParse:
         l2 = "7501012F3012316D0M<<<<<<<<<<<8"
         record = _parse([l1, l2, "PEREZ<GOMEZ<<JUAN<ANTONIO<<<<<"])
         assert record.document_number == "00112345678"
-        assert record.optional_data1 == "789<<<<<<<<<<<<"
+        assert record.optional_data1 == ""
 
     def test_td1_overflow_separator_no_valid_split(self) -> None:
         l1 = "IDD0MCW0012345<65X9876543210<<"
@@ -463,7 +473,7 @@ class TestParse:
     def test_td3_empty_personal_number_allows_filler_check(self) -> None:
         lines = [TD3[0], "L898902C36UTO7408122F1204159" + "<" * 15 + "8"]
         record = _parse(lines)
-        assert record.optional_data1 == "<" * 14
+        assert record.optional_data1 == ""
 
     def test_td3_filler_check_with_data_raises(self) -> None:
         bad = [TD3[0], TD3[1][:42] + "<" + TD3[1][43]]
@@ -561,6 +571,31 @@ class TestMRZReaderParse:
         with pytest.raises(MRZError, match="no MRZ found"):
             reader.parse([])
 
+    def test_advisory_zone_prefers_a_valid_full_image_read(self) -> None:
+        bad = [TD3[0], TD3[1][:-1] + "1"]
+        ocr = _SequentialOCRReader(_texts(*bad), _texts(*TD3))
+        reader = MRZReader(reader=ocr, deep_fallback=False)  # type: ignore[arg-type]
+        record = reader.read(np.zeros((200, 400, 3), dtype=np.uint8))
+        assert ocr.calls == 2
+        assert record.warning is None
+
+    def test_advisory_zone_is_kept_when_the_full_image_fails(self) -> None:
+        bad = [TD3[0], TD3[1][:-1] + "1"]
+        ocr = _SequentialOCRReader(_texts(*bad), [])
+        reader = MRZReader(reader=ocr, deep_fallback=False)  # type: ignore[arg-type]
+        record = reader.read(np.zeros((200, 400, 3), dtype=np.uint8))
+        assert ocr.calls == 2
+        assert record.warning is not None
+
+    def test_advisory_read_prefers_the_dedicated_recognizer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reader = MRZReader(reader=_FakeOCRReader([]), deep_fallback=False)  # type: ignore[arg-type]
+        monkeypatch.setattr(reader, "_deep_read", lambda _img, _lines: _texts(*TD3))
+        bad = [TD3[0], TD3[1][:-1] + "1"]
+        record = reader.parse(_texts(*bad), img=np.zeros((200, 400, 3), dtype=np.uint8))
+        assert record.warning is None
+
     def test_fallback_recognizer_construction_is_serialized(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -643,6 +678,17 @@ class TestPrintedLines:
     def test_keeps_incomplete_mrz_candidate(self) -> None:
         line = self._line("I<NLDSPECI20142999999990<<<<<8")
         assert printed_lines([line]) == [line]
+
+    def test_prefers_a_valid_mrz_candidate_over_an_earlier_advisory_one(self) -> None:
+        bad = [TD3[0], TD3[1][:-1] + "1"]
+        valid = [TD3[0].replace("ERIKSSON", "LARSSONX"), TD3[1]]
+        lines = [
+            self._line(valid[0], y=20),
+            self._line(valid[1], y=30),
+            self._line(bad[0], y=40),
+            self._line(bad[1], y=50),
+        ]
+        assert [text.text for text in printed_lines(lines)] == bad
 
 
 class TestAdversarialInputs:

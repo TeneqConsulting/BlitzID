@@ -19,6 +19,7 @@ from fastapi import HTTPException, Request
 from python_multipart.exceptions import FormParserError
 from python_multipart.multipart import MultipartParser, parse_options_header
 
+from blitzid.api._errors import api_error
 from blitzid.api._routes import file_count_for_path
 
 _DEFAULT_MAX_FIELD_BYTES = 64 * 1024
@@ -108,16 +109,18 @@ class ParsedUploadForm:
 
 
 def _missing(name: str) -> HTTPException:
-    """Build a FastAPI-style 422 for a missing form field."""
-    return HTTPException(
+    """Build a validation error for a missing form field."""
+    return api_error(
         422,
-        [{"type": "missing", "loc": ["body", name], "msg": "Field required"}],
+        "validation_error",
+        f"body.{name}: Field required",
+        details={"field": name},
     )
 
 
 def _invalid_multipart(detail: str = "invalid multipart form data") -> HTTPException:
     """Build the 400 for malformed multipart input."""
-    return HTTPException(400, detail)
+    return api_error(400, "invalid_upload", detail)
 
 
 def _decode_form_text(src: bytes | bytearray, charset: str) -> str:
@@ -188,8 +191,9 @@ class _BoundedMultiPartParser:
 
     def _check_header_size(self) -> None:
         if len(self._header_name) + len(self._header_value) > _MAX_PART_HEADER_BYTES:
-            raise HTTPException(
+            raise api_error(
                 400,
+                "invalid_upload",
                 f"multipart part header exceeds the "
                 f"{_MAX_PART_HEADER_BYTES // 1024} KB limit",
             )
@@ -225,10 +229,13 @@ class _BoundedMultiPartParser:
         if self._part_is_file:
             if self._part_size + chunk_len > self.max_file_bytes:
                 mb = self.max_file_bytes // (1024 * 1024)
-                raise HTTPException(413, f"upload exceeds the {mb} MB limit")
+                raise api_error(
+                    413, "payload_too_large", f"upload exceeds the {mb} MB limit"
+                )
         elif self._part_size + chunk_len > self.max_field_bytes:
-            raise HTTPException(
+            raise api_error(
                 413,
+                "payload_too_large",
                 f"form field exceeds the {self.max_field_bytes // 1024} KB limit",
             )
         self._part_size += chunk_len
@@ -291,7 +298,12 @@ async def parse_upload_form(request: Request) -> AsyncIterator[ParsedUploadForm]
     raw_content_type = request.headers.get("content-type", "")
     media_type, params = parse_options_header(raw_content_type.encode("latin-1"))
     if media_type != b"multipart/form-data":
-        raise HTTPException(422, "expected a multipart/form-data request body")
+        raise api_error(
+            422,
+            "validation_error",
+            "expected a multipart/form-data request body",
+            details={"field": "content-type"},
+        )
     boundary = params.get(b"boundary")
     if not boundary:
         raise _invalid_multipart(
@@ -326,7 +338,9 @@ async def parse_upload_form(request: Request) -> AsyncIterator[ParsedUploadForm]
                     except FormParserError as exc:
                         raise _invalid_multipart() from exc
             except TimeoutError as exc:
-                raise HTTPException(408, "request body timed out") from exc
+                raise api_error(
+                    408, "request_timeout", "request body timed out"
+                ) from exc
         finally:
             parse_semaphore.release()
         yield ParsedUploadForm(fields=parser.fields, files=parser.files)

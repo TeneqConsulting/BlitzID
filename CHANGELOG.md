@@ -2,6 +2,83 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.9.0] - 2026-12-29
+
+### Changed
+
+- **API output contract cleanup:**
+  - `POST /v1/analyze` returns `status_path` (relative) and `expires_in`,
+    plus an absolute `Location` header; the redundant constant `status`
+    field was removed.
+  - `GET /v1/jobs/{job_id}` is now schema-validated (`response_model=JobResponse`),
+    returns `input` (`kind`, `types`, `page_count`) and an `expires_at`
+    matching the actual remaining TTL, and uses a 60-second idempotent read
+    grace window instead of claim-once deletion; later reads return
+    `410 result_expired`. Completed results still expire after the job TTL.
+    A job whose requested sections all failed reports `status: "failed"`
+    with the section errors kept. Failed PDF jobs return partial `pages`
+    with `failed_page`; failed sections use `{"status": "error",
+    "error": {"code", "message", "details"}}` and successful sections carry
+    `status: "ok"`. Section failures are isolated even for unexpected
+    exceptions; other sections and completed pages still return.
+  - MRZ output now returns ISO 8601 dates, removes `<` fillers and
+    extended-number overflow/check prefixes from `optional_data1/2`, and
+    returns advisory composite-only failures as a validated record with a
+    structured `MRZWarning` (`code`, `advisory`, `message`); a fully valid
+    candidate still wins over an advisory one.
+  - Consistency renames `mrz_value` to `code_value`, omits all-unavailable
+    comparison/photo blocks, and exposes typed field enums; `BarcodeRecord.height`
+    is structured as `{"value", "unit"}`, MRZ `optional_data1/2` are cleaned,
+    and structured field names are restricted to snake_case.
+  - `/verify` adds `margin` plus face/alternative `index` and alternative
+    crops; `/liveness/session` adds `reason`, `signed_nose_shift`, and
+    per-frame evidence; `/crop` checks include `reason`; job creation adds
+    `poll_after_ms` and finished jobs expose `processing_time_ms`.
+  - Consistency rows normalize MRZ dates to ISO 8601 and sex labels to
+    `M`/`F`, add
+    `document_consistent`, `photo_consistent`, and `summary`, and require
+    document-copy evidence for `consistent: true`.
+  - `face` faces include a stable `index`; `attributes` returns `sex`
+    (`M`/`F`/`X`) instead of a display `gender`; `antispoof` returns one
+    `live_score` (the complementary `spoof_score` was removed). Face crops
+    are optional via `include_crops`; OCR lines are returned in reading
+    order.
+  - `structured` returns `fields` keyed by name with nullable
+    `confidence`, adds `empty`, and makes `raw_text` opt-in via
+    `include_raw_text`. `barcode` drops `symbology`/`extra_tags`, renames
+    the raw IIN to `issuer_id`, and uses `null` for absent `middle_name`.
+  - `forensics` drops the constant `advisory` and `analyzed_*` fields and
+    returns `metadata: null` when no encoded source was inspected (PDF
+    pages).
+  - `POST /v1/crop` returns typed per-check objects with measured values
+    and thresholds, a `crop` object matching the encoded JPEG dimensions,
+    and `processing_time_ms`; `include_crop=false` omits the crop.
+    `POST /v1/verify` returns both faces under `faces.image1` /
+    `faces.image2`, rounds similarity, measures full request time,
+    drops internal `backend`, and supports `include_crops=false`; its
+    upload docs are direction-neutral.
+  - `POST /v1/liveness/challenge` types `action` and returns integer
+    `expires_in_seconds`. `POST /v1/liveness/session` returns the action-specific
+    `check` (`metric`, `value`, `threshold`, `passed`), validates/decodes
+    frames, picks faces, and checks landmark geometry before consuming the
+    challenge (so validation/no-face/geometry errors do not burn it), and
+    records request-wide timing. The middle frame is documented as
+    geometry-validated only.
+  - `GET /v1/health` omits null fields for anonymous callers, reports
+    `jobs: null` when Redis is down, renames `stored` to
+    `results_pending_claim`, aligns `models` with analysis types plus
+    `verify`/`crop` (including `consistency`/`forensics`), and uses enum
+    `auth: ready|unavailable|disabled`.
+  - Stable error codes were added (`invalid_upload`, `payload_too_large`,
+    `unsupported_media_type`, `engine_unavailable`, `crop_unavailable`,
+    `no_face`, `challenge_expired`, `result_expired`, `queue_full`,
+    `store_unavailable`, `model_error`, etc.); `ErrorResponse` is attached
+    to every declared error status; 408 and 500 are documented; 413
+    reports the per-file limit correctly; unhandled model failures map to
+    `503 model_error` instead of 500.
+  - Worker idle loops back off when the store returns immediately (e.g.
+    fakeredis), avoiding a busy spin that could starve the event loop.
+
 ## [0.8.1] - 2026-12-28
 
 ### Fixed

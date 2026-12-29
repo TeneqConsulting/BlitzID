@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 import uuid
 from collections import deque
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from types import MappingProxyType
 from typing import Any
 
@@ -15,6 +15,7 @@ import pytest
 
 from blitzid import (
     AntiSpoofResult,
+    BarcodeHeight,
     BarcodeRecord,
     ExtractedField,
     Face,
@@ -34,7 +35,7 @@ pytest.importorskip("fastapi")
 import redis
 
 from blitzid.api._analyze import Engines
-from blitzid.api._jobs import (
+from blitzid.api._job_types import (
     ClaimedJob,
     JobSnapshot,
     QueueFullError,
@@ -47,14 +48,25 @@ def _now() -> float:
     return time.monotonic()
 
 
+def _with_result_expiry(result: dict[str, Any], ttl_seconds: float) -> dict[str, Any]:
+    """Copy a result with its reported expiry matching the remaining TTL."""
+    body = dict(result)
+    if "expires_at" in body:
+        body["expires_at"] = (
+            datetime.now(UTC) + timedelta(seconds=max(1.0, ttl_seconds))
+        ).isoformat()
+    return body
+
+
 class MemoryJobStore:
     """RedisJobStore-shaped in-process fake (same interface).
 
     Mirrors the real store's lease and registry semantics: claims are
-    token-owned with expiry timestamps, results are claim-once, reads
-    are gated on the owning organization when one is given, and the
-    submission registry prunes to a 2x-TTL grace window so expired
-    ids become ``missing`` (404), not ``gone`` (410), after the window.
+    token-owned with expiry timestamps, results stay readable for a
+    grace window, reads are gated on the owning organization when one is
+    given, and the submission registry prunes to a 2x-TTL grace window
+    so expired ids become ``missing`` (404), not ``gone`` (410), after
+    the window.
     """
 
     def __init__(
@@ -65,25 +77,35 @@ class MemoryJobStore:
         self._jobs: dict[str, tuple[bytes, list[str]]] = {}
         self._status: dict[str, str] = {}
         self._results: dict[str, dict[str, Any]] = {}
+        self._claimed_results: dict[str, tuple[dict[str, Any], float]] = {}
         self._claims: dict[str, tuple[str, float]] = {}
         self._submitted: dict[str, float] = {}
         self._owners: dict[str, str] = {}
+        self._options: dict[str, tuple[bool, bool]] = {}
         self._max_queued = max_queued
         self._ttl = ttl_seconds
         self._lease = lease_seconds
+        self._grace = 60.0
 
     def ping(self) -> bool:
         return True
 
-    def counts(self) -> dict[str, int]:
+    def counts(self) -> dict[str, int] | None:
         return {
             "queued": len(self._queue),
             "running": len(self._processing),
-            "stored": len(self._results),
+            "results_pending_claim": len(self._results),
         }
 
     def submit(
-        self, job_id: str, image: bytes, types: list[str], org: str | None = None
+        self,
+        job_id: str,
+        image: bytes,
+        types: list[str],
+        org: str | None = None,
+        *,
+        include_crops: bool = True,
+        include_raw_text: bool = False,
     ) -> None:
         if len(self._queue) >= self._max_queued:
             raise QueueFullError(f"queue is full ({self._max_queued} queued jobs)")
@@ -92,6 +114,7 @@ class MemoryJobStore:
         self._status[job_id] = "queued"
         self._queue.appendleft(job_id)
         self._submitted[job_id] = _now()
+        self._options[job_id] = (include_crops, include_raw_text)
         if org is not None:
             self._owners[job_id] = org
 
@@ -111,12 +134,15 @@ class MemoryJobStore:
                 self._processing.append(job_id)
                 self._status[job_id] = "running"
                 self._claims[job_id] = (token, _now() + self._lease)
+                include_crops, include_raw_text = self._options[job_id]
                 return ClaimedJob(
                     job_id=job_id,
                     image=job[0],
                     types=job[1],
                     token=token,
                     org=self._owners.get(job_id),
+                    include_crops=include_crops,
+                    include_raw_text=include_raw_text,
                 )
             if deadline <= time.monotonic():
                 return None
@@ -148,6 +174,7 @@ class MemoryJobStore:
         self._claims.pop(job_id, None)
         self._jobs.pop(job_id, None)
         self._status.pop(job_id, None)
+        self._options.pop(job_id, None)
 
     def get(self, job_id: str, org: str | None = None) -> JobSnapshot:
         if org is not None and self._owners.get(job_id) != org:
@@ -155,7 +182,15 @@ class MemoryJobStore:
         self._prune_registry()
         result = self._results.pop(job_id, None)
         if result is not None:
-            return JobSnapshot("done", result)
+            grace = min(self._grace, float(self._ttl))
+            self._claimed_results[job_id] = (result, _now() + grace)
+            return JobSnapshot("done", _with_result_expiry(result, grace))
+        claimed = self._claimed_results.get(job_id)
+        if claimed is not None:
+            remaining = claimed[1] - _now()
+            if remaining > 0:
+                return JobSnapshot("done", _with_result_expiry(claimed[0], remaining))
+            self._claimed_results.pop(job_id, None)
         status = self._status.get(job_id)
         if status is not None:
             return JobSnapshot(status)
@@ -193,6 +228,7 @@ class MemoryJobStore:
             if submitted_at <= cutoff:
                 del self._submitted[job_id]
                 self._owners.pop(job_id, None)
+                self._claimed_results.pop(job_id, None)
 
 
 class _StubDetector:
@@ -440,7 +476,7 @@ def _barcode_record() -> BarcodeRecord:
         expiry_date=date(2035, 1, 31),
         sex="M",
         license_number="D12345678",
-        height="069 in",
+        height=BarcodeHeight(value=69, unit="in"),
         extra_tags=MappingProxyType({"ZCZ": "EXTRA"}),
         symbology="PDF417",
     )
@@ -484,7 +520,7 @@ def _consistent_barcode() -> BarcodeRecord:
         expiry_date=date(2026, 1, 20),
         sex="M",
         license_number="123456789",
-        height="069 in",
+        height=BarcodeHeight(value=69, unit="in"),
         extra_tags=MappingProxyType({"ZCZ": "EXTRA"}),
         symbology="PDF417",
     )
@@ -616,7 +652,14 @@ class _BrokenStore(MemoryJobStore):
         return False
 
     def submit(
-        self, job_id: str, image: bytes, types: list[str], org: str | None = None
+        self,
+        job_id: str,
+        image: bytes,
+        types: list[str],
+        org: str | None = None,
+        *,
+        include_crops: bool = True,
+        include_raw_text: bool = False,
     ) -> None:
         raise redis.ConnectionError("redis://internal-host:6379 secret detail")
 

@@ -199,6 +199,11 @@ def _is_date_field(name: str) -> bool:
     return name.startswith("date_") or name.endswith("_date")
 
 
+def _confidence_rank(field: ExtractedField) -> float:
+    """Rank fields for duplicate-name collapse; unrated sorts lowest."""
+    return field.confidence if field.confidence is not None else -1.0
+
+
 class ExtractedField(BaseModel):
     """One named field recovered from OCR text.
 
@@ -208,14 +213,16 @@ class ExtractedField(BaseModel):
         value: Extracted value — a ``datetime.date`` for date-named
             fields (e.g. "date_of_birth", "birth_date"), plain text
             otherwise.
-        confidence: Model-assigned confidence in [0, 1]; 0.0 when the
+        confidence: Model-assigned confidence in [0, 1]; null when the
             model omitted it, so treat such fields as unreliable.
     """
 
     name: str = Field(
+        pattern=r"^[a-z][a-z0-9_]{0,63}$",
         description=(
-            "Field label in snake_case — one of the names listed in the instructions."
-        )
+            "Field label in snake_case, up to 64 characters — one of the "
+            "names listed in the instructions."
+        ),
     )
     value: date | str = Field(
         description=(
@@ -225,13 +232,12 @@ class ExtractedField(BaseModel):
             "plain text."
         )
     )
-    confidence: float = Field(
-        default=0.0,
+    confidence: float | None = Field(
+        default=None,
         ge=0.0,
         le=1.0,
         description=(
-            "Your confidence that the value is correct, in [0, 1]. "
-            "Omitting it reports 0.0; treat such fields as unreliable."
+            "Your confidence that the value is correct, in [0, 1]; omit it when unsure."
         ),
     )
 
@@ -428,7 +434,7 @@ class StructuredOCRReader:
             if not isinstance(field.value, date):
                 field = field.model_copy(update={"value": field.value.upper()})
             prior = unique.get(field.name)
-            if prior is None or field.confidence > prior.confidence:
+            if prior is None or _confidence_rank(field) > _confidence_rank(prior):
                 unique[field.name] = field
         return StructuredOCR(
             document_type=kind if kind != "auto" else output.document_type,

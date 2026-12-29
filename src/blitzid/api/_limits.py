@@ -30,20 +30,24 @@ class BodySizeLimitMiddleware:
         self.app = app
         self.default_limit = default_limit
 
-    def _limit(self, scope: Scope) -> int:
+    def _limits(self, scope: Scope) -> tuple[int, int]:
+        """Return ``(body_limit, max_upload_bytes)`` for the route."""
         app = scope.get("app")
         config = getattr(getattr(app, "state", None), "config", None)
         max_upload = getattr(config, "max_upload_bytes", None) or self.default_limit
         files = file_count_for_path(scope.get("path", ""))
         file_budget = max_upload * files
-        return file_budget + min(_MULTIPART_OVERHEAD_BYTES, file_budget)
+        return (
+            file_budget + min(_MULTIPART_OVERHEAD_BYTES, file_budget),
+            max_upload,
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
-        limit = self._limit(scope)
+        limit, upload_limit = self._limits(scope)
         headers = dict(scope.get("headers", []))
         declared = headers.get(b"content-length")
         if declared is not None:
@@ -52,7 +56,7 @@ class BodySizeLimitMiddleware:
             except ValueError:
                 length = None
             if length is not None and length > limit:
-                await self._reject(scope, receive, send, limit)
+                await self._reject(scope, receive, send, upload_limit)
                 return
 
         received = 0
@@ -78,17 +82,19 @@ class BodySizeLimitMiddleware:
         except BodyTooLarge:
             if response_started:
                 raise
-            await self._reject(scope, receive, send, limit)
+            await self._reject(scope, receive, send, upload_limit)
 
     @staticmethod
-    async def _reject(scope: Scope, receive: Receive, send: Send, limit: int) -> None:
+    async def _reject(
+        scope: Scope, receive: Receive, send: Send, upload_limit: int
+    ) -> None:
         response = JSONResponse(
             {
                 "error": {
                     "code": "payload_too_large",
                     "message": (
                         "request body exceeds the upload limit "
-                        f"({limit // (1024 * 1024)} MB)"
+                        f"({upload_limit // (1024 * 1024)} MB per file)"
                     ),
                 }
             },

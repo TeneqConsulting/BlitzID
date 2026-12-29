@@ -106,7 +106,7 @@ def _create_stub_app(stub: StubApi, web_origin: str) -> FastAPI:
             {
                 "challenge_id": f"challenge-{stub.challenge_count}",
                 "action": stub.challenge_action,
-                "expires_in": 120.0,
+                "expires_in_seconds": 120,
             }
         )
 
@@ -166,8 +166,7 @@ def _create_stub_app(stub: StubApi, web_origin: str) -> FastAPI:
         return JSONResponse(
             {
                 "job_id": job_id,
-                "status": "queued",
-                "status_url": f"/v1/jobs/{job_id}",
+                "status_path": f"/v1/jobs/{job_id}",
             },
             status_code=202,
         )
@@ -192,7 +191,10 @@ def _create_stub_app(stub: StubApi, web_origin: str) -> FastAPI:
             return JSONResponse(
                 {
                     "status": "failed",
-                    "error": "stored image bytes failed validation",
+                    "error": {
+                        "code": "stored_image_invalid",
+                        "message": "stored image bytes failed validation",
+                    },
                 }
             )
         if stub.pending_polls > 0:
@@ -201,7 +203,9 @@ def _create_stub_app(stub: StubApi, web_origin: str) -> FastAPI:
         return JSONResponse(
             {
                 "status": "done",
+                "input": {"kind": "image", "types": ["mrz", "ocr"]},
                 "mrz": {
+                    "status": "ok",
                     "record": {
                         "mrz_type": "TD3",
                         "surname": "ERIKSSON",
@@ -210,6 +214,7 @@ def _create_stub_app(stub: StubApi, web_origin: str) -> FastAPI:
                     "processing_time_ms": 12.4,
                 },
                 "ocr": {
+                    "status": "ok",
                     "lines": [{"text": "ERIKSSON", "confidence": 0.99}],
                     "processing_time_ms": 18.1,
                 },
@@ -242,10 +247,11 @@ def _create_stub_app(stub: StubApi, web_origin: str) -> FastAPI:
                 "verified": stub.verify_verified,
                 "similarity": 0.81,
                 "threshold": 0.363,
-                "face1": {"bbox": [49, 94, 85, 114], "confidence": 0.98},
-                "face2": {"bbox": [120, 140, 90, 100], "confidence": 0.97},
+                "faces": {
+                    "image1": {"bbox": [49, 94, 85, 114], "confidence": 0.98},
+                    "image2": {"bbox": [120, 140, 90, 100], "confidence": 0.97},
+                },
                 "processing_time_ms": 21.0,
-                "backend": "OpenCV DNN (SFace)",
             }
         )
 

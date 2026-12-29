@@ -10,7 +10,7 @@
    "mrz_type": "TD1",
    "nationality": "NLD",
    "optional_data1": "999999990<<<<<8",
-   "optional_data2": "<<<<<<<<<<<",
+   "optional_data2": "",
    "sex": "F",
    "surname": "DE BRUIJN"
   },
@@ -722,7 +722,7 @@
    "issuer": "UTO",
    "mrz_type": "TD3",
    "nationality": "UTO",
-   "optional_data1": "ZE184226B<<<<<",
+   "optional_data1": "ZE184226B",
    "optional_data2": "",
    "sex": "F",
    "surname": "ERIKSSON"

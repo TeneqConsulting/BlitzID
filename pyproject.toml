@@ -1,6 +1,6 @@
 [project]
 name = "blitzid"
-version = "0.8.1"
+version = "0.9.0"
 description = "Modular DNN-based ID document reading framework (face detection, OCR, MRZ) optimized for CPU deployment"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -144,12 +144,23 @@ ignore_names = [
     "activity_org",
     "activity_code",
     # Pydantic response-model fields (serialized, never called).
-    "status_url",
+    "status_path",
     "crop_base64",
     "alternatives",
+    "mime",
     "expires_in",
+    "expires_in_seconds",
+    "poll_after_ms",
+    "failed_page",
+    "passed",
     "live",
     "jobs",
+    "issuer_id",
+    "matched",
+    "partial",
+    "mismatched",
+    "input",
+    "expires_at",
     "processing_time_ms",
     "model_config",
     "barcode_comparisons",

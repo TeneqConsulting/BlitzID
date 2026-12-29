@@ -10,8 +10,8 @@ Public API
 - ``pick_face`` — face-selection policy: best overlap with a pinned
   box, else highest confidence.
 - ``verify_action``, ``LivenessAction``, ``MotionEvidence``,
-  ``LIVENESS_ACTIONS`` — challenge-response liveness verification over
-  three detected faces.
+  ``LIVENESS_ACTIONS``, ``MOTION_METRICS``, ``MOTION_THRESHOLDS`` —
+  challenge-response liveness verification over three detected faces.
 - ``FaceAttributeReader`` — age group and gender per face.
 - ``FaceAttributes`` — one face's predicted attributes.
 - ``AntiSpoofReader`` — passive live-vs-spoof scores per face.
@@ -20,12 +20,13 @@ Public API
 - ``OCRText`` — recognized text line (bbox, text, confidence).
 - ``MRZReader`` — the ICAO 9303 machine-readable zone reader.
 - ``MRZRecord`` — parsed MRZ fields.
+- ``MRZWarning`` — structured advisory on an MRZ composite-digit mismatch.
 - ``printed_lines`` — visual-zone OCR lines with a validated MRZ code
   strip excluded.
 - ``BarcodeReader`` — the AAMVA PDF417 driver's-license reader
   (core).
-- ``BarcodeRecord`` — parsed AAMVA payload fields (``to_dict`` gives a
-  JSON-safe mapping).
+- ``BarcodeRecord``, ``BarcodeHeight`` — parsed AAMVA payload fields
+  (``to_dict`` gives a JSON-safe mapping).
 - ``StructuredOCRReader`` — LLM-backed structured output from OCR lines
   (core).
 - ``StructuredOCR``, ``ExtractedField`` — structured-output schemas.
@@ -33,8 +34,8 @@ Public API
   against the machine-readable zone and the portrait photo.
 - ``document_photo`` — the document portrait's attributes (its
   highest-confidence face).
-- ``ConsistencyReport``, ``FieldComparison``, ``PhotoComparison`` —
-  consistency records.
+- ``ConsistencyReport``, ``FieldComparison``, ``PhotoComparison``,
+  ``BarcodeComparison`` — consistency records.
 - ``analyze_forensics`` — cheap classical tamper signals (copy-move,
   ELA, JPEG grid, metadata), advisory only.
 - ``ForensicsReport``, ``CopyMoveSignal``, ``ElaSignal``,
@@ -62,14 +63,17 @@ from blitzid.face._attributes import FaceAttributeReader, FaceAttributes
 from blitzid.face._face import DetectionMetrics, Face, VerificationResult
 from blitzid.face._motion import (
     LIVENESS_ACTIONS,
+    MOTION_METRICS,
+    MOTION_THRESHOLDS,
     LivenessAction,
     MotionEvidence,
     verify_action,
 )
 from blitzid.face.detector import FaceDetectorDNN
 from blitzid.face.verifier import FaceVerifier, pick_face
-from blitzid.reading.barcode import BarcodeReader, BarcodeRecord
+from blitzid.reading.barcode import BarcodeHeight, BarcodeReader, BarcodeRecord
 from blitzid.reading.consistency import (
+    BarcodeComparison,
     ConsistencyReport,
     FieldComparison,
     PhotoComparison,
@@ -86,7 +90,7 @@ from blitzid.reading.forensics import (
     SuspectRegion,
     analyze_forensics,
 )
-from blitzid.reading.mrz import MRZReader, MRZRecord, printed_lines
+from blitzid.reading.mrz import MRZReader, MRZRecord, MRZWarning, printed_lines
 from blitzid.reading.ocr import OCRText, RapidOCRReader
 from blitzid.reading.structurize import (
     ExtractedField,
@@ -102,9 +106,13 @@ InvalidParameterError = BlitzIDError
 
 __all__ = [
     "LIVENESS_ACTIONS",
+    "MOTION_METRICS",
+    "MOTION_THRESHOLDS",
     "AntiSpoofReader",
     "AntiSpoofResult",
+    "BarcodeComparison",
     "BarcodeError",
+    "BarcodeHeight",
     "BarcodeReader",
     "BarcodeRecord",
     "BlitzIDError",
@@ -133,6 +141,7 @@ __all__ = [
     "MRZError",
     "MRZReader",
     "MRZRecord",
+    "MRZWarning",
     "ModelDownloadError",
     "ModelError",
     "MotionEvidence",

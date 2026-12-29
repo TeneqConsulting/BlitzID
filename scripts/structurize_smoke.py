@@ -82,7 +82,7 @@ def _report(record: StructuredOCR, expected_type: str, label: str) -> None:
     )
     print(f"  document_type: {record.document_type}")
     for field in record.fields:
-        print(f"  {field.name}: {field.value} (conf={field.confidence:.2f})")
+        print(f"  {field.name}: {field.value} (conf={field.confidence})")
 
 
 def main() -> None:

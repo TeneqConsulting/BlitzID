@@ -39,6 +39,21 @@ class TestTurnHead:
         evidence = verify_action("turn_head", [_face(50), _face(50.4), _face(50.8)])
         assert evidence.verified is False
 
+    def test_verdict_matches_the_rounded_exposed_value(self) -> None:
+        evidence = verify_action("turn_head", [_face(50), _face(50), _face(52.3998)])
+        assert evidence.nose_shift == 0.12
+        assert evidence.signed_nose_shift == 0.12
+        assert evidence.verified is True
+
+    def test_signed_nose_shift_tracks_direction(self) -> None:
+        right = verify_action("turn_head", [_face(50), _face(50), _face(54)])
+        left = verify_action("turn_head", [_face(50), _face(50), _face(46)])
+        assert right.nose_shift == pytest.approx(0.2)
+        assert right.signed_nose_shift == pytest.approx(0.2)
+        assert left.nose_shift == pytest.approx(0.2)
+        assert left.signed_nose_shift == pytest.approx(-0.2)
+        assert right.verified is True and left.verified is True
+
 
 class TestSmile:
     def test_widening_mouth_verifies(self) -> None:

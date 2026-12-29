@@ -18,8 +18,9 @@ Pure geometry over already-detected faces: no models, no I/O.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Literal
 
 from blitzid.exceptions import BlitzIDError
@@ -27,6 +28,8 @@ from blitzid.face._face import Face
 
 __all__ = [
     "LIVENESS_ACTIONS",
+    "MOTION_METRICS",
+    "MOTION_THRESHOLDS",
     "LivenessAction",
     "MotionEvidence",
     "verify_action",
@@ -47,14 +50,35 @@ _TURN_MIN = 0.12
 _SMILE_MIN = 0.15
 _CLOSER_MIN = 1.25
 
+#: Minimum passing value and deciding metric per action (for API output).
+MOTION_THRESHOLDS: Mapping[LivenessAction, float] = MappingProxyType(
+    {
+        "turn_head": _TURN_MIN,
+        "smile": _SMILE_MIN,
+        "move_closer": _CLOSER_MIN,
+    }
+)
+_MotionMetric = Literal["nose_shift", "mouth_ratio_change", "size_ratio"]
+MOTION_METRICS: Mapping[LivenessAction, _MotionMetric] = MappingProxyType(
+    {
+        "turn_head": "nose_shift",
+        "smile": "mouth_ratio_change",
+        "move_closer": "size_ratio",
+    }
+)
+
 
 @dataclass(frozen=True)
 class MotionEvidence:
-    """What one action check measured across three frames.
+    """What one action check measured between the first and last frames.
 
     Attributes:
-        verified: Whether the action was performed convincingly.
-        nose_shift: Nose travel along the eye axis, in eye-gap units.
+        verified: Whether the action was performed convincingly; decided
+            from the rounded value that is exposed.
+        nose_shift: Nose travel magnitude along the eye axis, in eye-gap units.
+        signed_nose_shift: Signed nose travel from first to last frame
+            (positive toward the image-right eye axis); direction is
+            mirror-dependent.
         mouth_ratio_change: Mouth widening relative to the first
             frame (0.2 means 20% wider).
         size_ratio: Face height of the last frame over the first.
@@ -62,12 +86,16 @@ class MotionEvidence:
 
     verified: bool
     nose_shift: float
+    signed_nose_shift: float
     mouth_ratio_change: float
     size_ratio: float
 
 
 def verify_action(action: LivenessAction, faces: Sequence[Face]) -> MotionEvidence:
-    """Verify one liveness action from three detected faces.
+    """Verify one liveness action between the first and last of three frames.
+
+    The middle face is geometry-validated only; the action measurement
+    compares the first and last frames.
 
     Args:
         action: The action the challenge requested.
@@ -88,7 +116,8 @@ def verify_action(action: LivenessAction, faces: Sequence[Face]) -> MotionEviden
     for face in faces:
         _validate_geometry(face)
     first, _, last = faces[0], faces[1], faces[2]
-    nose_shift = abs(_nose_t(last) - _nose_t(first))
+    raw_signed = _nose_t(last) - _nose_t(first)
+    nose_shift = abs(raw_signed)
     first_mouth = _mouth_ratio(first)
     if first_mouth <= 0.0:
         raise BlitzIDError("first frame has a degenerate mouth geometry")
@@ -97,6 +126,10 @@ def verify_action(action: LivenessAction, faces: Sequence[Face]) -> MotionEviden
     measurements = (nose_shift, mouth_change, size_ratio)
     if not all(math.isfinite(value) for value in measurements):
         raise BlitzIDError("liveness measurements were not finite")
+    nose_shift = round(nose_shift, 4)
+    signed_nose_shift = round(raw_signed, 4)
+    mouth_change = round(mouth_change, 4)
+    size_ratio = round(size_ratio, 4)
     if action == "turn_head":
         verified = nose_shift >= _TURN_MIN
     elif action == "smile":
@@ -105,9 +138,10 @@ def verify_action(action: LivenessAction, faces: Sequence[Face]) -> MotionEviden
         verified = size_ratio >= _CLOSER_MIN
     return MotionEvidence(
         verified=verified,
-        nose_shift=round(nose_shift, 4),
-        mouth_ratio_change=round(mouth_change, 4),
-        size_ratio=round(size_ratio, 4),
+        nose_shift=nose_shift,
+        signed_nose_shift=signed_nose_shift,
+        mouth_ratio_change=mouth_change,
+        size_ratio=size_ratio,
     )
 
 

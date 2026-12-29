@@ -35,6 +35,7 @@ from api_helpers import (
 )
 
 from blitzid.api._config import ApiConfig
+from blitzid.api._job_types import ClaimedJob, QueueFullError, StaleClaimError
 from blitzid.api._jobs import (
     CLAIM_PREFIX,
     JOB_PREFIX,
@@ -45,10 +46,7 @@ from blitzid.api._jobs import (
     QUEUED_ORG_PREFIX,
     RESULT_PREFIX,
     STATUS_PREFIX,
-    ClaimedJob,
-    QueueFullError,
     RedisJobStore,
-    StaleClaimError,
     _blocking_seconds,
 )
 from blitzid.api._routes import UPLOAD_ROUTES, file_count_for_path
@@ -61,29 +59,40 @@ from blitzid.api._workers import (
 )
 
 
+def _assert_single_face_result(result: dict[str, Any]) -> None:
+    """Assert the stubbed single-face job result."""
+    assert result["status"] == "done"
+    face = result["face"]
+    assert len(face["faces"]) == 1
+    assert face["faces"][0]["bbox"] == [10, 10, 60, 60]
+    assert face["faces"][0]["landmarks"] == [
+        [1, 2],
+        [3, 4],
+        [5, 6],
+        [7, 8],
+        [9, 10],
+    ]
+    assert face["processing_time_ms"] >= 0
+    crop = _decode_base64_jpeg(face["faces"][0]["crop_base64"])
+    assert crop.shape[2] == 3
+
+
 class TestSubmitLifecycle:
     def test_submit_and_poll_face_job(self) -> None:
         with _client(store=MemoryJobStore(), engines=_stub_engines()) as client:
             response = _submit(client)
             assert response.status_code == 202
             body = response.json()
-            assert body["status"] == "queued"
-            assert body["status_url"] == f"/v1/jobs/{body['job_id']}"
+            assert "status" not in body
+            assert body["status_path"] == f"/v1/jobs/{body['job_id']}"
+            assert (
+                response.headers["location"]
+                == f"http://testserver/v1/jobs/{body['job_id']}"
+            )
+            assert body["expires_in"] == 900
+            assert body["poll_after_ms"] == 250
             result = _poll_done(client, body["job_id"])
-            assert result["status"] == "done"
-            face = result["face"]
-            assert len(face["faces"]) == 1
-            assert face["faces"][0]["bbox"] == [10, 10, 60, 60]
-            assert face["faces"][0]["landmarks"] == [
-                [1, 2],
-                [3, 4],
-                [5, 6],
-                [7, 8],
-                [9, 10],
-            ]
-            assert face["processing_time_ms"] >= 0
-            crop = _decode_base64_jpeg(face["faces"][0]["crop_base64"])
-            assert crop.shape[2] == 3
+        _assert_single_face_result(result)
 
     def test_comma_separated_and_repeated_types(self) -> None:
         store = MemoryJobStore()
@@ -91,15 +100,25 @@ class TestSubmitLifecycle:
             response = _submit(client, types=["face,ocr", "face"])
             assert response.status_code == 202
             result = _poll_done(client, response.json()["job_id"])
-            assert set(result) == {"status", "face", "ocr"}
+            assert {"face", "ocr", "status", "input", "processing_time_ms"} <= set(
+                result
+            )
+            assert result["processing_time_ms"] >= 0
+            assert result["input"] == {
+                "kind": "image",
+                "types": ["face", "ocr"],
+                "page_count": None,
+            }
             assert result["ocr"]["lines"][0]["text"] == "ID"
 
-    def test_claim_once_second_read_gone(self) -> None:
+    def test_result_reads_are_idempotent(self) -> None:
         with _client(store=MemoryJobStore(), engines=_stub_engines()) as client:
             response = _submit(client)
             job_id = response.json()["job_id"]
             assert _poll_done(client, job_id)["status"] == "done"
-            assert client.get(f"{_API}/jobs/{job_id}").status_code == 410
+            again = client.get(f"{_API}/jobs/{job_id}")
+            assert again.status_code == 200
+            assert again.json()["status"] == "done"
 
     def test_unknown_job_id_404(self) -> None:
         with _client(store=MemoryJobStore()) as client:
@@ -127,7 +146,7 @@ class TestSubmitLifecycle:
             "error": {"code": "method_not_allowed", "message": "Method Not Allowed"}
         }
 
-    def test_failed_job_error_is_sanitized(self) -> None:
+    def test_unexpected_section_error_is_sanitized(self) -> None:
         """An unexpected engine failure reports a category, never the
         exception text — third-party errors can embed OCR output and
         document fields (PII) that must not reach the polled result."""
@@ -136,8 +155,14 @@ class TestSubmitLifecycle:
             response = _submit(client)
             result = _poll_done(client, response.json()["job_id"])
             assert result["status"] == "failed"
-            assert result["error"] == "internal error (RuntimeError)"
-            assert "JANE DOE" not in result["error"]
+            assert result["error"] == {
+                "code": "analysis_failed",
+                "message": "all requested analysis sections failed",
+            }
+            error = result["face"]["error"]
+            assert error["code"] == "internal_error"
+            assert error["message"] == "internal error (RuntimeError)"
+            assert "JANE DOE" not in error["message"]
 
     def test_mrz_not_found_is_section_error(self) -> None:
         engines = _stub_engines(mrz=MRZError("no MRZ found among OCR text lines"))
@@ -145,7 +170,8 @@ class TestSubmitLifecycle:
             response = _submit(client, types="face,mrz")
             result = _poll_done(client, response.json()["job_id"])
             assert result["status"] == "done"
-            assert "no MRZ found" in result["mrz"]["error"]
+            assert result["mrz"]["status"] == "error"
+            assert "no MRZ found" in result["mrz"]["error"]["message"]
             assert result["face"]["faces"]
 
     def test_ocr_reader_error_is_section_error(self) -> None:
@@ -153,8 +179,11 @@ class TestSubmitLifecycle:
         with _client(store=MemoryJobStore(), engines=engines) as client:
             response = _submit(client, types="ocr")
             result = _poll_done(client, response.json()["job_id"])
-            assert result["status"] == "done"
-            assert "reader broke" in result["ocr"]["error"]
+            assert result["status"] == "failed"
+            assert (
+                result["error"]["message"] == "all requested analysis sections failed"
+            )
+            assert "reader broke" in result["ocr"]["error"]["message"]
 
     def test_ttl_expiry_returns_410(self, monkeypatch: pytest.MonkeyPatch) -> None:
         store = RedisJobStore(
@@ -452,7 +481,7 @@ class TestJobStoreLimits:
         evicted = self._submit_and_complete(store)
         kept = [self._submit_and_complete(store) for _ in range(2)]
 
-        assert store.counts()["stored"] == 2
+        assert store.counts()["results_pending_claim"] == 2
         assert store.get(evicted).status == "gone"
         for job_id in kept:
             assert store.get(job_id).status == "done"
@@ -462,7 +491,7 @@ class TestJobStoreLimits:
         for _ in range(3):
             self._submit_and_complete(store)
 
-        assert store.counts()["stored"] == 3
+        assert store.counts()["results_pending_claim"] == 3
 
     def test_per_org_cap_rejects_only_that_organization(self) -> None:
         store = self._store(max_queued_per_org=2)
@@ -642,7 +671,7 @@ class TestJobStoreLimits:
 
         store._evict_overflow_results()
 
-        assert store.counts()["stored"] == 2
+        assert store.counts()["results_pending_claim"] == 2
         assert store.get(second).status == "done"
         assert store.get(third).status == "done"
 

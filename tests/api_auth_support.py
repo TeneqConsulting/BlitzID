@@ -249,4 +249,8 @@ def _finish_job(client: TestClient, job_id: str) -> None:
     store = client.app.state.store
     claimed = store.claim()
     assert claimed is not None and claimed.job_id == job_id
-    store.write_result(claimed.job_id, claimed.token, {"state": "done", "face": {}})
+    store.write_result(
+        claimed.job_id,
+        claimed.token,
+        {"state": "done", "face": {"status": "ok", "faces": []}},
+    )

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BlitzID API",
-    "description": "Analyze identity documents and faces.\n\n## Quickstart\n\nCreate an API key in the [dashboard](/dashboard), then follow the\n[hosted quickstart](https://github.com/TeneqConsulting/BlitzID/blob/HEAD/docs/integration.md#hosted-quickstart).\n\nSubmit an image or PDF to `POST /v1/analyze` and poll the returned `status_url`.\nSave the first `done` or `failed` response; later reads return `410`.\n`POST /v1/verify` is a separate endpoint for 1:1 face comparison.\n\n## Authentication\n\nHosted requests use `Authorization: Bearer <api key>`. Jobs are scoped to the\nkey's organization. Self-hosted deployments do not require a key by default.\n\n## Errors\n\nEvery error response uses one envelope: `{\"error\": {\"code\", \"message\"}}`.\n`400` bad upload or unavailable engine \u00b7 `401` invalid key \u00b7 `403` no active\nplan \u00b7 `404` unknown job id \u00b7 `410` result claimed or expired \u00b7 `413` upload\ntoo large \u00b7 `415` PDF on an image-only route \u00b7 `422` invalid field or no\nusable face \u00b7 `429 rate_limited` or `429 auth_rate_limited` check the key if\napplicable and honor `Retry-After` \u00b7 `429 quota_exceeded` wait for the budget\nreset or upgrade \u00b7 `503` temporarily unavailable (retry with backoff and\nhonor `Retry-After` when present).\n\n",
+    "description": "Analyze identity documents and faces.\n\n## Quickstart\n\nCreate an API key in the [dashboard](/dashboard), then submit an image\nor PDF to `POST /v1/analyze` and poll the returned `status_path`.\nFinished results stay readable for a short grace window so retries are\nidempotent; after the grace window later reads return `410`.\n`POST /v1/verify` is a separate endpoint for 1:1 face comparison.\n\n## Authentication\n\nHosted requests use `Authorization: Bearer <api key>`. Jobs are scoped to the\nkey's organization. Self-hosted deployments do not require a key by default.\n\n## Errors\n\nEvery error response uses one envelope: `{\"error\": {\"code\", \"message\",\n\"details\"}}` \u2014 `details` is optional machine-readable context. `400` bad\nupload or unavailable engine \u00b7 `401` invalid key \u00b7 `403` no active plan \u00b7\n`404` unknown job id \u00b7 `410` result expired after its read grace window \u00b7\n`413` upload too large \u00b7 `415` PDF on an image-only route \u00b7 `422` invalid\nfield or no usable face \u00b7 `429 rate_limited` or `429 auth_rate_limited` check\nthe key if applicable and honor `Retry-After` \u00b7 `429 quota_exceeded` wait for\nthe budget reset or upgrade \u00b7 `503` temporarily unavailable (retry with\nbackoff and honor `Retry-After` when present).\n\n",
     "contact": {
       "name": "BlitzID",
       "url": "https://blitzid.io/",
@@ -12,7 +12,7 @@
       "name": "MIT",
       "url": "https://github.com/TeneqConsulting/BlitzID/blob/HEAD/LICENSE"
     },
-    "version": "0.8.1"
+    "version": "0.9.0"
   },
   "servers": [
     {
@@ -31,26 +31,8 @@
           "Jobs"
         ],
         "summary": "Submit an analysis job",
-        "description": "Upload one image or PDF and request one or more analysis types. The job is queued; poll `status_url` until `status` is `done` or `failed`. A finished result is claim-once, so a second read returns `410`. With API-key auth the job binds to the key's organization and is readable only with a key from that organization.\n\nAnalysis types: `face`, `attributes`, `antispoof`, `ocr`, `mrz`, `barcode`, `structured`, `consistency`, `forensics`.",
+        "description": "Upload one image or PDF and request one or more analysis types. The job is queued; poll the absolute `Location` header or join `status_path` to the API origin until `status` is `done` or `failed`. Finished results stay readable for a short grace window so retries are idempotent; after that window later reads return `410`. With API-key auth the job binds to the key's organization and is readable only with a key from that organization.\n\nAnalysis types: `face`, `attributes`, `antispoof`, `ocr`, `mrz`, `barcode`, `structured`, `consistency`, `forensics`.",
         "operationId": "submit_job_v1_analyze_post",
-        "parameters": [
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
-            }
-          }
-        ],
         "responses": {
           "202": {
             "description": "Successful Response",
@@ -100,14 +82,16 @@
               }
             }
           },
-          "400": {
-            "description": "Rejected upload (undecodable or out of bounds) or an unavailable analysis engine."
-          },
-          "413": {
-            "description": "Upload exceeds the configured size cap."
-          },
-          "422": {
-            "description": "Missing, unknown, or malformed analysis type.",
+          "503": {
+            "description": "Job queue full or job store unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -116,13 +100,52 @@
               }
             }
           },
-          "503": {
-            "description": "Job queue full or job store unavailable.",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds to wait before retrying.",
+          "400": {
+            "description": "Rejected upload (undecodable or out of bounds) or an unavailable analysis engine.",
+            "content": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Upload exceeds the configured size cap.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Missing, unknown, or malformed request field.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request body timeout.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -151,7 +174,7 @@
           "Jobs"
         ],
         "summary": "Get a job result",
-        "description": "Returns `queued` or `running` while the job is pending. A finished job is claim-once: the first read returns its result with `status: done` (or `failed`), and later reads return `410`; unknown ids return `404`. With API-key auth, a job owned by another organization reads as `404` without claiming its result.",
+        "description": "Returns `queued` or `running` while the job is pending. A finished job returns `status: done` (or `failed`); the result stays readable for a short grace window so retries are idempotent, then expires and returns `410`. Unknown ids return `404`. With API-key auth, a job owned by another organization reads as `404` without consuming its result.",
         "operationId": "get_job_v1_jobs__job_id__get",
         "parameters": [
           {
@@ -164,27 +187,11 @@
               "title": "Job Id"
             },
             "description": "Job id returned by `POST /v1/analyze`."
-          },
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
-            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Pending status, the claimed result, or a failure.",
+            "description": "Pending status, the result, or a failure.",
             "content": {
               "application/json": {
                 "schema": {
@@ -231,14 +238,56 @@
               }
             }
           },
+          "503": {
+            "description": "Job store unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "Unknown job id, or a job owned by another organization."
+            "description": "Unknown job id, or a job owned by another organization.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           },
           "410": {
-            "description": "Result already claimed or expired."
+            "description": "Result expired after its read grace window.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -263,24 +312,6 @@
         "summary": "Crop a document capture",
         "description": "Run capture QC and return the canonical perspective crop, the detected quad, and per-check verdicts.",
         "operationId": "crop_document_v1_crop_post",
-        "parameters": [
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -330,17 +361,16 @@
               }
             }
           },
-          "400": {
-            "description": "Undecodable or out-of-bounds image."
-          },
-          "413": {
-            "description": "Upload exceeds the configured size cap."
-          },
-          "415": {
-            "description": "PDF upload; this endpoint accepts images only."
-          },
-          "422": {
-            "description": "Unknown `side` value.",
+          "503": {
+            "description": "Document crop fallback model or auth store unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -349,8 +379,65 @@
               }
             }
           },
-          "503": {
-            "description": "Document crop fallback model unavailable."
+          "400": {
+            "description": "Undecodable image or malformed multipart.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Upload exceeds the configured size cap.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "PDF upload; this endpoint accepts images only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unknown `side` or invalid boolean option.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request body timeout.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -378,24 +465,6 @@
         "summary": "Compare two faces",
         "description": "Detect one face in each image and compare them 1:1. Optionally pin a face with `x,y,w,h` and override the decision threshold.",
         "operationId": "verify_faces_v1_verify_post",
-        "parameters": [
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -445,17 +514,76 @@
               }
             }
           },
+          "503": {
+            "description": "Face model or auth store unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "400": {
-            "description": "Face verification engine unavailable."
+            "description": "Undecodable image or unavailable face engine.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           },
           "413": {
-            "description": "An upload exceeds the configured size cap."
+            "description": "An upload exceeds the configured size cap.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           },
           "415": {
-            "description": "PDF upload; this endpoint accepts images only."
+            "description": "PDF upload; this endpoint accepts images only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           },
           "422": {
             "description": "Invalid threshold or bbox, or no usable face in an image.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "Request body timeout.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -490,24 +618,6 @@
         "summary": "Issue a liveness challenge",
         "description": "Issue a one-use, short-lived random action for the client to perform while capturing the three frames.",
         "operationId": "issue_liveness_challenge_v1_liveness_challenge_post",
-        "parameters": [
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -558,7 +668,7 @@
             }
           },
           "503": {
-            "description": "Challenge store unavailable (retry after `Retry-After`).",
+            "description": "Challenge or auth store unavailable (retry after `Retry-After`).",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before retrying.",
@@ -566,10 +676,17 @@
                   "type": "string"
                 }
               }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "500": {
+            "description": "Internal server error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -592,26 +709,8 @@
           "Liveness"
         ],
         "summary": "Check a liveness session",
-        "description": "Consume the challenge and verify the requested action across three frames. Challenges are one-use: an unknown, expired, or replayed id returns `410`.",
+        "description": "Consume the challenge and verify the requested action from the first and last frames; the middle frame is geometry-validated only. Frames are validated and faces picked before the challenge is consumed, so upload/no-face errors do not burn it. Challenges are one-use: an unknown, expired, or replayed id returns `410`.",
         "operationId": "check_liveness_v1_liveness_session_post",
-        "parameters": [
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -661,17 +760,63 @@
               }
             }
           },
+          "503": {
+            "description": "Challenge, model, or auth store unavailable (retry after `Retry-After`).",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "400": {
-            "description": "Face engine unavailable."
+            "description": "Face engine unavailable or malformed multipart.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           },
           "410": {
-            "description": "Challenge unknown, expired, or already used."
+            "description": "Challenge unknown, expired, or already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           },
           "413": {
-            "description": "A frame exceeds the configured size cap."
+            "description": "A frame exceeds the configured size cap.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           },
           "415": {
-            "description": "PDF upload; this endpoint accepts images only."
+            "description": "PDF upload; this endpoint accepts images only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           },
           "422": {
             "description": "No usable face in a frame.",
@@ -683,13 +828,22 @@
               }
             }
           },
-          "503": {
-            "description": "Challenge store unavailable (retry after `Retry-After`).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds to wait before retrying.",
+          "408": {
+            "description": "Request body timeout.",
+            "content": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -718,26 +872,8 @@
           "Health"
         ],
         "summary": "Service health",
-        "description": "Report engine, Redis, and job availability for orchestration. Returns ``503`` when the job store is unreachable (the service cannot accept or process jobs, so the container is unhealthy), or when an engine listed in ``BLITZID_API_HEALTH_REQUIRE_ENGINES`` is unavailable. Otherwise a missing engine stays ``200`` with its ``models`` flag false \u2014 submitting that analysis yields a precise ``400``.\n\nWith hosted key auth enabled, anonymous callers receive only `status` and `version` \u2014 engine flags, job counts, revision, and backend readiness are visible to a valid API key only (quota- and rate-free) or when auth is disabled (self-hosted).",
+        "description": "Report engine, Redis, and job availability for orchestration. Returns ``503`` when the job store is unreachable (the service cannot accept or process jobs, so the container is unhealthy), when hosted auth is not ready, or when an engine listed in ``BLITZID_API_HEALTH_REQUIRE_ENGINES`` is unavailable. Otherwise a missing engine stays ``200`` with its ``models`` flag false \u2014 submitting that analysis yields a precise ``400`` with code `engine_unavailable`.\n\nWith hosted key auth enabled, anonymous callers receive only `status` and `version` \u2014 engine flags, job counts, revision, and backend readiness are visible to a valid API key only (quota- and rate-free) or when auth is disabled (self-hosted).",
         "operationId": "health_v1_health_get",
-        "parameters": [
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -750,7 +886,7 @@
             }
           },
           "503": {
-            "description": "Job store unreachable; the service cannot accept or process jobs.",
+            "description": "Job store unreachable, hosted auth not ready, or a required engine missing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -759,8 +895,8 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "500": {
+            "description": "Internal server error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -777,6 +913,11 @@
     "schemas": {
       "AntiSpoofItem": {
         "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index",
+            "description": "Face index matching the `face` section."
+          },
           "bbox": {
             "items": {
               "type": "integer"
@@ -794,36 +935,26 @@
             "type": "number",
             "title": "Live Score",
             "description": "Score of the real/live class, in [0, 1]."
-          },
-          "spoof_score": {
-            "type": "number",
-            "title": "Spoof Score",
-            "description": "Score of the spoof class (printed photo or screen replay), in [0, 1]."
           }
         },
         "type": "object",
         "required": [
+          "index",
           "bbox",
           "confidence",
-          "live_score",
-          "spoof_score"
+          "live_score"
         ],
         "title": "AntiSpoofItem",
-        "description": "Spoof scores for one face."
+        "description": "Liveness score for one face."
       },
       "AntiSpoofSection": {
         "properties": {
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error",
-            "description": "Set when this analysis failed; the job still completes and other sections still return."
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "description": "Section completed.",
+            "default": "ok"
           },
           "processing_time_ms": {
             "anyOf": [
@@ -855,17 +986,12 @@
       },
       "AttributesSection": {
         "properties": {
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error",
-            "description": "Set when this analysis failed; the job still completes and other sections still return."
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "description": "Section completed.",
+            "default": "ok"
           },
           "processing_time_ms": {
             "anyOf": [
@@ -893,14 +1019,22 @@
           "faces"
         ],
         "title": "AttributesSection",
-        "description": "Age and gender predictions (`attributes`)."
+        "description": "Age and sex predictions (`attributes`)."
       },
       "BarcodeComparison": {
         "properties": {
           "field": {
             "type": "string",
+            "enum": [
+              "date_of_birth",
+              "date_of_expiry",
+              "surname",
+              "given_names",
+              "sex",
+              "license_number"
+            ],
             "title": "Field",
-            "description": "Compared field, e.g. `date_of_birth`."
+            "description": "Compared barcode field name."
           },
           "verdict": {
             "type": "string",
@@ -949,7 +1083,7 @@
             "title": "Printed Confidence",
             "description": "Extraction confidence for the printed value."
           },
-          "mrz_value": {
+          "code_value": {
             "anyOf": [
               {
                 "type": "string"
@@ -958,8 +1092,8 @@
                 "type": "null"
               }
             ],
-            "title": "Mrz Value",
-            "description": "The code strip's value for the same field, when present."
+            "title": "Code Value",
+            "description": "The code strip's value for the same field, when present (dates normalized to ISO 8601)."
           }
         },
         "type": "object",
@@ -973,15 +1107,55 @@
         "title": "BarcodeComparison",
         "description": "One field compared between the PDF417/AAMVA barcode and printed text."
       },
+      "BarcodeHeight": {
+        "properties": {
+          "value": {
+            "type": "integer",
+            "title": "Value",
+            "description": "Height in whole units."
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "in",
+              "cm"
+            ],
+            "title": "Unit",
+            "description": "Height unit."
+          }
+        },
+        "type": "object",
+        "required": [
+          "value",
+          "unit"
+        ],
+        "title": "BarcodeHeight",
+        "description": "Driver height from the AAMVA DAU element."
+      },
       "BarcodeRecord": {
         "properties": {
-          "jurisdiction": {
+          "issuer_id": {
             "type": "string",
-            "title": "Jurisdiction",
-            "description": "Issuing jurisdiction's identification number."
+            "title": "Issuer Id",
+            "description": "Issuing jurisdiction's 6-digit AAMVA issuer identification number (IIN)."
           },
           "aamva_version": {
             "type": "string",
+            "enum": [
+              "02",
+              "03",
+              "04",
+              "05",
+              "06",
+              "07",
+              "08",
+              "09",
+              "10",
+              "11",
+              "12",
+              "13",
+              "14"
+            ],
             "title": "Aamva Version",
             "description": "AAMVA version, `02` through `14`."
           },
@@ -1001,9 +1175,16 @@
             "description": "Given name (DAC)."
           },
           "middle_name": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Middle Name",
-            "description": "Middle name(s); empty when absent."
+            "description": "Middle name(s), or null when absent."
           },
           "birth_date": {
             "type": "string",
@@ -1022,6 +1203,11 @@
           },
           "sex": {
             "type": "string",
+            "enum": [
+              "M",
+              "F",
+              "X"
+            ],
             "title": "Sex",
             "description": "`M`, `F`, or `X`."
           },
@@ -1033,39 +1219,18 @@
           "height": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/BarcodeHeight"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Height",
-            "description": "Height with unit, e.g. `069 in`."
-          },
-          "extra_tags": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object",
-            "title": "Extra Tags",
-            "description": "Raw values of every un-mapped AAMVA element."
-          },
-          "symbology": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Symbology",
-            "description": "Decoded symbology, e.g. `PDF417`."
+            "description": "Parsed driver height, or null."
           }
         },
         "type": "object",
         "required": [
-          "jurisdiction",
+          "issuer_id",
           "aamva_version",
           "jurisdiction_version",
           "family_name",
@@ -1076,26 +1241,19 @@
           "expiry_date",
           "sex",
           "license_number",
-          "height",
-          "extra_tags",
-          "symbology"
+          "height"
         ],
         "title": "BarcodeRecord",
         "description": "Parsed AAMVA PDF417 driver's-license record."
       },
       "BarcodeSection": {
         "properties": {
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error",
-            "description": "Set when this analysis failed; the job still completes and other sections still return."
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "description": "Section completed.",
+            "default": "ok"
           },
           "processing_time_ms": {
             "anyOf": [
@@ -1130,12 +1288,17 @@
           },
           "action": {
             "type": "string",
+            "enum": [
+              "turn_head",
+              "smile",
+              "move_closer"
+            ],
             "title": "Action",
             "description": "Randomized action the user must perform."
           },
-          "expires_in": {
-            "type": "number",
-            "title": "Expires In",
+          "expires_in_seconds": {
+            "type": "integer",
+            "title": "Expires In Seconds",
             "description": "Seconds until the challenge expires."
           }
         },
@@ -1143,13 +1306,18 @@
         "required": [
           "challenge_id",
           "action",
-          "expires_in"
+          "expires_in_seconds"
         ],
         "title": "ChallengeResponse",
         "description": "200 response for POST /liveness/challenge."
       },
       "ComparedFace": {
         "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index",
+            "description": "Zero-based index in the detector's face list."
+          },
           "bbox": {
             "items": {
               "type": "integer"
@@ -1164,9 +1332,16 @@
             "description": "Detector confidence for this face."
           },
           "crop_base64": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Crop Base64",
-            "description": "JPEG face crop, base64-encoded."
+            "description": "Base64 JPEG face crop when requested."
           },
           "alternatives": {
             "items": {
@@ -1179,9 +1354,9 @@
         },
         "type": "object",
         "required": [
+          "index",
           "bbox",
           "confidence",
-          "crop_base64",
           "alternatives"
         ],
         "title": "ComparedFace",
@@ -1189,17 +1364,12 @@
       },
       "ConsistencySection": {
         "properties": {
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error",
-            "description": "Set when this analysis failed; the job still completes and other sections still return."
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "description": "Section completed.",
+            "default": "ok"
           },
           "processing_time_ms": {
             "anyOf": [
@@ -1219,7 +1389,7 @@
             },
             "type": "array",
             "title": "Comparisons",
-            "description": "One row per field compared between printed text and the code strip."
+            "description": "One row per field compared between printed text and the code strip; empty when there is no MRZ or every row is unavailable."
           },
           "photo_comparisons": {
             "items": {
@@ -1227,7 +1397,7 @@
             },
             "type": "array",
             "title": "Photo Comparisons",
-            "description": "Photo-vs-document rows (age, sex)."
+            "description": "Photo-vs-document rows (age, sex); empty when no photo attributes were supplied or every row is unavailable."
           },
           "barcode_comparisons": {
             "items": {
@@ -1235,22 +1405,72 @@
             },
             "type": "array",
             "title": "Barcode Comparisons",
-            "description": "Barcode-vs-printed rows when a PDF417/AAMVA record exists. The MRZ value is included when available, but does not affect the verdict."
+            "description": "Barcode-vs-printed rows when a PDF417/AAMVA record exists; empty when there is no barcode or every row is unavailable. The code strip's value is included when available, but does not affect the verdict."
           },
           "consistent": {
             "type": "boolean",
             "title": "Consistent",
-            "description": "False when any row is a mismatch or no usable evidence exists."
+            "description": "True when a document-copy comparison succeeded without any mismatch and no photo row mismatched."
+          },
+          "document_consistent": {
+            "type": "boolean",
+            "title": "Document Consistent",
+            "description": "True when document-copy rows have evidence and no mismatch."
+          },
+          "photo_consistent": {
+            "type": "boolean",
+            "title": "Photo Consistent",
+            "description": "True when no photo comparison row mismatched."
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ConsistencySummary",
+            "description": "Verdict counts."
           }
         },
         "type": "object",
         "required": [
           "comparisons",
           "photo_comparisons",
-          "consistent"
+          "consistent",
+          "document_consistent",
+          "photo_consistent",
+          "summary"
         ],
         "title": "ConsistencySection",
         "description": "Cross-check of printed fields, code strip, barcode, and portrait."
+      },
+      "ConsistencySummary": {
+        "properties": {
+          "matched": {
+            "type": "integer",
+            "title": "Matched",
+            "description": "Rows that matched."
+          },
+          "partial": {
+            "type": "integer",
+            "title": "Partial",
+            "description": "Rows that partially matched."
+          },
+          "mismatched": {
+            "type": "integer",
+            "title": "Mismatched",
+            "description": "Rows that mismatched."
+          },
+          "unavailable": {
+            "type": "integer",
+            "title": "Unavailable",
+            "description": "Rows with no usable comparison."
+          }
+        },
+        "type": "object",
+        "required": [
+          "matched",
+          "partial",
+          "mismatched",
+          "unavailable"
+        ],
+        "title": "ConsistencySummary",
+        "description": "Verdict counts across all consistency rows."
       },
       "CopyMoveSignal": {
         "properties": {
@@ -1288,6 +1508,75 @@
         "title": "CopyMoveSignal",
         "description": "Copy-move evidence from spatially separated SIFT matches."
       },
+      "CropCheck": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "warn",
+              "fail",
+              "n/a"
+            ],
+            "title": "Status",
+            "description": "Check outcome."
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value",
+            "description": "Measured value, when numeric."
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold",
+            "description": "Pass threshold used, when numeric."
+          },
+          "found": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Found",
+            "description": "Face presence result for `face_present`."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "What to fix when `status` is `warn` or `fail`; null otherwise."
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "CropCheck",
+        "description": "One capture quality check with its measured value and threshold."
+      },
       "CropResponse": {
         "properties": {
           "quad": {
@@ -1308,48 +1597,20 @@
             "title": "Quad",
             "description": "Detected document corners as `[x, y]` pairs in source pixels."
           },
-          "crop_base64": {
+          "crop": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/CropResult"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Crop Base64",
-            "description": "Perspective-corrected JPEG crop, base64-encoded."
-          },
-          "width": {
-            "type": "integer",
-            "title": "Width",
-            "description": "Crop width in pixels."
-          },
-          "height": {
-            "type": "integer",
-            "title": "Height",
-            "description": "Crop height in pixels."
-          },
-          "side": {
-            "type": "string",
-            "title": "Side",
-            "description": "Requested side: `front`, `back`, or `unknown`."
-          },
-          "face_found": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Face Found",
-            "description": "Whether a face was detected on the document."
+            "description": "Perspective-corrected JPEG crop; null when no document was found."
           },
           "checks": {
             "additionalProperties": {
-              "type": "string"
+              "$ref": "#/components/schemas/CropCheck"
             },
             "type": "object",
             "title": "Checks",
@@ -1357,23 +1618,63 @@
           },
           "verdict": {
             "type": "string",
+            "enum": [
+              "pass",
+              "warn",
+              "reject"
+            ],
             "title": "Verdict",
             "description": "Overall capture QC verdict."
+          },
+          "processing_time_ms": {
+            "type": "number",
+            "title": "Processing Time Ms",
+            "description": "Wall-clock request processing time."
           }
         },
         "type": "object",
         "required": [
           "quad",
-          "crop_base64",
-          "width",
-          "height",
-          "side",
-          "face_found",
           "checks",
-          "verdict"
+          "verdict",
+          "processing_time_ms"
         ],
         "title": "CropResponse",
         "description": "200 response for POST /crop \u2014 QC verdict plus canonical crop."
+      },
+      "CropResult": {
+        "properties": {
+          "width": {
+            "type": "integer",
+            "title": "Width",
+            "description": "Encoded crop width in pixels."
+          },
+          "height": {
+            "type": "integer",
+            "title": "Height",
+            "description": "Encoded crop height in pixels."
+          },
+          "mime": {
+            "type": "string",
+            "const": "image/jpeg",
+            "title": "Mime",
+            "description": "Crop MIME type."
+          },
+          "base64": {
+            "type": "string",
+            "title": "Base64",
+            "description": "Base64-encoded JPEG crop."
+          }
+        },
+        "type": "object",
+        "required": [
+          "width",
+          "height",
+          "mime",
+          "base64"
+        ],
+        "title": "CropResult",
+        "description": "Perspective-corrected crop and the exact dimensions of the encoded JPEG."
       },
       "ElaSignal": {
         "properties": {
@@ -1416,6 +1717,19 @@
             "type": "string",
             "title": "Message",
             "description": "Human-readable error message."
+          },
+          "details": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details",
+            "description": "Optional machine-readable error context."
           }
         },
         "type": "object",
@@ -1442,6 +1756,11 @@
       },
       "FaceAttributeItem": {
         "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index",
+            "description": "Face index matching the `face` section."
+          },
           "bbox": {
             "items": {
               "type": "integer"
@@ -1463,12 +1782,17 @@
               "20-29"
             ]
           },
-          "gender": {
+          "sex": {
             "type": "string",
-            "title": "Gender",
-            "description": "`Male` or `Female`.",
+            "enum": [
+              "M",
+              "F",
+              "X"
+            ],
+            "title": "Sex",
+            "description": "Predicted sex: `M`, `F`, or `X`.",
             "examples": [
-              "Female"
+              "F"
             ]
           },
           "age_confidence": {
@@ -1479,15 +1803,16 @@
           "gender_confidence": {
             "type": "number",
             "title": "Gender Confidence",
-            "description": "Softmax score of the predicted gender."
+            "description": "Softmax score of the predicted sex."
           }
         },
         "type": "object",
         "required": [
+          "index",
           "bbox",
           "confidence",
           "age",
-          "gender",
+          "sex",
           "age_confidence",
           "gender_confidence"
         ],
@@ -1496,6 +1821,11 @@
       },
       "FaceItem": {
         "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index",
+            "description": "Detector-order face index for joining sections."
+          },
           "bbox": {
             "items": {
               "type": "integer"
@@ -1521,23 +1851,35 @@
             "description": "Five landmark points as `[x, y]` pairs (subpixel coordinates)."
           },
           "crop_base64": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Crop Base64",
-            "description": "JPEG face crop, base64-encoded."
+            "description": "Base64 JPEG face crop when requested."
           }
         },
         "type": "object",
         "required": [
+          "index",
           "bbox",
           "confidence",
-          "landmarks",
-          "crop_base64"
+          "landmarks"
         ],
         "title": "FaceItem",
         "description": "One detected face."
       },
       "FaceRef": {
         "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index",
+            "description": "Zero-based index in the detector's face list."
+          },
           "bbox": {
             "items": {
               "type": "integer"
@@ -1550,19 +1892,8 @@
             "type": "number",
             "title": "Confidence",
             "description": "Detector confidence for this face."
-          }
-        },
-        "type": "object",
-        "required": [
-          "bbox",
-          "confidence"
-        ],
-        "title": "FaceRef",
-        "description": "A detected face's location and score (e.g. an unpicked candidate)."
-      },
-      "FaceSection": {
-        "properties": {
-          "error": {
+          },
+          "crop_base64": {
             "anyOf": [
               {
                 "type": "string"
@@ -1571,8 +1902,27 @@
                 "type": "null"
               }
             ],
-            "title": "Error",
-            "description": "Set when this analysis failed; the job still completes and other sections still return."
+            "title": "Crop Base64",
+            "description": "Base64 JPEG face crop when requested."
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "bbox",
+          "confidence"
+        ],
+        "title": "FaceRef",
+        "description": "A detected face's location and score (e.g. an unpicked candidate)."
+      },
+      "FaceSection": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "description": "Section completed.",
+            "default": "ok"
           },
           "processing_time_ms": {
             "anyOf": [
@@ -1606,8 +1956,16 @@
         "properties": {
           "field": {
             "type": "string",
+            "enum": [
+              "document_number",
+              "date_of_birth",
+              "date_of_expiry",
+              "surname",
+              "given_names",
+              "sex"
+            ],
             "title": "Field",
-            "description": "Compared field, e.g. `date_of_birth`."
+            "description": "Compared field name."
           },
           "verdict": {
             "type": "string",
@@ -1620,7 +1978,7 @@
             "title": "Verdict",
             "description": "Agreement verdict."
           },
-          "mrz_value": {
+          "code_value": {
             "anyOf": [
               {
                 "type": "string"
@@ -1629,8 +1987,8 @@
                 "type": "null"
               }
             ],
-            "title": "Mrz Value",
-            "description": "The code strip's value."
+            "title": "Code Value",
+            "description": "The code strip's value (dates normalized to ISO 8601)."
           },
           "printed_value": {
             "anyOf": [
@@ -1642,7 +2000,7 @@
               }
             ],
             "title": "Printed Value",
-            "description": "The printed side's value."
+            "description": "The printed side's value (ISO dates)."
           },
           "printed_confidence": {
             "anyOf": [
@@ -1661,7 +2019,7 @@
         "required": [
           "field",
           "verdict",
-          "mrz_value",
+          "code_value",
           "printed_value",
           "printed_confidence"
         ],
@@ -1673,7 +2031,19 @@
           "format": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "enum": [
+                  "JPEG",
+                  "PNG",
+                  "WEBP",
+                  "BMP",
+                  "TIFF",
+                  "GIF",
+                  "MPO",
+                  "ICO",
+                  "PPM",
+                  "JPEG2000"
+                ]
               },
               {
                 "type": "null"
@@ -1703,11 +2073,6 @@
             "type": "boolean",
             "title": "Editing Software",
             "description": "Whether the Software tag names a known image editor."
-          },
-          "flagged": {
-            "type": "boolean",
-            "title": "Flagged",
-            "description": "Whether the metadata signal is flagged."
           }
         },
         "type": "object",
@@ -1715,25 +2080,19 @@
           "format",
           "software",
           "has_exif",
-          "editing_software",
-          "flagged"
+          "editing_software"
         ],
         "title": "ForensicsMetadata",
         "description": "Encoded-file metadata hints."
       },
       "ForensicsSection": {
         "properties": {
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error",
-            "description": "Set when this analysis failed; the job still completes and other sections still return."
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "description": "Section completed.",
+            "default": "ok"
           },
           "processing_time_ms": {
             "anyOf": [
@@ -1757,25 +2116,10 @@
             "title": "Height",
             "description": "Original image height in pixels."
           },
-          "analyzed_width": {
-            "type": "integer",
-            "title": "Analyzed Width",
-            "description": "Working-copy width in pixels."
-          },
-          "analyzed_height": {
-            "type": "integer",
-            "title": "Analyzed Height",
-            "description": "Working-copy height in pixels."
-          },
           "flagged": {
             "type": "boolean",
             "title": "Flagged",
             "description": "True when any individual signal is flagged."
-          },
-          "advisory": {
-            "type": "string",
-            "title": "Advisory",
-            "description": "Fixed advisory note; signals are not proof of forgery."
           },
           "copy_move": {
             "$ref": "#/components/schemas/CopyMoveSignal",
@@ -1790,17 +2134,22 @@
             "description": "JPEG block-grid signal."
           },
           "metadata": {
-            "$ref": "#/components/schemas/ForensicsMetadata"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForensicsMetadata"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Encoded-file metadata hints; null when no source was inspected."
           }
         },
         "type": "object",
         "required": [
           "width",
           "height",
-          "analyzed_width",
-          "analyzed_height",
           "flagged",
-          "advisory",
           "copy_move",
           "ela",
           "jpeg_grid",
@@ -1813,6 +2162,10 @@
         "properties": {
           "status": {
             "type": "string",
+            "enum": [
+              "ok",
+              "degraded"
+            ],
             "title": "Status",
             "description": "`ok`, or `degraded` when Redis is unreachable, hosted auth is not ready, or a required engine is missing."
           },
@@ -1846,7 +2199,7 @@
               }
             ],
             "title": "Models",
-            "description": "Per-analysis engine availability, or null when hidden."
+            "description": "Per-capability availability keyed by analysis type plus `verify` and `crop`, or null when hidden."
           },
           "redis": {
             "anyOf": [
@@ -1873,19 +2226,24 @@
               }
             ],
             "title": "Jobs",
-            "description": "Job counts by state, or null when hidden."
+            "description": "Queue counts (`queued`, `running`, `results_pending_claim`), null when hidden or when Redis is unreachable."
           },
           "auth": {
             "anyOf": [
               {
-                "type": "boolean"
+                "type": "string",
+                "enum": [
+                  "ready",
+                  "unavailable",
+                  "disabled"
+                ]
               },
               {
                 "type": "null"
               }
             ],
             "title": "Auth",
-            "description": "Whether hosted key auth is ready; null when auth is disabled (self-hosted) or the details are hidden from this caller."
+            "description": "Hosted key-auth state (`ready`, `unavailable`, or `disabled`); omitted when the details are hidden from this caller."
           }
         },
         "type": "object",
@@ -1894,7 +2252,7 @@
           "version"
         ],
         "title": "HealthResponse",
-        "description": "Health response with package/build identity and engine/Redis/job state.\n\n``revision``, ``models``, ``redis``, ``jobs``, and ``auth`` are\nNone for anonymous callers when hosted key auth is enabled \u2014 the\ndetails are visible to a valid key or in auth-disabled\n(self-hosted) deployments only."
+        "description": "Health response with package/build identity and engine/Redis/job state.\n\nAnonymous callers on the hosted API see only ``status`` and ``version``;\nthe remaining fields are omitted. Detailed callers get ``revision``\n(null when unset), ``models``, ``redis``, ``jobs``, and ``auth``."
       },
       "JobCreated": {
         "properties": {
@@ -1906,29 +2264,85 @@
               "0f8b9d2c4e6a4b1f9c3d5e7a8b0c1d2e"
             ]
           },
-          "status": {
+          "status_path": {
             "type": "string",
-            "const": "queued",
-            "title": "Status",
-            "description": "Always `queued`; poll `status_url` for the result."
-          },
-          "status_url": {
-            "type": "string",
-            "title": "Status Url",
-            "description": "Path to poll for status and result.",
+            "title": "Status Path",
+            "description": "Path to poll for status and result, relative to the API origin (the response also carries an absolute `Location` header).",
             "examples": [
               "/v1/jobs/0f8b9d2c4e6a4b1f9c3d5e7a8b0c1d2e"
             ]
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In",
+            "description": "Upper bound in seconds before the queued payload or finished result expires."
+          },
+          "poll_after_ms": {
+            "type": "integer",
+            "title": "Poll After Ms",
+            "description": "Recommended delay before the first status poll, in milliseconds."
           }
         },
         "type": "object",
         "required": [
           "job_id",
-          "status",
-          "status_url"
+          "status_path",
+          "expires_in",
+          "poll_after_ms"
         ],
         "title": "JobCreated",
         "description": "202 response for POST /analyze."
+      },
+      "JobInput": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "image",
+              "pdf"
+            ],
+            "title": "Kind",
+            "description": "Upload kind."
+          },
+          "types": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "face",
+                "attributes",
+                "antispoof",
+                "ocr",
+                "mrz",
+                "barcode",
+                "structured",
+                "consistency",
+                "forensics"
+              ]
+            },
+            "type": "array",
+            "title": "Types",
+            "description": "Requested analysis types in order."
+          },
+          "page_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Count",
+            "description": "PDF page count; null for image uploads or when a PDF could not be processed to the end."
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "types"
+        ],
+        "title": "JobInput",
+        "description": "What was submitted for this job."
       },
       "JobPage": {
         "properties": {
@@ -1938,9 +2352,13 @@
                 "$ref": "#/components/schemas/FaceSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Face"
           },
           "attributes": {
             "anyOf": [
@@ -1948,9 +2366,13 @@
                 "$ref": "#/components/schemas/AttributesSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Attributes"
           },
           "antispoof": {
             "anyOf": [
@@ -1958,9 +2380,13 @@
                 "$ref": "#/components/schemas/AntiSpoofSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Antispoof"
           },
           "ocr": {
             "anyOf": [
@@ -1968,9 +2394,13 @@
                 "$ref": "#/components/schemas/OCRSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Ocr"
           },
           "mrz": {
             "anyOf": [
@@ -1978,9 +2408,13 @@
                 "$ref": "#/components/schemas/MRZSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Mrz"
           },
           "barcode": {
             "anyOf": [
@@ -1988,9 +2422,13 @@
                 "$ref": "#/components/schemas/BarcodeSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Barcode"
           },
           "structured": {
             "anyOf": [
@@ -1998,9 +2436,13 @@
                 "$ref": "#/components/schemas/StructuredSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Structured"
           },
           "consistency": {
             "anyOf": [
@@ -2008,9 +2450,13 @@
                 "$ref": "#/components/schemas/ConsistencySection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Consistency"
           },
           "forensics": {
             "anyOf": [
@@ -2018,9 +2464,13 @@
                 "$ref": "#/components/schemas/ForensicsSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Forensics"
           },
           "page": {
             "type": "integer",
@@ -2043,9 +2493,13 @@
                 "$ref": "#/components/schemas/FaceSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Face"
           },
           "attributes": {
             "anyOf": [
@@ -2053,9 +2507,13 @@
                 "$ref": "#/components/schemas/AttributesSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Attributes"
           },
           "antispoof": {
             "anyOf": [
@@ -2063,9 +2521,13 @@
                 "$ref": "#/components/schemas/AntiSpoofSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Antispoof"
           },
           "ocr": {
             "anyOf": [
@@ -2073,9 +2535,13 @@
                 "$ref": "#/components/schemas/OCRSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Ocr"
           },
           "mrz": {
             "anyOf": [
@@ -2083,9 +2549,13 @@
                 "$ref": "#/components/schemas/MRZSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Mrz"
           },
           "barcode": {
             "anyOf": [
@@ -2093,9 +2563,13 @@
                 "$ref": "#/components/schemas/BarcodeSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Barcode"
           },
           "structured": {
             "anyOf": [
@@ -2103,9 +2577,13 @@
                 "$ref": "#/components/schemas/StructuredSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Structured"
           },
           "consistency": {
             "anyOf": [
@@ -2113,9 +2591,13 @@
                 "$ref": "#/components/schemas/ConsistencySection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Consistency"
           },
           "forensics": {
             "anyOf": [
@@ -2123,9 +2605,13 @@
                 "$ref": "#/components/schemas/ForensicsSection"
               },
               {
+                "$ref": "#/components/schemas/SectionError"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Forensics"
           },
           "status": {
             "type": "string",
@@ -2141,14 +2627,60 @@
           "error": {
             "anyOf": [
               {
+                "$ref": "#/components/schemas/ErrorDetail"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Failure object when `status` is `failed`."
+          },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Submitted input kind, types, and page count."
+          },
+          "failed_page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Page",
+            "description": "1-based PDF page that failed, when partial pages are returned."
+          },
+          "expires_at": {
+            "anyOf": [
+              {
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Error",
-            "description": "Failure reason when `status` is `failed`."
+            "title": "Expires At",
+            "description": "ISO 8601 time when the stored result expires."
+          },
+          "processing_time_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Processing Time Ms",
+            "description": "Worker processing time for the job in milliseconds; null while queued or running."
           },
           "pages": {
             "anyOf": [
@@ -2177,27 +2709,37 @@
             "status": "queued"
           },
           {
+            "input": {
+              "kind": "image",
+              "types": [
+                "mrz"
+              ]
+            },
             "mrz": {
               "processing_time_ms": 12.4,
               "record": {
-                "birth_date": "740812",
+                "birth_date": "1974-08-12",
                 "document_code": "P<",
                 "document_number": "L898902C3",
-                "expiry_date": "120415",
+                "expiry_date": "2012-04-15",
                 "given_names": "ANNA MARIA",
                 "issuer": "UTO",
                 "mrz_type": "TD3",
-                "nationality": "UTOPIAN",
-                "optional_data1": "ZE184226B<<<<<10",
+                "nationality": "UTO",
+                "optional_data1": "ZE184226B",
                 "optional_data2": "",
                 "sex": "F",
                 "surname": "ERIKSSON"
-              }
+              },
+              "status": "ok"
             },
             "status": "done"
           },
           {
-            "error": "stored image bytes failed validation",
+            "error": {
+              "code": "stored_image_invalid",
+              "message": "stored image bytes failed validation"
+            },
             "status": "failed"
           }
         ]
@@ -2232,46 +2774,134 @@
         "title": "JpegGridSignal",
         "description": "JPEG 8x8 block-grid discontinuity score."
       },
+      "LivenessCheck": {
+        "properties": {
+          "metric": {
+            "type": "string",
+            "enum": [
+              "nose_shift",
+              "mouth_ratio_change",
+              "size_ratio"
+            ],
+            "title": "Metric",
+            "description": "Measurement used for the requested action."
+          },
+          "value": {
+            "type": "number",
+            "title": "Value",
+            "description": "Measured value."
+          },
+          "threshold": {
+            "type": "number",
+            "title": "Threshold",
+            "description": "Minimum value required to pass."
+          },
+          "passed": {
+            "type": "boolean",
+            "title": "Passed",
+            "description": "Whether `value >= threshold`."
+          }
+        },
+        "type": "object",
+        "required": [
+          "metric",
+          "value",
+          "threshold",
+          "passed"
+        ],
+        "title": "LivenessCheck",
+        "description": "The action-specific measurement and threshold that decided liveness."
+      },
+      "LivenessFrameEvidence": {
+        "properties": {
+          "frame": {
+            "type": "integer",
+            "title": "Frame",
+            "description": "1-based frame number."
+          },
+          "bbox": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Bbox",
+            "description": "`[x, y, w, h]` face box in source pixels."
+          },
+          "confidence": {
+            "type": "number",
+            "title": "Confidence",
+            "description": "Detector confidence for this face."
+          }
+        },
+        "type": "object",
+        "required": [
+          "frame",
+          "bbox",
+          "confidence"
+        ],
+        "title": "LivenessFrameEvidence",
+        "description": "Per-frame face evidence for one liveness session."
+      },
       "LivenessResponse": {
         "properties": {
           "live": {
             "type": "boolean",
             "title": "Live",
-            "description": "Whether the action passed across all frames."
+            "description": "Whether the action passed between the first and last frames; the middle frame is geometry-validated only."
           },
           "action": {
             "type": "string",
+            "enum": [
+              "turn_head",
+              "smile",
+              "move_closer"
+            ],
             "title": "Action",
             "description": "Action that was checked."
           },
-          "nose_shift": {
-            "type": "number",
-            "title": "Nose Shift",
-            "description": "Measured nose displacement ratio."
+          "check": {
+            "$ref": "#/components/schemas/LivenessCheck",
+            "description": "Deciding measurement and threshold."
           },
-          "mouth_ratio_change": {
-            "type": "number",
-            "title": "Mouth Ratio Change",
-            "description": "Measured mouth ratio change."
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "Why the check failed; null when `live` is true."
           },
-          "size_ratio": {
+          "signed_nose_shift": {
             "type": "number",
-            "title": "Size Ratio",
-            "description": "Face size change ratio across frames."
+            "title": "Signed Nose Shift",
+            "description": "Signed nose travel from first to last frame along the eye axis; positive is toward the image-right eye axis and mirror-dependent."
+          },
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/LivenessFrameEvidence"
+            },
+            "type": "array",
+            "title": "Frames",
+            "description": "Face evidence for the three captured frames in order."
           },
           "processing_time_ms": {
             "type": "number",
             "title": "Processing Time Ms",
-            "description": "Wall-clock processing time."
+            "description": "Wall-clock request processing time."
           }
         },
         "type": "object",
         "required": [
           "live",
           "action",
-          "nose_shift",
-          "mouth_ratio_change",
-          "size_ratio",
+          "check",
+          "reason",
+          "signed_nose_shift",
+          "frames",
           "processing_time_ms"
         ],
         "title": "LivenessResponse",
@@ -2281,6 +2911,11 @@
         "properties": {
           "mrz_type": {
             "type": "string",
+            "enum": [
+              "TD1",
+              "TD2",
+              "TD3"
+            ],
             "title": "Mrz Type",
             "description": "`TD1`, `TD2`, or `TD3`."
           },
@@ -2302,17 +2937,22 @@
           "birth_date": {
             "type": "string",
             "title": "Birth Date",
-            "description": "Birth date as `YYMMDD`."
+            "description": "Birth date as an ISO 8601 date."
           },
           "sex": {
             "type": "string",
+            "enum": [
+              "M",
+              "F",
+              "X"
+            ],
             "title": "Sex",
             "description": "`M`, `F`, or `X`."
           },
           "expiry_date": {
             "type": "string",
             "title": "Expiry Date",
-            "description": "Expiry date as `YYMMDD`."
+            "description": "Expiry date as an ISO 8601 date."
           },
           "nationality": {
             "type": "string",
@@ -2332,12 +2972,23 @@
           "optional_data1": {
             "type": "string",
             "title": "Optional Data1",
-            "description": "Raw first optional field."
+            "description": "First optional field with `<` fillers and any extended document-number overflow/check prefix removed."
           },
           "optional_data2": {
             "type": "string",
             "title": "Optional Data2",
-            "description": "Raw second optional field; usually empty."
+            "description": "Second optional field, fillers removed; usually empty."
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MRZWarning"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured advisory when only the composite check digit failed; the record fields remain validated."
           }
         },
         "type": "object",
@@ -2360,17 +3011,12 @@
       },
       "MRZSection": {
         "properties": {
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error",
-            "description": "Set when this analysis failed; the job still completes and other sections still return."
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "description": "Section completed.",
+            "default": "ok"
           },
           "processing_time_ms": {
             "anyOf": [
@@ -2395,6 +3041,35 @@
         ],
         "title": "MRZSection",
         "description": "Code-strip parsing (`mrz`)."
+      },
+      "MRZWarning": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "const": "mrz_composite_mismatch",
+            "title": "Code",
+            "description": "Stable warning code."
+          },
+          "advisory": {
+            "type": "boolean",
+            "const": true,
+            "title": "Advisory",
+            "description": "True: every field validated; only the composite digit failed."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "Human-readable mismatch summary."
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "advisory",
+          "message"
+        ],
+        "title": "MRZWarning",
+        "description": "Structured advisory when only the composite check digit failed."
       },
       "OCRLine": {
         "properties": {
@@ -2428,17 +3103,12 @@
       },
       "OCRSection": {
         "properties": {
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error",
-            "description": "Set when this analysis failed; the job still completes and other sections still return."
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "description": "Section completed.",
+            "default": "ok"
           },
           "processing_time_ms": {
             "anyOf": [
@@ -2458,7 +3128,7 @@
             },
             "type": "array",
             "title": "Lines",
-            "description": "Text lines, highest recognition confidence first."
+            "description": "Text lines in reading order."
           }
         },
         "type": "object",
@@ -2472,8 +3142,12 @@
         "properties": {
           "field": {
             "type": "string",
+            "enum": [
+              "age",
+              "sex"
+            ],
             "title": "Field",
-            "description": "`age` or `sex`."
+            "description": "Compared attribute (`age` or `sex`)."
           },
           "verdict": {
             "type": "string",
@@ -2508,7 +3182,7 @@
               }
             ],
             "title": "Photo Value",
-            "description": "The photo model's label."
+            "description": "Photo value: age band, or normalized sex (`M`/`F`)."
           },
           "photo_confidence": {
             "anyOf": [
@@ -2534,30 +3208,61 @@
         "title": "PhotoComparison",
         "description": "One portrait attribute compared against the document's data."
       },
+      "SectionError": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "error",
+            "title": "Status",
+            "description": "Section failed.",
+            "default": "error"
+          },
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail",
+            "description": "Structured section failure."
+          },
+          "processing_time_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Processing Time Ms",
+            "description": "Wall-clock time spent on this section."
+          }
+        },
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "title": "SectionError",
+        "description": "Error shape for one failed analysis section."
+      },
       "StructuredField": {
         "properties": {
-          "name": {
-            "type": "string",
-            "title": "Name",
-            "description": "Field label in snake_case.",
-            "examples": [
-              "surname"
-            ]
-          },
           "value": {
             "type": "string",
             "title": "Value",
             "description": "Extracted value; date-named fields are ISO 8601 dates (`YYYY-MM-DD`), everything else is plain text."
           },
           "confidence": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Confidence",
-            "description": "Model confidence, in [0, 1]; `0.0` means unrated."
+            "description": "Model confidence, in [0, 1]; null when unrated."
           }
         },
         "type": "object",
         "required": [
-          "name",
           "value",
           "confidence"
         ],
@@ -2585,31 +3290,16 @@
             "description": "`id`, `plate`, `mrz`, `unknown`, or null when undetermined."
           },
           "fields": {
-            "items": {
-              "$ref": "#/components/schemas/StructuredField"
+            "patternProperties": {
+              "^[a-z][a-z0-9_]{0,63}$": {
+                "$ref": "#/components/schemas/StructuredField"
+              }
             },
-            "type": "array",
+            "type": "object",
             "title": "Fields",
-            "description": "Extracted fields, one entry per name."
+            "description": "Extracted fields keyed by snake_case field name (`^[a-z][a-z0-9_]{0,63}$`)."
           },
           "raw_text": {
-            "type": "string",
-            "title": "Raw Text",
-            "description": "OCR lines fed to the model, for audit."
-          }
-        },
-        "type": "object",
-        "required": [
-          "document_type",
-          "fields",
-          "raw_text"
-        ],
-        "title": "StructuredRecord",
-        "description": "Structured document data derived from OCR text."
-      },
-      "StructuredSection": {
-        "properties": {
-          "error": {
             "anyOf": [
               {
                 "type": "string"
@@ -2618,8 +3308,32 @@
                 "type": "null"
               }
             ],
-            "title": "Error",
-            "description": "Set when this analysis failed; the job still completes and other sections still return."
+            "title": "Raw Text",
+            "description": "OCR text fed to the model, when requested."
+          },
+          "empty": {
+            "type": "boolean",
+            "title": "Empty",
+            "description": "True when no OCR text was available for extraction."
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_type",
+          "fields",
+          "empty"
+        ],
+        "title": "StructuredRecord",
+        "description": "Structured document data derived from OCR text."
+      },
+      "StructuredSection": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "description": "Section completed.",
+            "default": "ok"
           },
           "processing_time_ms": {
             "anyOf": [
@@ -2678,6 +3392,25 @@
         "title": "SuspectRegion",
         "description": "Suspect rectangle in source image pixels."
       },
+      "VerifyFaces": {
+        "properties": {
+          "image1": {
+            "$ref": "#/components/schemas/ComparedFace",
+            "description": "Face used from `image1`."
+          },
+          "image2": {
+            "$ref": "#/components/schemas/ComparedFace",
+            "description": "Face used from `image2`."
+          }
+        },
+        "type": "object",
+        "required": [
+          "image1",
+          "image2"
+        ],
+        "title": "VerifyFaces",
+        "description": "The two images' compared-face evidence."
+      },
       "VerifyResponse": {
         "properties": {
           "verified": {
@@ -2688,30 +3421,26 @@
           "similarity": {
             "type": "number",
             "title": "Similarity",
-            "description": "Face similarity score."
+            "description": "Face similarity score, rounded to 4 places."
           },
           "threshold": {
             "type": "number",
             "title": "Threshold",
             "description": "Threshold applied to `verified`."
           },
-          "face1": {
-            "$ref": "#/components/schemas/ComparedFace",
-            "description": "The face used from `image1`."
+          "margin": {
+            "type": "number",
+            "title": "Margin",
+            "description": "Signed distance `similarity - threshold` rounded to 4 places; non-negative means the faces verified."
           },
-          "face2": {
-            "$ref": "#/components/schemas/ComparedFace",
-            "description": "The face used from `image2`."
+          "faces": {
+            "$ref": "#/components/schemas/VerifyFaces",
+            "description": "Compared faces for each image."
           },
           "processing_time_ms": {
             "type": "number",
             "title": "Processing Time Ms",
-            "description": "Wall-clock processing time."
-          },
-          "backend": {
-            "type": "string",
-            "title": "Backend",
-            "description": "Verifier backend identifier."
+            "description": "Wall-clock request processing time."
           }
         },
         "type": "object",
@@ -2719,10 +3448,9 @@
           "verified",
           "similarity",
           "threshold",
-          "face1",
-          "face2",
-          "processing_time_ms",
-          "backend"
+          "margin",
+          "faces",
+          "processing_time_ms"
         ],
         "title": "VerifyResponse",
         "description": "200 response for POST /verify \u2014 1:1 face comparison with evidence."
@@ -2756,6 +3484,18 @@
                 "mrz"
               ]
             ]
+          },
+          "include_crops": {
+            "type": "boolean",
+            "title": "Include Crops",
+            "description": "Include face crop thumbnails (default true).",
+            "default": true
+          },
+          "include_raw_text": {
+            "type": "boolean",
+            "title": "Include Raw Text",
+            "description": "Include OCR text in a structured record (default false).",
+            "default": false
           }
         },
         "type": "object",
@@ -2776,9 +3516,20 @@
           },
           "side": {
             "type": "string",
+            "enum": [
+              "front",
+              "back",
+              "unknown"
+            ],
             "title": "Side",
             "description": "Document side: `front`, `back`, or `unknown`.",
             "default": "unknown"
+          },
+          "include_crop": {
+            "type": "boolean",
+            "title": "Include Crop",
+            "description": "Return the base64 JPEG crop (default true).",
+            "default": true
           }
         },
         "type": "object",
@@ -2794,14 +3545,14 @@
             "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "Image1",
-            "description": "First image (e.g. the selfie)."
+            "description": "First image (comparison is symmetric)."
           },
           "image2": {
             "type": "string",
             "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "Image2",
-            "description": "Second image (e.g. the document portrait)."
+            "description": "Second image (comparison is symmetric)."
           },
           "threshold": {
             "anyOf": [
@@ -2838,6 +3589,12 @@
             ],
             "title": "Face2 Bbox",
             "description": "Pin a face in `image2` as `x,y,w,h` pixels."
+          },
+          "include_crops": {
+            "type": "boolean",
+            "title": "Include Crops",
+            "description": "Include base64 evidence crops in `face1`/`face2` (default true).",
+            "default": true
           }
         },
         "type": "object",

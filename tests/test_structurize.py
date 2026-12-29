@@ -50,11 +50,15 @@ class TestStructuredModels:
 
     def test_field_default_confidence(self) -> None:
         field = ExtractedField(name="surname", value="DOE")
-        assert field.confidence == 0.0
+        assert field.confidence is None
 
     def test_field_confidence_bounds(self) -> None:
         with pytest.raises(ValueError):
             ExtractedField(name="n", value="v", confidence=1.5)
+
+    def test_field_name_must_be_snake_case(self) -> None:
+        with pytest.raises(ValidationError):
+            ExtractedField(name="Date Of Birth", value="1983-08-12")
 
     def test_invalid_document_type_rejected(self) -> None:
         with pytest.raises(ValidationError):

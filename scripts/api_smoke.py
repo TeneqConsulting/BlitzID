@@ -42,7 +42,6 @@ from fastapi.testclient import TestClient
 from blitzid.api._app import create_app
 from blitzid.api._jobs import RedisJobStore
 from blitzid.api._liveness import ChallengeStore
-from blitzid.reading.forensics import FORENSICS_ADVISORY
 
 _IMAGES = Path("images")
 _PASSPORT = _IMAGES / "td3_passport_specimen.jpg"
@@ -95,7 +94,10 @@ def _submit_job(client: TestClient, path: Path, types: str) -> dict[str, Any]:
 def _section(body: dict[str, Any], name: str) -> dict[str, Any]:
     """Return one job section, failing with its error when it holds one."""
     section: dict[str, Any] = body[name]
-    assert "error" not in section, f"{name} section failed: {section['error']}"
+    if "error" in section:
+        error = section["error"]
+        detail = error.get("message", error) if isinstance(error, dict) else error
+        raise AssertionError(f"{name} section failed: {detail}")
     return section
 
 
@@ -104,7 +106,7 @@ def _check_forensics_job(client: TestClient) -> None:
     print("— forensics (advisory tamper signals) —")
     body = _submit_job(client, _ID_CARD, "forensics")
     section = _section(body, "forensics")
-    assert section["advisory"] == FORENSICS_ADVISORY
+    assert "advisory" not in section
     assert isinstance(section["flagged"], bool)
     assert section["width"] > 0 and section["height"] > 0
     assert section["metadata"]["format"] == "JPEG"
@@ -124,25 +126,28 @@ def _check_health(client: TestClient) -> None:
     body = response.json()
     print(f"  models: {body['models']}")
     assert (body["status"], body["redis"]) == ("ok", True), body
-    assert body["models"] == dict.fromkeys(
-        (
-            "face",
-            "verify",
-            "attributes",
-            "antispoof",
-            "ocr",
-            "mrz",
-            "barcode",
-            "structured",
-        ),
-        True,
-    ), f"engine(s) missing: {body['models']}"
-    assert (body["version"], body["revision"]) == (
+    for name in (
+        "face",
+        "verify",
+        "attributes",
+        "antispoof",
+        "ocr",
+        "mrz",
+        "barcode",
+        "structured",
+        "consistency",
+        "forensics",
+    ):
+        assert body["models"].get(name) is True, f"engine(s) missing: {body['models']}"
+    assert body["models"].get("crop") in (True, False)
+    if "jobs" in body:
+        assert {"queued", "running", "results_pending_claim"} <= set(body["jobs"])
+    assert (body["version"], body.get("revision")) == (
         version("blitzid"),
         os.environ.get("BLITZID_BUILD_REVISION") or None,
     ), "release metadata mismatch"
     assert client.get("/openapi.json").json()["info"]["version"] == body["version"]
-    print(f"  version={body['version']} revision={body['revision']}")
+    print(f"  version={body['version']} revision={body.get('revision')}")
 
 
 def _check_crop(client: TestClient) -> None:
@@ -154,12 +159,13 @@ def _check_crop(client: TestClient) -> None:
     )
     assert response.status_code == 200, response.text
     body = response.json()
+    crop = body["crop"]
     print(
-        f"  verdict={body['verdict']} size={body['width']}x{body['height']} "
-        f"face_found={body['face_found']}"
+        f"  verdict={body['verdict']} size={crop['width']}x{crop['height']} "
+        f"face_found={body['checks']['face_present'].get('found')}"
     )
-    assert body["width"] > 0 and body["height"] > 0, body
-    assert body["crop_base64"], "canonical crop missing"
+    assert crop["width"] > 0 and crop["height"] > 0, body
+    assert crop["base64"], "canonical crop missing"
     assert body["verdict"] in {"pass", "warn", "reject"}, body
     assert body["checks"], "quality checks missing"
 
@@ -184,10 +190,10 @@ def _check_barcode_job(client: TestClient) -> None:
     body = _poll(client, response.json()["job_id"])
     record = _section(body, "barcode")["record"]
     print(
-        f"  {record['symbology']} {record['jurisdiction']} "
+        f"  AAMVA v{record['aamva_version']} {record['issuer_id']} "
         f"{record['license_number']} {record['family_name']}"
     )
-    assert record["symbology"] == "PDF417", record
+    assert "symbology" not in record, record
     assert record["license_number"] == "T64235789", record
     assert record["family_name"] == "SAMPLE", record
 
@@ -228,13 +234,13 @@ def _check_verify_auto(client: TestClient) -> None:
     body = _verify(client, _PASSPORT, _PASSPORT)
     print(f"  verified={body['verified']} similarity={body['similarity']:.3f}")
     print(
-        f"  face1 bbox={body['face1']['bbox']}, "
-        f"alternatives={len(body['face1']['alternatives'])}"
+        f"  face1 bbox={body['faces']['image1']['bbox']}, "
+        f"alternatives={len(body['faces']['image1']['alternatives'])}"
     )
     assert body["verified"] is True, body
     assert body["similarity"] > 0.9, body
-    assert body["face1"]["crop_base64"], "evidence crop missing"
-    assert body["face2"]["crop_base64"], "evidence crop missing"
+    assert body["faces"]["image1"]["crop_base64"], "evidence crop missing"
+    assert body["faces"]["image2"]["crop_base64"], "evidence crop missing"
 
 
 def _check_verify_pinned(client: TestClient) -> None:
@@ -248,12 +254,20 @@ def _check_verify_pinned(client: TestClient) -> None:
     }
     body = _verify(client, _CONFERENCE, _CONFERENCE, pinned)
     print(
-        f"  compared face1={body['face1']['bbox']} vs face2={body['face2']['bbox']}, "
+        f"  compared image1={body['faces']['image1']['bbox']} "
+        f"vs image2={body['faces']['image2']['bbox']}, "
         f"similarity={body['similarity']:.3f} verified={body['verified']}"
     )
-    assert body["face1"]["bbox"] == first and body["face2"]["bbox"] == second, body
-    assert len(body["face1"]["alternatives"]) == len(faces) - 1, body["face1"]
-    assert len(body["face2"]["alternatives"]) == len(faces) - 1, body["face2"]
+    assert (
+        body["faces"]["image1"]["bbox"] == first
+        and body["faces"]["image2"]["bbox"] == second
+    ), body
+    assert len(body["faces"]["image1"]["alternatives"]) == len(faces) - 1, body[
+        "faces"
+    ]["image1"]
+    assert len(body["faces"]["image2"]["alternatives"]) == len(faces) - 1, body[
+        "faces"
+    ]["image2"]
     assert body["verified"] is False, body
     relaxed = _verify(client, _CONFERENCE, _CONFERENCE, {**pinned, "threshold": "-1"})
     print(f"  same pair at threshold=-1: verified={relaxed['verified']}")
@@ -266,12 +280,12 @@ def _check_structured_job(client: TestClient) -> None:
     record = _section(_submit_job(client, _ID_CARD, "structured"), "structured")[
         "record"
     ]
-    print(f"  document_type={record['document_type']}, fields={len(record['fields'])}")
-    for field in record["fields"][:5]:
-        print(f"    {field['name']}: {field['value']} (conf={field['confidence']:.2f})")
+    fields = record["fields"]
+    print(f"  document_type={record['document_type']}, fields={len(fields)}")
+    for name, field in list(fields.items())[:5]:
+        print(f"    {name}: {field['value']} (conf={field['confidence']})")
     assert record["document_type"] == "id", record
-    assert record["fields"], "no fields extracted"
-    assert record["raw_text"], "raw_text should carry the OCR lines"
+    assert fields, "no fields extracted"
 
 
 def _check_consistency_job(client: TestClient) -> None:
@@ -280,7 +294,7 @@ def _check_consistency_job(client: TestClient) -> None:
     for row in section["comparisons"]:
         print(
             f"  {row['field']}: {row['verdict']} "
-            f"(mrz={row['mrz_value']!r} printed={row['printed_value']!r})"
+            f"(code={row['code_value']!r} printed={row['printed_value']!r})"
         )
     for row in section["photo_comparisons"]:
         print(
@@ -299,8 +313,8 @@ def _check_attributes_job(client: TestClient) -> None:
     faces = _section(_submit_job(client, _ID_CARD, "attributes"), "attributes")["faces"]
     assert faces, "no face found"
     first = faces[0]
-    print(f"  age={first['age']} gender={first['gender']}")
-    assert first["age"] and first["gender"], first
+    print(f"  age={first['age']} sex={first['sex']}")
+    assert first["age"] and first["sex"], first
 
 
 def _check_antispoof_job(client: TestClient) -> None:
@@ -308,12 +322,8 @@ def _check_antispoof_job(client: TestClient) -> None:
     faces = _section(_submit_job(client, _ID_CARD, "antispoof"), "antispoof")["faces"]
     assert faces, "no face found"
     first = faces[0]
-    print(f"  live={first['live_score']} spoof={first['spoof_score']}")
-    total = first["live_score"] + first["spoof_score"]
-    assert 0.99 <= total <= 1.01, first
-    assert all(0.0 <= first[f"{kind}_score"] <= 1.0 for kind in ("live", "spoof")), (
-        first
-    )
+    print(f"  live={first['live_score']}")
+    assert 0.0 <= first["live_score"] <= 1.0, first
 
 
 def _check_liveness_session(
@@ -323,13 +333,28 @@ def _check_liveness_session(
     response = client.post("/v1/liveness/challenge")
     assert response.status_code == 200, response.text
     challenge = response.json()
-    assert (challenge["action"], challenge["expires_in"]) == (action, 120.0), challenge
+    assert (challenge["action"], challenge["expires_in_seconds"]) == (
+        action,
+        120,
+    ), challenge
     data = {"challenge_id": challenge["challenge_id"]}
     response = client.post("/v1/liveness/session", data=data, files=files)
     assert response.status_code == 200, response.text
     body = response.json()
-    print(f"  action={action} live={body['live']} size_ratio={body['size_ratio']}")
+    print(
+        f"  action={action} live={body['live']} "
+        f"{body['check']['metric']}={body['check']['value']} "
+        f"threshold={body['check']['threshold']}"
+    )
     assert (body["action"], body["live"]) == (action, action == "move_closer"), body
+    assert [frame["frame"] for frame in body["frames"]] == [1, 2, 3], body
+    assert "signed_nose_shift" in body, body
+    assert (body["reason"] is None) is body["live"], body
+    assert body["check"]["metric"] in {
+        "nose_shift",
+        "mouth_ratio_change",
+        "size_ratio",
+    }
     replay = client.post("/v1/liveness/session", data=data, files=files)
     assert replay.status_code == 410, replay.text
 

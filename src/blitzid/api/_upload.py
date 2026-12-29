@@ -22,6 +22,7 @@ from blitzid._image import (
     preflight_encoded_image,
     validate_dimensions,
 )
+from blitzid.api._errors import api_error
 from blitzid.api._pdf import is_pdf_bytes, pdf_page_count
 from blitzid.exceptions import ImageError
 
@@ -34,8 +35,10 @@ MAX_CROP_RESPONSE_SIDE = 2400
 def _check_upload_size(data: bytes, max_bytes: int) -> None:
     """Reject uploads above the byte cap."""
     if len(data) > max_bytes:
-        raise HTTPException(
-            413, f"upload exceeds the {max_bytes // (1024 * 1024)} MB limit"
+        raise api_error(
+            413,
+            "payload_too_large",
+            f"upload exceeds the {max_bytes // (1024 * 1024)} MB limit",
         )
 
 
@@ -61,8 +64,9 @@ def _decode_reduced_image_bytes(data: bytes) -> np.ndarray | None:
 
 def _invalid_image_bytes() -> HTTPException:
     """Build the 400 for undecodable or out-of-bounds image bytes."""
-    return HTTPException(
+    return api_error(
         400,
+        "invalid_upload",
         "undecodable or out-of-bounds image bytes; "
         f"accepted image formats: {ACCEPTED_IMAGE_FORMATS} "
         f"({MIN_DIMENSION}-{MAX_DIMENSION} px per side)",
@@ -76,6 +80,17 @@ def dims_within_bounds(img: np.ndarray) -> bool:
     except ImageError:
         return False
     return True
+
+
+def encoded_jpeg_dims(
+    width: int, height: int, max_side: int = MAX_CROP_RESPONSE_SIDE
+) -> tuple[int, int]:
+    """Return the dimensions of the encoded JPEG after downscaling."""
+    longest = max(height, width)
+    if longest <= max_side:
+        return width, height
+    scale = max_side / longest
+    return max(1, round(width * scale)), max(1, round(height * scale))
 
 
 def encode_jpeg_b64(
@@ -100,10 +115,9 @@ def encode_jpeg_b64(
         height, width = img.shape[:2]
         longest = max(height, width)
         if longest > max_side:
-            scale = max_side / longest
             encoded = cv2.resize(
                 img,
-                (max(1, round(width * scale)), max(1, round(height * scale))),
+                encoded_jpeg_dims(width, height, max_side),
                 interpolation=cv2.INTER_AREA,
             )
     try:
@@ -134,7 +148,7 @@ def validate_analyze_upload(data: bytes, max_bytes: int) -> None:
     try:
         preflight_encoded_image(data)
     except ImageError as e:
-        raise HTTPException(400, str(e)) from e
+        raise api_error(400, "invalid_upload", str(e)) from e
     # The worker decodes the full image again; here it is enough to prove
     # the stream is decodable. Reduced decode skips three quarters of the
     # DCT/IDCT work and memory. Formats without reduced decoding fall back
@@ -162,7 +176,7 @@ def validate_pdf_upload(data: bytes, max_bytes: int) -> int:
     try:
         return pdf_page_count(data)
     except ImageError as e:
-        raise HTTPException(400, str(e)) from e
+        raise api_error(400, "invalid_upload", str(e)) from e
 
 
 def validate_image_upload(data: bytes, max_bytes: int) -> np.ndarray:
@@ -187,15 +201,16 @@ def validate_image_upload(data: bytes, max_bytes: int) -> np.ndarray:
     """
     _check_upload_size(data, max_bytes)
     if is_pdf_bytes(data):
-        raise HTTPException(
+        raise api_error(
             415,
+            "unsupported_media_type",
             "PDF uploads are not supported here; "
             f"accepted image formats: {ACCEPTED_IMAGE_FORMATS}",
         )
     try:
         preflight_encoded_image(data)
     except ImageError as e:
-        raise HTTPException(400, str(e)) from e
+        raise api_error(400, "invalid_upload", str(e)) from e
     img = decode_image_bytes(data)
     if img is None or not dims_within_bounds(img):
         raise _invalid_image_bytes()

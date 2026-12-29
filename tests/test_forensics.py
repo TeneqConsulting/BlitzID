@@ -27,6 +27,7 @@ from blitzid.exceptions import ImageError
 from blitzid.reading.forensics import (
     FORENSICS_ADVISORY,
     FORENSICS_MAX_SIDE,
+    _regions_from_mask,
     _to_source_region,
 )
 
@@ -243,3 +244,17 @@ class TestForensicsMetadata:
         report = analyze_forensics(_noise_image())
         assert report.metadata == FileMetadata()
         assert report.metadata.format is None
+
+
+def test_region_mapping_never_returns_empty_for_a_flagged_mask() -> None:
+    scores = np.array([[0.0, 2.5], [1.0, 0.0]], dtype=np.float32)
+    regions = _regions_from_mask(
+        scores,
+        np.zeros_like(scores, dtype=bool),
+        block=8,
+        scale=1.0,
+        width=32,
+        height=32,
+    )
+    assert len(regions) == 1
+    assert (regions[0].x, regions[0].y) == (8, 0)

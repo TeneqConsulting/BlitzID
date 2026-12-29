@@ -86,7 +86,7 @@ class TestConsistencyJob:
         birth = next(
             row for row in body["comparisons"] if row["field"] == "date_of_birth"
         )
-        assert birth["mrz_value"] == "940120"
+        assert birth["code_value"] == "1994-01-20"
         assert birth["printed_value"] == "1994-01-20"
         assert birth["printed_confidence"] == pytest.approx(0.9)
 
@@ -103,9 +103,9 @@ class TestConsistencyJob:
         assert bar["license_number"]["barcode_value"] == "123456789"
         assert bar["license_number"]["printed_value"] == "123456789"
         # The MRZ holds no license number, so that side stays empty.
-        assert bar["license_number"]["mrz_value"] is None
+        assert bar["license_number"].get("code_value") is None
         # Shared fields carry all three sides.
-        assert bar["date_of_birth"]["mrz_value"] == "940120"
+        assert bar["date_of_birth"]["code_value"] == "1994-01-20"
         assert bar["date_of_birth"]["verdict"] == "match"
 
     def test_consistency_works_without_mrz_when_barcode_reads(self) -> None:
@@ -120,8 +120,20 @@ class TestConsistencyJob:
             assert response.status_code == 202
             body = _poll_done(client, response.json()["job_id"])["consistency"]
         assert body["barcode_comparisons"]
+        assert body["comparisons"] == []
         verdicts = {row["field"]: row["verdict"] for row in body["barcode_comparisons"]}
         assert verdicts["license_number"] == "match"
+        assert body["consistent"] is True
+
+    def test_consistency_without_photo_attributes_omits_photo_rows(self) -> None:
+        engines = _stub_engines(
+            structured=_consistent_record(), barcode=_consistent_barcode()
+        )
+        engines.attribute_reader = None
+        with _client(store=MemoryJobStore(), engines=engines) as client:
+            response = _submit(client, types="consistency")
+            body = _poll_done(client, response.json()["job_id"])["consistency"]
+        assert body["photo_comparisons"] == []
         assert body["consistent"] is True
 
     def test_consistency_raises_the_mrz_error_when_neither_copy_reads(self) -> None:
@@ -133,7 +145,7 @@ class TestConsistencyJob:
         with _client(store=MemoryJobStore(), engines=engines) as client:
             response = _submit(client, types="consistency")
             body = _poll_done(client, response.json()["job_id"])
-        assert body["consistency"]["error"].startswith("no MRZ found")
+        assert body["consistency"]["error"]["message"].startswith("no MRZ found")
 
     def test_photo_rows_check_age_and_sex(self) -> None:
         engines = _stub_engines(
@@ -202,9 +214,9 @@ class TestConsistencyJob:
             body = _poll_done(client, response.json()["job_id"])
         assert engines.ocr_reader.calls == 1
         assert engines.structured_reader.calls == 0
-        assert body["ocr"]["error"] == "OCR failed"
-        assert body["mrz"]["error"] == "OCR failed"
-        assert body["structured"]["error"] == "OCR failed"
+        assert body["ocr"]["error"]["message"] == "OCR failed"
+        assert body["mrz"]["error"]["message"] == "OCR failed"
+        assert body["structured"]["error"]["message"] == "OCR failed"
 
     def test_sections_share_failed_llm_work(self) -> None:
         engines = _stub_engines(structured=ModelError("LLM failed"))
@@ -266,7 +278,7 @@ class TestConsistencyJob:
         with _client(store=MemoryJobStore(), engines=engines) as client:
             response = _submit(client, types="consistency,face")
             body = _poll_done(client, response.json()["job_id"])
-            assert body["consistency"]["error"] == "LLM endpoint unreachable"
+            assert body["consistency"]["error"]["message"] == "LLM endpoint unreachable"
             assert "faces" in body["face"]
 
     def test_consistency_engine_unavailable_400(self) -> None:
@@ -317,8 +329,10 @@ class TestParallelSectionBranches:
         )
         assert result["state"] == "done"
         for section_type in ("face", "attributes", "antispoof"):
-            assert result[section_type]["error"] == "face engine broke"
-        assert result["structured"]["record"]["fields"][0]["value"] == "MUSTERMANN"
+            assert result[section_type]["error"]["message"] == "face engine broke"
+        assert (
+            result["structured"]["record"]["fields"]["surname"]["value"] == "MUSTERMANN"
+        )
 
     def test_structured_failure_does_not_affect_face(self) -> None:
         engines = _stub_engines(structured=ModelError("LLM broke"))
@@ -328,7 +342,7 @@ class TestParallelSectionBranches:
             engines,
         )
         assert result["state"] == "done"
-        assert result["structured"]["error"] == "LLM broke"
+        assert result["structured"]["error"]["message"] == "LLM broke"
         assert result["face"]["faces"][0]["bbox"] == [10, 10, 60, 60]
         assert result["attributes"]["faces"][0]["age"] == "30-39"
         assert result["antispoof"]["faces"][0]["live_score"] == pytest.approx(0.93)
@@ -344,11 +358,10 @@ class TestForensicsJob:
     def _assert_basic_section(section: dict[str, Any]) -> None:
         assert "error" not in section
         assert section["flagged"] is False
-        assert section["advisory"] == (
-            "Advisory tamper signals only; not proof of forgery."
-        )
+        assert "advisory" not in section
         assert (section["width"], section["height"]) == (400, 300)
         assert section["metadata"]["format"] == "PNG"
+        assert "flagged" not in section["metadata"]
         assert section["processing_time_ms"] >= 0
         for key in ("copy_move", "ela", "jpeg_grid"):
             assert key in section
@@ -401,8 +414,7 @@ class TestForensicsJob:
         assert body["status"] == "done"
         section = body["pages"][0]["forensics"]
         assert "error" not in section
-        assert section["metadata"]["format"] is None
-        assert section["metadata"]["flagged"] is False
+        assert section.get("metadata") is None
 
 
 class TestVerify:
@@ -432,18 +444,27 @@ class TestVerify:
             assert body["verified"] is True
             assert body["similarity"] == pytest.approx(0.97)
             assert body["threshold"] == pytest.approx(0.363)
-            assert body["processing_time_ms"] == pytest.approx(123.0)
-            assert body["backend"] == "OpenCV DNN (SFace)"
+            assert body["processing_time_ms"] >= 0
+            assert "backend" not in body
 
     def test_verify_reports_face_evidence(self) -> None:
         engines = _stub_engines()
         with _client(store=MemoryJobStore(), engines=engines) as client:
             body = self._verify(client).json()
-        assert body["face1"]["bbox"] == [10, 10, 60, 60]
-        assert body["face1"]["confidence"] == pytest.approx(0.9)
-        assert body["face1"]["alternatives"] == []
-        assert body["face2"]["bbox"] == [10, 10, 60, 60]
-        assert _decode_base64_jpeg(body["face1"]["crop_base64"]).ndim == 3
+        assert body["faces"]["image1"]["index"] == 0
+        assert body["faces"]["image1"]["bbox"] == [10, 10, 60, 60]
+        assert body["faces"]["image1"]["confidence"] == pytest.approx(0.9)
+        assert body["faces"]["image1"]["alternatives"] == []
+        assert body["faces"]["image2"]["bbox"] == [10, 10, 60, 60]
+        assert _decode_base64_jpeg(body["faces"]["image1"]["crop_base64"]).ndim == 3
+        assert body["margin"] == pytest.approx(0.97 - 0.363)
+
+    def test_verify_include_crops_false_omits_evidence_crops(self) -> None:
+        with _client(store=MemoryJobStore(), engines=_stub_engines()) as client:
+            body = self._verify(client, include_crops="false").json()
+        assert body["faces"]["image1"].get("crop_base64") is None
+        assert body["faces"]["image1"]["bbox"] == [10, 10, 60, 60]
+        assert body["faces"]["image1"]["index"] == 0
 
     def test_threshold_override_redecides_both_ways(self) -> None:
         strict = _stub_engines(
@@ -492,18 +513,28 @@ class TestVerify:
             response = self._verify(client, face1_bbox="200,200,30,30", image_data=big)
             assert response.status_code == 200
             body = response.json()
-            assert body["face1"]["bbox"] == [200, 200, 30, 30]
-            assert body["face1"]["alternatives"][0]["bbox"] == [10, 10, 60, 60]
+            assert body["faces"]["image1"]["bbox"] == [200, 200, 30, 30]
+            assert body["faces"]["image1"]["alternatives"][0]["bbox"] == [
+                10,
+                10,
+                60,
+                60,
+            ]
+            alternative = body["faces"]["image1"]["alternatives"][0]
+            assert alternative["index"] == 0
+            assert alternative["crop_base64"]
         assert engines.verifier.compared[0][0].bbox == (200, 200, 30, 30)
 
     def test_unpinned_uses_highest_confidence_and_lists_alternatives(self) -> None:
         engines = _stub_engines(faces=[_ghost_face(), _face()])
+        big = _image_bytes(np.zeros((300, 300, 3), dtype=np.uint8))
         with _client(store=MemoryJobStore(), engines=engines) as client:
-            body = self._verify(client).json()
-            assert body["face1"]["bbox"] == [10, 10, 60, 60]
-            assert [a["bbox"] for a in body["face1"]["alternatives"]] == [
-                [200, 200, 30, 30]
-            ]
+            body = self._verify(client, image_data=big).json()
+            assert body["faces"]["image1"]["bbox"] == [10, 10, 60, 60]
+            alternative = body["faces"]["image1"]["alternatives"][0]
+            assert alternative["bbox"] == [200, 200, 30, 30]
+            assert alternative["index"] == 0
+            assert alternative["crop_base64"]
 
     def test_pinned_bbox_without_face_422(self) -> None:
         engines = _stub_engines(faces=[_face()])
@@ -514,13 +545,36 @@ class TestVerify:
 
     def test_malformed_bbox_422(self) -> None:
         with _client(store=MemoryJobStore(), engines=_stub_engines()) as client:
-            assert self._verify(client, face1_bbox="1,2,3").status_code == 422
+            bad = self._verify(client, face1_bbox="1,2,3")
+            assert bad.status_code == 422
+            assert bad.json()["error"]["details"] == {"field": "face1_bbox"}
             assert self._verify(client, face2_bbox="a,b,c,d").status_code == 422
             assert self._verify(client, face1_bbox="10,10,0,5").status_code == 422
 
+    def test_verify_similarity_rounding_matches_the_verdict(self) -> None:
+        engines = _stub_engines(
+            verification=VerificationResult(
+                verified=False,
+                similarity=0.36296,
+                threshold=0.363,
+                processing_time=0.01,
+                backend="OpenCV DNN (SFace)",
+            )
+        )
+        with _client(store=MemoryJobStore(), engines=engines) as client:
+            body = self._verify(client).json()
+        assert body["similarity"] == pytest.approx(0.363)
+        assert body["verified"] is True
+        assert body["margin"] == pytest.approx(0.0)
+
     def test_invalid_threshold_422(self) -> None:
         with _client(store=MemoryJobStore(), engines=_stub_engines()) as client:
-            assert self._verify(client, threshold="2").status_code == 422
+            out_of_range = self._verify(client, threshold="2")
+            assert out_of_range.status_code == 422
+            assert out_of_range.json()["error"]["details"] == {"field": "threshold"}
+            not_a_number = self._verify(client, threshold="abc")
+            assert not_a_number.status_code == 422
+            assert not_a_number.json()["error"]["details"] == {"field": "threshold"}
 
     def test_engine_unavailable_400(self) -> None:
         engines = Engines(detector=None, ocr_reader=None, mrz_reader=None)

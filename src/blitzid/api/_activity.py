@@ -113,7 +113,17 @@ def classify_response(status_code: int, error_code: str | None) -> RequestCatego
 
 def _page_sections(page: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
     for key, value in page.items():
-        if key in ("state", "pages", "page", "error"):
+        if key in (
+            "state",
+            "pages",
+            "page",
+            "error",
+            "error_code",
+            "input",
+            "failed_page",
+            "expires_at",
+            "processing_time_ms",
+        ):
             continue
         yield value if isinstance(value, Mapping) else {"error": "malformed section"}
 

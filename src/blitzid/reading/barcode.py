@@ -41,13 +41,13 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import date
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 
 from blitzid._dates import parse_date
 from blitzid._image import ImageInput, load_image
 from blitzid.exceptions import BarcodeError, BlitzIDError
 
-__all__ = ["BarcodeReader", "BarcodeRecord"]
+__all__ = ["BarcodeHeight", "BarcodeReader", "BarcodeRecord"]
 
 _MAGIC = "@\n\x1e\rANSI "
 _HEADER_LEN = 21
@@ -57,6 +57,22 @@ _VERSIONS = frozenset(f"{number:02d}" for number in range(2, 15))
 _LEGACY_GIVEN = frozenset({"02", "03"})
 _COMMON_MAPPED = frozenset({"DCS", "DAD", "DBA", "DBB", "DBC", "DBD", "DAQ", "DAU"})
 _SEX = MappingProxyType({"1": "M", "2": "F", "9": "X"})
+
+
+HeightUnit = Literal["in", "cm"]
+
+
+@dataclass(frozen=True)
+class BarcodeHeight:
+    """Driver height from the AAMVA DAU element.
+
+    Attributes:
+        value: Height in whole units.
+        unit: ``"in"`` or ``"cm"``.
+    """
+
+    value: int
+    unit: HeightUnit
 
 
 @dataclass(frozen=True)
@@ -80,8 +96,7 @@ class BarcodeRecord:
             code maps to ``"X"`` with the raw code kept in
             ``extra_tags``.
         license_number: Customer ID number (DAQ).
-        height: Height with its unit, e.g. ``"069 in"`` (DAU), or None
-            when absent.
+        height: Parsed height (DAU), or None when absent.
         extra_tags: Raw values of every un-mapped element —
             jurisdiction ``Z..`` extras, standard-but-unmapped fields,
             and a non-standard DBC code alike.
@@ -101,7 +116,7 @@ class BarcodeRecord:
     expiry_date: date
     sex: str
     license_number: str
-    height: str | None
+    height: BarcodeHeight | None
     extra_tags: Mapping[str, str]
     symbology: str | None = None
 
@@ -167,6 +182,22 @@ def _optional(elements: Mapping[str, str], tag: str) -> str | None:
     """An optional element's stripped value, None when absent."""
     value = elements.get(tag, "").strip()
     return value or None
+
+
+def _height(elements: Mapping[str, str]) -> BarcodeHeight | None:
+    """Parse the optional DAU height element (``069 in`` or ``170 cm``)."""
+    raw = _optional(elements, "DAU")
+    if raw is None:
+        return None
+    parts = raw.split()
+    if len(parts) != 2 or not _is_digits(parts[0]):
+        raise BarcodeError("invalid height (DAU): expected '<inches> in' or '<cm> cm'")
+    unit = parts[1].lower()
+    if unit == "in":
+        return BarcodeHeight(value=int(parts[0]), unit="in")
+    if unit == "cm":
+        return BarcodeHeight(value=int(parts[0]), unit="cm")
+    raise BarcodeError("invalid height (DAU): expected '<inches> in' or '<cm> cm'")
 
 
 def _names(version: str, elements: Mapping[str, str]) -> tuple[str, str, str]:
@@ -323,7 +354,7 @@ def _parse_aamva(text: str) -> BarcodeRecord:
         expiry_date=_date_field(primary, "DBA", "expiry date"),
         sex=sex,
         license_number=_field(primary, "DAQ", "license number"),
-        height=_optional(primary, "DAU"),
+        height=_height(primary),
         extra_tags=extra,
     )
 

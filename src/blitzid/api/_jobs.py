@@ -10,7 +10,10 @@ memory stays bounded.
 
 Claim protocol: ``BLMOVE`` pops a job id into processing and the claiming
 worker takes the claim key with a unique token under ``WATCH``/``MULTI``.
-Results are written once and claimed by the read itself (claim-once).
+Results are written once and read with a short idempotent grace
+window: the first read keeps the result for :data:`RESULT_GRACE_SECONDS`,
+so retries and lost responses still see the result, and later reads
+after the grace window expire see ``410``.
 A worker extends its claim lease via :meth:`RedisJobStore.renew`; a lost
 lease abandons the result, and the sweeper requeues processing ids past
 ``BLITZID_API_JOB_LEASE_SECONDS`` (or retires expired payloads).
@@ -35,12 +38,17 @@ import json
 import logging
 import time
 import uuid
-from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import redis
 
-from blitzid.exceptions import BlitzIDError
+from blitzid.api._job_types import (
+    ClaimedJob,
+    JobSnapshot,
+    QueueFullError,
+    StaleClaimError,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -49,8 +57,11 @@ PROCESSING_KEY = "blitzid:processing"
 JOB_PREFIX = "blitzid:job:"
 STATUS_PREFIX = "blitzid:status:"
 RESULT_PREFIX = "blitzid:result:"
+RESULT_GRACE_PREFIX = "blitzid:resultgrace:"
 CLAIM_PREFIX = "blitzid:claim:"
 OWNER_PREFIX = "blitzid:owner:"
+#: How long a finished result stays readable after its first read.
+RESULT_GRACE_SECONDS = 60
 SUBMITTED_KEY = "blitzid:submitted"
 RESULTS_KEY = "blitzid:results"
 #: Hash of organization id -> queued job count, paired with one
@@ -64,59 +75,26 @@ ORG_QUEUE_KEY = "blitzid:orgqueued"
 QUEUED_ORG_PREFIX = "blitzid:queuedorg:"
 
 
-class QueueFullError(BlitzIDError):
-    """The queue (global or per-organization) is at capacity."""
-
-
-class StaleClaimError(BlitzIDError):
-    """The claim on a job was lost; the calling worker's result is
-    discarded because a re-claimed worker owns the job."""
-
-
-@dataclass(frozen=True)
-class JobSnapshot:
-    """One job's state as seen by a status read.
-
-    Attributes:
-        status: ``"queued"``, ``"running"``, ``"done"`` (a result
-            exists — claimed by this read), ``"gone"`` (expired or
-            already claimed), or ``"missing"`` (unknown id, expired
-            past the 2x-TTL registry grace window, or — with auth
-            enabled — a job the requesting organization does not own).
-        result: The stored result dict when status is ``"done"``.
-    """
-
-    status: str
-    result: dict[str, Any] | None = None
-
-
-@dataclass(frozen=True)
-class ClaimedJob:
-    """One job claimed by a worker, with its payload and claim token.
-
-    Attributes:
-        job_id: The job identifier.
-        image: The uploaded image's raw bytes.
-        types: The requested analysis types.
-        token: The unique claim token; the worker must pass it to
-            :meth:`RedisJobStore.renew` and
-            :meth:`RedisJobStore.write_result`, which only succeed for
-            the current claim owner.
-        org: The owning organization id, or ``None`` for jobs submitted
-            without one (self-hosted); used for analytics attribution
-            only.
-    """
-
-    job_id: str
-    image: bytes
-    types: list[str]
-    token: str
-    org: str | None = None
-
-
 def _text(value: Any) -> str:
     """Decode bytes-typed Redis replies into str."""
     return value.decode() if isinstance(value, bytes) else value
+
+
+def _grace_ttl(remaining: int) -> int:
+    """Grace-window TTL bounded by the result key's remaining lifetime."""
+    if remaining < 0:
+        return RESULT_GRACE_SECONDS
+    return min(RESULT_GRACE_SECONDS, max(1, remaining))
+
+
+def _result_with_expiry(raw: str, ttl_seconds: int) -> dict[str, Any]:
+    """Decode a stored result and report its actual remaining expiry."""
+    result = cast(dict[str, Any], json.loads(raw))
+    if "expires_at" in result:
+        result["expires_at"] = (
+            datetime.now(UTC) + timedelta(seconds=ttl_seconds)
+        ).isoformat()
+    return result
 
 
 def _blocking_seconds(timeout: float) -> int:
@@ -197,12 +175,14 @@ class RedisJobStore:
         except redis.RedisError:
             return False
 
-    def counts(self) -> dict[str, int]:
+    def counts(self) -> dict[str, int] | None:
         """Queue, processing, and unclaimed-result counts for /v1/health.
 
-        Unclaimed results are tracked in a zset scored by their expiry
-        timestamp (pruned here and on every result write), so counting
-        stays O(log n) instead of scanning the keyspace.
+        Returns None when Redis is unreachable so health can report
+        unknown rather than empty counts. Unclaimed results are tracked
+        in a zset scored by their expiry timestamp (pruned here and on
+        every result write), so counting stays O(log n) instead of
+        scanning the keyspace.
         """
         try:
             now = time.time()
@@ -215,13 +195,20 @@ class RedisJobStore:
             return {
                 "queued": int(queued),
                 "running": int(running),
-                "stored": int(stored),
+                "results_pending_claim": int(stored),
             }
         except redis.RedisError:
-            return {"queued": 0, "running": 0, "stored": 0}
+            return None
 
     def submit(
-        self, job_id: str, image: bytes, types: list[str], org: str | None = None
+        self,
+        job_id: str,
+        image: bytes,
+        types: list[str],
+        org: str | None = None,
+        *,
+        include_crops: bool = True,
+        include_raw_text: bool = False,
     ) -> None:
         """Store the job payload (raw image bytes) and enqueue the id.
 
@@ -253,7 +240,15 @@ class RedisJobStore:
                     self._raise_if_queue_full(pipe)
                     self._raise_if_org_queue_full(pipe, org)
                     pipe.multi()
-                    self._store_payload(pipe, job_id, image, types, org)
+                    self._store_payload(
+                        pipe,
+                        job_id,
+                        image,
+                        types,
+                        org,
+                        include_crops=include_crops,
+                        include_raw_text=include_raw_text,
+                    )
                     pipe.lpush(QUEUE_KEY, job_id)
                     pipe.zadd(SUBMITTED_KEY, {job_id: now})
                     self._prune_registry(pipe, now)
@@ -300,10 +295,20 @@ class RedisJobStore:
         image: bytes,
         types: list[str],
         org: str | None,
+        *,
+        include_crops: bool = True,
+        include_raw_text: bool = False,
     ) -> None:
         """Write one job's payload, status, owner, marker, and queue count."""
         pipe.hset(JOB_PREFIX + job_id, "image", image)
         pipe.hset(JOB_PREFIX + job_id, "types", json.dumps(types))
+        pipe.hset(
+            JOB_PREFIX + job_id,
+            mapping={
+                "include_crops": "1" if include_crops else "0",
+                "include_raw_text": "1" if include_raw_text else "0",
+            },
+        )
         if org is not None:
             pipe.hset(JOB_PREFIX + job_id, "org", org)
             pipe.set(OWNER_PREFIX + job_id, org, ex=2 * self._ttl)
@@ -390,6 +395,9 @@ class RedisJobStore:
                         types=json.loads(_text(raw[b"types"])),
                         token=token,
                         org=_text(owner) if owner is not None else None,
+                        include_crops=_text(raw.get(b"include_crops", b"1")) != "0",
+                        include_raw_text=_text(raw.get(b"include_raw_text", b"0"))
+                        == "1",
                     )
                 except redis.WatchError:
                     continue
@@ -586,8 +594,11 @@ class RedisJobStore:
                     continue
 
     def get(self, job_id: str, org: str | None = None) -> JobSnapshot:
-        """Read a job's state; a stored result is claimed (deleted) by
-        the read itself.
+        """Read a job's state.
+
+        A stored result stays readable for :data:`RESULT_GRACE_SECONDS`
+        after the first read, so retries are idempotent; after that
+        grace window the result expires and later reads see ``gone``.
 
         Args:
             job_id: The job identifier.
@@ -595,7 +606,7 @@ class RedisJobStore:
                 ``None`` skips tenant gating in the auth-disabled
                 self-hosted flow. When given, a job owned by another
                 organization — or a legacy job without an owner — reads
-                as ``missing`` and its result is never consumed.
+                as ``missing``.
 
         Returns:
             The job's state as seen by this read.
@@ -628,23 +639,24 @@ class RedisJobStore:
         return owner is not None and _text(owner) == org
 
     def _claim_result(self, job_id: str, org: str | None) -> dict[str, Any] | None:
-        """Claim the stored result once, deleting it in the same step.
+        """Read a stored result, keeping it for the idempotent grace window.
 
-        The ownership re-check and the delete run in one watched
-        transaction (an atomic guarded claim), so no reader can consume
-        a result it is not allowed to see even when the gating read and
-        the claim interleave with another tenant's poll. A plain probe
-        keeps polls of still-running jobs (no result yet) off that
-        transaction.
+        The first read shortens the result key's TTL to
+        :data:`RESULT_GRACE_SECONDS`, records a marker, and removes the
+        id from the unclaimed-results index in one watched transaction.
+        Concurrent or later reads within the grace window return the
+        same result; after the TTL expires the key disappears and the
+        job reads as ``gone``.
         """
         result_key = RESULT_PREFIX + job_id
         owner_key = OWNER_PREFIX + job_id
+        grace_key = RESULT_GRACE_PREFIX + job_id
         if self._redis.get(result_key) is None:
             return None
         with self._redis.pipeline() as pipe:
             while True:
                 try:
-                    pipe.watch(result_key, owner_key)  # type: ignore[no-untyped-call]
+                    pipe.watch(result_key, owner_key, grace_key)  # type: ignore[no-untyped-call]
                     owner = pipe.get(owner_key)
                     if org is not None and _text(owner) != org:
                         pipe.unwatch()
@@ -653,11 +665,21 @@ class RedisJobStore:
                     if raw is None:
                         pipe.unwatch()
                         return None
+                    already_grace = pipe.get(grace_key) is not None
+                    remaining = int(pipe.ttl(result_key))
+                    if remaining == -2:
+                        pipe.unwatch()
+                        return None
+                    grace = _grace_ttl(remaining)
+                    if already_grace:
+                        pipe.unwatch()
+                        return _result_with_expiry(_text(raw), grace)
                     pipe.multi()
-                    pipe.delete(result_key)
+                    pipe.set(grace_key, "1", ex=grace)
+                    pipe.expire(result_key, grace)
                     pipe.zrem(RESULTS_KEY, job_id)
                     pipe.execute()
-                    return cast(dict[str, Any], json.loads(_text(raw)))
+                    return _result_with_expiry(_text(raw), grace)
                 except redis.WatchError:
                     continue
 

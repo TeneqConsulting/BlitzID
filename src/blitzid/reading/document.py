@@ -42,7 +42,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Literal, Protocol
@@ -119,6 +119,7 @@ class QualityReport:
             or ``"n/a"``.
         verdict: ``"pass"`` (no fail), ``"warn"`` (warns, no fail), or
             ``"reject"`` (any fail).
+        metrics: Raw measured values behind the numeric checks.
     """
 
     quad: tuple[tuple[int, int], ...] | None
@@ -128,6 +129,7 @@ class QualityReport:
     face_found: bool | None
     checks: dict[str, CheckResult]
     verdict: str
+    metrics: dict[str, float] = field(default_factory=dict)
 
 
 def _order_corners(points: np.ndarray) -> tuple[tuple[int, int], ...]:
@@ -632,6 +634,7 @@ class DocumentCropper:
             crop, side, self._detector, self._detector_lock
         )
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        height, width = crop.shape[:2]
         checks: dict[str, CheckResult] = {
             "document_found": "pass",
             "aspect_ratio": _check_aspect_ratio(crop),
@@ -640,7 +643,12 @@ class DocumentCropper:
             "brightness": _check_brightness(gray),
             "face_present": face_check,
         }
-        height, width = crop.shape[:2]
+        metrics = {
+            "aspect_ratio": round(width / height, 4),
+            "resolution": float(min(width, height)),
+            "sharpness": round(float(cv2.Laplacian(gray, cv2.CV_64F).var()), 2),
+            "brightness": round(float(gray.mean()), 2),
+        }
         return QualityReport(
             quad=quad,
             width=width,
@@ -649,4 +657,5 @@ class DocumentCropper:
             face_found=face_found,
             checks=checks,
             verdict=_verdict(checks),
+            metrics=metrics,
         )

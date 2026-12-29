@@ -78,8 +78,8 @@ def _handler(state: _FakeApi) -> type[BaseHTTPRequestHandler]:
                 202,
                 {
                     "job_id": job_id,
-                    "status": "queued",
-                    "status_url": f"/v1/jobs/{job_id}",
+                    "status_path": f"/v1/jobs/{job_id}",
+                    "expires_in": 900,
                 },
             )
 
@@ -172,7 +172,7 @@ def test_docs_quickstart_curl_flow_submits_polls_and_saves(
         tmp_path / "td3_passport_specimen.jpg"
     ).read_bytes() == SPECIMEN.read_bytes()
     submitted = json.loads((tmp_path / "submitted.json").read_text(encoding="utf-8"))
-    assert submitted["status_url"].startswith("/v1/jobs/")
+    assert submitted["status_path"].startswith("/v1/jobs/")
     _assert_saved_done(tmp_path)
     assert state.submitted == 1
     assert max(state.polls.values()) == 2

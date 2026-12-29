@@ -27,7 +27,7 @@ from datetime import date
 from types import MappingProxyType
 from typing import Literal
 
-from blitzid._dates import parse_date
+from blitzid._dates import parse_date, parse_mrz_date
 from blitzid.face._attributes import FaceAttributes
 from blitzid.reading.barcode import BarcodeRecord
 from blitzid.reading.mrz import MRZRecord
@@ -81,10 +81,7 @@ def _photo_rows(
 ) -> list[PhotoComparison]:
     """Build the photo-vs-document rows (age and sex)."""
     if photo is None:
-        return [
-            PhotoComparison("age", "unavailable", None, None, None),
-            PhotoComparison("sex", "unavailable", None, None, None),
-        ]
+        return []
     birth = _document_birth(mrz, printed, today)
     age = None if birth is None else _age_in_years(birth, today)
     document_sex = (mrz.sex if mrz is not None else None) or printed["sex"][0]
@@ -100,7 +97,7 @@ def _photo_rows(
             field="sex",
             verdict=_sex_verdict(document_sex, photo.gender),
             document_value=document_sex,
-            photo_value=photo.gender,
+            photo_value=_PHOTO_SEXES.get(photo.gender),
             photo_confidence=photo.gender_confidence,
         ),
     ]
@@ -179,7 +176,8 @@ class FieldComparison:
         verdict: ``"match"``, ``"partial"`` (names share only some
             words), ``"mismatch"``, or ``"unavailable"`` (a side holds
             no usable value, so nothing was compared).
-        mrz_value: The code strip's raw value (the trustworthy copy).
+        code_value: The code strip's value (the trustworthy copy; dates
+            normalized to ISO 8601).
         printed_value: The printed side's value.
         printed_confidence: The model's confidence for the printed
             value.
@@ -187,7 +185,7 @@ class FieldComparison:
 
     field: str
     verdict: Verdict
-    mrz_value: str | None
+    code_value: str | None
     printed_value: str | None
     printed_confidence: float | None
 
@@ -204,7 +202,8 @@ class PhotoComparison:
         document_value: The document's value — exact age in years for
             ``"age"``, the sex marker (M/F/X) for ``"sex"``. This is
             the trustworthy side.
-        photo_value: The photo model's label (``"20-29"``, ``"Female"``).
+        photo_value: The photo model's value (age band for age rows,
+            normalized sex ``M``/``F`` for sex rows).
         photo_confidence: The photo model's softmax score for it.
     """
 
@@ -230,7 +229,7 @@ class BarcodeComparison:
             structured extraction recovered one.
         printed_confidence: The extraction confidence for the printed
             value.
-        mrz_value: The code strip's value for the same field, when the
+        code_value: The code strip's value for the same field, when the
             document also carries an MRZ that holds it.
     """
 
@@ -239,7 +238,7 @@ class BarcodeComparison:
     barcode_value: str | None
     printed_value: str | None
     printed_confidence: float | None
-    mrz_value: str | None = None
+    code_value: str | None = None
 
 
 @dataclass(frozen=True)
@@ -248,13 +247,14 @@ class ConsistencyReport:
 
     Attributes:
         comparisons: One row per compared field between the printed
-            text and the code strip, always all of them.
-        photo_comparisons: The photo-vs-document rows (age, sex),
-            always both of them; ``unavailable`` when no photo
-            attributes were supplied.
+            text and the code strip. Empty when there is no MRZ or all
+            rows would be unavailable.
+        photo_comparisons: The photo-vs-document rows (age, sex).
+            Empty when no photo attributes were supplied or all rows
+            would be unavailable.
         barcode_comparisons: The barcode-vs-printed rows (and barcode
-            vs code strip where both exist) when a PDF417 record was
-            supplied; empty when the document carries no barcode.
+            vs code strip where both exist). Empty when the document
+            carries no barcode or all rows would be unavailable.
         consistent: False when any row in any block is a mismatch or
             when there is no usable comparison evidence. Partial
             matches stay visible in the rows but leave this flag true.
@@ -264,6 +264,8 @@ class ConsistencyReport:
     photo_comparisons: tuple[PhotoComparison, ...]
     consistent: bool
     barcode_comparisons: tuple[BarcodeComparison, ...] = ()
+    document_consistent: bool = True
+    photo_consistent: bool = True
 
 
 def document_photo(attributes: Sequence[FaceAttributes]) -> FaceAttributes | None:
@@ -321,6 +323,7 @@ def _barcode_rows(
     barcode: BarcodeRecord,
     printed: dict[str, tuple[str | None, float | None]],
     mrz: MRZRecord | None,
+    today: date,
 ) -> list[BarcodeComparison]:
     """Build the barcode-vs-printed rows (with the strip value where held)."""
     rows: list[BarcodeComparison] = []
@@ -329,9 +332,10 @@ def _barcode_rows(
         printed_value, confidence = printed.get(
             _barcode_printed_field(field), (None, None)
         )
-        mrz_value: str | None = None
+        code_value: str | None = None
         if mrz is not None and field in _BARCODE_MRZ_FIELDS:
-            mrz_value = getattr(mrz, _BARCODE_MRZ_FIELDS[field]) or None
+            raw_mrz_value = getattr(mrz, _BARCODE_MRZ_FIELDS[field]) or None
+            code_value = _display_mrz_value(raw_mrz_value, field, today)
         if field.startswith("date_of_"):
             verdict = _barcode_date_verdict(barcode_value, printed_value)
         elif field in _NAME_FIELDS:
@@ -345,7 +349,7 @@ def _barcode_rows(
                 barcode_value=barcode_value,
                 printed_value=printed_value,
                 printed_confidence=confidence,
-                mrz_value=mrz_value,
+                code_value=code_value,
             )
         )
     return rows
@@ -409,22 +413,41 @@ def cross_check(
     """
     today = today or date.today()
     printed = _printed_values(structured)
-    rows = _field_rows(mrz, printed, today)
-    photo_rows = _photo_rows(photo, mrz, printed, today)
-    barcode_rows = _barcode_rows(barcode, printed, mrz) if barcode is not None else []
-    all_rows: tuple[FieldComparison | PhotoComparison | BarcodeComparison, ...] = (
+    rows = _drop_all_unavailable(_field_rows(mrz, printed, today))
+    photo_rows = _drop_all_unavailable(_photo_rows(photo, mrz, printed, today))
+    barcode_rows = (
+        _drop_all_unavailable(_barcode_rows(barcode, printed, mrz, today))
+        if barcode is not None
+        else []
+    )
+    document_rows: tuple[FieldComparison | BarcodeComparison, ...] = (
         *rows,
-        *photo_rows,
         *barcode_rows,
     )
-    evidence = any(row.verdict in {"match", "partial"} for row in all_rows)
-    clean = evidence and all(row.verdict != "mismatch" for row in all_rows)
+    document_evidence = any(
+        row.verdict in {"match", "partial"} for row in document_rows
+    )
+    document_consistent = document_evidence and all(
+        row.verdict != "mismatch" for row in document_rows
+    )
+    photo_consistent = all(row.verdict != "mismatch" for row in photo_rows)
     return ConsistencyReport(
         comparisons=tuple(rows),
         photo_comparisons=tuple(photo_rows),
-        consistent=clean,
+        consistent=document_consistent and photo_consistent,
         barcode_comparisons=tuple(barcode_rows),
+        document_consistent=document_consistent,
+        photo_consistent=photo_consistent,
     )
+
+
+def _drop_all_unavailable[RowT: (FieldComparison, PhotoComparison, BarcodeComparison)](
+    rows: list[RowT],
+) -> list[RowT]:
+    """Suppress a block whose rows are all ``unavailable``."""
+    if rows and all(row.verdict == "unavailable" for row in rows):
+        return []
+    return rows
 
 
 def _field_rows(
@@ -433,21 +456,25 @@ def _field_rows(
     today: date,
 ) -> list[FieldComparison]:
     """Compare each printed field against the code-strip copy."""
+    if mrz is None:
+        return []
     rows = []
     for field in _COMPARED_FIELDS:
-        mrz_value = getattr(mrz, _MRZ_FIELDS.get(field, field)) or None if mrz else None
+        raw_mrz_value = (
+            getattr(mrz, _MRZ_FIELDS.get(field, field)) or None if mrz else None
+        )
         printed_value, confidence = printed[field]
         if field in _MRZ_FIELDS:
-            verdict = _date_verdict(mrz_value, printed_value, field, today)
+            verdict = _date_verdict(raw_mrz_value, printed_value, field, today)
         elif field in _NAME_FIELDS:
-            verdict = _name_verdict(mrz_value, printed_value)
+            verdict = _name_verdict(raw_mrz_value, printed_value)
         else:
-            verdict = _text_verdict(mrz_value, printed_value)
+            verdict = _text_verdict(raw_mrz_value, printed_value)
         rows.append(
             FieldComparison(
                 field=field,
                 verdict=verdict,
-                mrz_value=mrz_value,
+                code_value=_display_mrz_value(raw_mrz_value, field, today),
                 printed_value=printed_value,
                 printed_confidence=confidence,
             )
@@ -510,25 +537,16 @@ def _text_verdict(mrz_value: str | None, printed_value: str | None) -> Verdict:
 
 
 def _mrz_date(raw: str, *, expiry: bool, today: date) -> date | None:
-    """Parse a raw ``YYMMDD`` code-strip date.
+    """Parse a raw ``YYMMDD`` code-strip date."""
+    return parse_mrz_date(raw, expiry=expiry, today=today)
 
-    Expiry dates land in the 2000s. Birth dates take the most recent
-    century that does not put the date after *today*, the same rule the
-    extraction prompts state.
-    """
-    if len(raw) != 6 or not raw.isdigit():
-        return None
-    yy, mm, dd = int(raw[:2]), int(raw[2:4]), int(raw[4:])
-    try:
-        parsed = date(2000 + yy, mm, dd)
-    except ValueError:
-        return None
-    if not expiry and parsed > today:
-        try:
-            return date(1900 + yy, mm, dd)
-        except ValueError:
-            return None
-    return parsed
+
+def _display_mrz_value(raw: str | None, field: str, today: date) -> str | None:
+    """Show MRZ dates in ISO 8601 alongside printed/barcode dates."""
+    if raw is None or not field.startswith("date_of_"):
+        return raw
+    parsed = parse_mrz_date(raw, expiry=field == "date_of_expiry", today=today)
+    return parsed.isoformat() if parsed is not None else None
 
 
 def _printed_date(raw: str) -> date | None:

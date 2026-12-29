@@ -16,33 +16,37 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Mapping
-from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from collections.abc import Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from threading import BoundedSemaphore, Lock
 from types import MappingProxyType
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 
-from blitzid._image import crop_with_padding, preflight_encoded_image
-from blitzid.api._pdf import is_pdf_bytes, iter_pdf_pages
-from blitzid.api._upload import decode_image_bytes, dims_within_bounds, encode_jpeg_b64
-from blitzid.exceptions import BlitzIDError, ModelError
+from blitzid._image import preflight_encoded_image
+from blitzid.api._pdf import is_pdf_bytes, iter_pdf_pages, pdf_page_count
+from blitzid.api._sections import _SECTION_RUNNERS, _JobMemo
+from blitzid.api._upload import decode_image_bytes, dims_within_bounds
+from blitzid.exceptions import (
+    BarcodeError,
+    BlitzIDError,
+    FaceVerificationError,
+    ImageError,
+    ModelError,
+    MRZError,
+)
 from blitzid.face._antispoof import AntiSpoofReader
-from blitzid.face._attributes import FaceAttributeReader, FaceAttributes
-from blitzid.face._face import Face
+from blitzid.face._attributes import FaceAttributeReader
 from blitzid.face.detector import FaceDetectorDNN
 from blitzid.face.verifier import FaceVerifier
-from blitzid.reading.barcode import BarcodeReader, BarcodeRecord
-from blitzid.reading.consistency import cross_check, document_photo
-from blitzid.reading.document import DocumentCropper, QualityReport
-from blitzid.reading.forensics import analyze_forensics
-from blitzid.reading.mrz import MRZReader, MRZRecord, printed_lines
-from blitzid.reading.ocr import OCRText, RapidOCRReader
-from blitzid.reading.structurize import StructuredOCR, StructuredOCRReader
+from blitzid.reading.barcode import BarcodeReader
+from blitzid.reading.document import DocumentCropper
+from blitzid.reading.mrz import MRZReader
+from blitzid.reading.ocr import RapidOCRReader
+from blitzid.reading.structurize import StructuredOCRReader
 
-FACE_CROP_PADDING = 0.2
 #: Section types that need every OCR line, not just the MRZ code strip.
 _FULL_OCR_TYPES = frozenset({"ocr", "structured", "consistency"})
 #: Section groups that can run concurrently without sharing mutable work.
@@ -121,7 +125,21 @@ class Engines:
 def _check_deadline(deadline: float | None) -> None:
     """Raise when a job has exceeded its wall-clock budget."""
     if deadline is not None and time.monotonic() > deadline:
-        raise BlitzIDError("analysis deadline exceeded")
+        raise _DeadlineExceeded("analysis deadline exceeded")
+
+
+def _job_input(
+    types: list[str], kind: str, page_count: int | None = None
+) -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "types": list(dict.fromkeys(types)),
+        "page_count": page_count,
+    }
+
+
+class _DeadlineExceeded(BlitzIDError):
+    """A job ran past its wall-clock budget."""
 
 
 def run_job(
@@ -129,36 +147,88 @@ def run_job(
     types: list[str],
     engines: Engines,
     deadline: float | None = None,
+    *,
+    include_crops: bool = True,
+    include_raw_text: bool = False,
 ) -> dict[str, Any]:
     """Run the requested analyses and build the result dict.
 
-    Per-section failures (``BlitzIDError`` subclasses) are captured as
-    section errors; other sections still return. A per-job memo shares
-    detection, OCR, and LLM results between sections that need them.
-    PDF bytes are rasterized per page and each page runs through the
-    same path. When *deadline* (a ``time.monotonic`` value) has passed,
-    the job fails with ``analysis deadline exceeded`` instead of
-    grinding on.
+    Per-section failures (including unexpected exceptions) are captured
+    as structured section errors; other sections still return. A per-job
+    memo shares detection, OCR, and LLM results between sections that
+    need them. PDF bytes are rasterized per page and each page runs
+    through the same path.
 
     Returns:
-        For image bytes, ``{"state": "done", "<type>": <section>, ...}``;
-        for PDF bytes, ``{"state": "done", "pages": [{"page": n,
-        "<type>": <section>, ...}, ...]}``. Duplicates deduped, one
-        section per requested type per image or page.
+        For image bytes, ``{"state": "done", "input": {...},
+        "<type>": <section>, ...}``; for PDF bytes, ``{"state": "done",
+        "input": {...}, "pages": [...]}``. A job whose requested sections
+        all failed has ``state: "failed"`` with the section results kept.
     """
     if is_pdf_bytes(image):
-        return _run_pdf_job(image, types, engines, deadline)
+        return _run_pdf_job(
+            image,
+            types,
+            engines,
+            deadline,
+            include_crops=include_crops,
+            include_raw_text=include_raw_text,
+        )
+    input_meta = _job_input(types, "image")
     try:
         _check_deadline(deadline)
-        preflight_encoded_image(image)
-        img = decode_image_bytes(image)
+        try:
+            preflight_encoded_image(image)
+            img = decode_image_bytes(image)
+        except ImageError:
+            img = None
         if img is None or not dims_within_bounds(img):
-            return {"state": "failed", "error": "stored image bytes failed validation"}
-        sections = _run_sections(img, types, engines, deadline, encoded=image)
+            return {
+                "state": "failed",
+                "error": "stored image bytes failed validation",
+                "error_code": "stored_image_invalid",
+                "input": input_meta,
+            }
+        sections = _run_sections(
+            img,
+            types,
+            engines,
+            deadline,
+            encoded=image,
+            include_crops=include_crops,
+            include_raw_text=include_raw_text,
+        )
         _check_deadline(deadline)
-        return {"state": "done", **sections}
+        if _all_sections_failed(sections.values()):
+            return {
+                "state": "failed",
+                "error": "all requested analysis sections failed",
+                "error_code": "analysis_failed",
+                "input": input_meta,
+                **sections,
+            }
+        return {"state": "done", "input": input_meta, **sections}
+    except _DeadlineExceeded as e:
+        return {
+            "state": "failed",
+            "error": str(e),
+            "error_code": "deadline_exceeded",
+            "input": input_meta,
+        }
     except BlitzIDError as e:
-        return {"state": "failed", "error": str(e)}
+        return {
+            "state": "failed",
+            "error": str(e),
+            "error_code": "analysis_failed",
+            "input": input_meta,
+        }
+    except Exception as e:
+        return {
+            "state": "failed",
+            "error": f"internal error ({type(e).__name__})",
+            "error_code": "internal_error",
+            "input": input_meta,
+        }
 
 
 def _run_pdf_job(
@@ -166,21 +236,94 @@ def _run_pdf_job(
     types: list[str],
     engines: Engines,
     deadline: float | None = None,
+    *,
+    include_crops: bool = True,
+    include_raw_text: bool = False,
 ) -> dict[str, Any]:
     """Rasterize a PDF page-by-page and release each page after analysis."""
     pages = iter_pdf_pages(image)
     result: list[dict[str, Any]] = []
     try:
-        for number, page in enumerate(pages, start=1):
+        for page in pages:
+            number = len(result) + 1
             _check_deadline(deadline)
-            sections = _run_sections(page, types, engines, deadline)
+            sections = _run_sections(
+                page,
+                types,
+                engines,
+                deadline,
+                include_crops=include_crops,
+                include_raw_text=include_raw_text,
+            )
             _check_deadline(deadline)
             result.append({"page": number, **sections})
+    except _DeadlineExceeded as e:
+        return _pdf_failure(image, types, result, str(e), "deadline_exceeded")
     except BlitzIDError as e:
-        return {"state": "failed", "error": str(e)}
+        return _pdf_failure(image, types, result, str(e), "pdf_failed")
+    except Exception as e:
+        return _pdf_failure(
+            image,
+            types,
+            result,
+            f"internal error ({type(e).__name__})",
+            "internal_error",
+        )
     finally:
         pages.close()
-    return {"state": "done", "pages": result}
+    if _all_sections_failed(
+        section for page in result for key, section in page.items() if key != "page"
+    ):
+        return {
+            "state": "failed",
+            "error": "all requested analysis sections failed",
+            "error_code": "analysis_failed",
+            "input": _job_input(types, "pdf", len(result)),
+            "pages": result,
+        }
+    return {
+        "state": "done",
+        "input": _job_input(types, "pdf", len(result)),
+        "pages": result,
+    }
+
+
+def _all_sections_failed(sections: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether there were requested sections and every one errored."""
+    seen = False
+    for section in sections:
+        seen = True
+        if section.get("status") != "error":
+            return False
+    return seen
+
+
+def _pdf_failure(
+    image: bytes,
+    types: list[str],
+    pages: list[dict[str, Any]],
+    error: str,
+    error_code: str,
+) -> dict[str, Any]:
+    """Build a failed PDF result, keeping the pages that completed.
+
+    ``page_count`` stays unknown (``None``) when the PDF itself cannot
+    be counted; ``failed_page`` is the 1-based page that failed or the
+    next one to process.
+    """
+    page_count: int | None = None
+    try:
+        page_count = pdf_page_count(image)
+    except BlitzIDError:
+        page_count = None
+    return {
+        "state": "failed",
+        "error": error,
+        "error_code": error_code,
+        "input": _job_input(types, "pdf", page_count),
+        "failed_page": len(pages) + 1,
+        "pages": pages,
+    }
 
 
 def _run_sections(
@@ -189,13 +332,16 @@ def _run_sections(
     engines: Engines,
     deadline: float | None = None,
     encoded: bytes | None = None,
+    *,
+    include_crops: bool = True,
+    include_raw_text: bool = False,
 ) -> dict[str, Any]:
     """Build one image's sections, one entry per requested type.
 
     Independent section branches run concurrently on a bounded thread
-    pool; each section still captures its own ``BlitzIDError`` and the
-    result keeps the requested type order. *encoded* carries the upload
-    bytes for metadata hints; PDF pages have no per-page encoded source.
+    pool; each section captures its own failure and the result keeps
+    the requested type order. *encoded* carries the upload bytes for
+    metadata hints; PDF pages have no per-page encoded source.
     """
     ordered = list(dict.fromkeys(types))
     memo = _JobMemo(
@@ -204,6 +350,8 @@ def _run_sections(
             analysis_type in _FULL_OCR_TYPES for analysis_type in ordered
         ),
         full_page_ocr="ocr" in ordered,
+        include_crops=include_crops,
+        include_raw_text=include_raw_text,
     )
     groups: list[list[str]] = [[] for _ in _SECTION_BRANCHES]
     for analysis_type in ordered:
@@ -218,15 +366,37 @@ def _run_sections(
     return {analysis_type: sections[analysis_type] for analysis_type in ordered}
 
 
+def _section_error(exc: Exception) -> dict[str, Any]:
+    """Build a structured, sanitized section failure."""
+    if isinstance(exc, MRZError):
+        code = "mrz_error"
+    elif isinstance(exc, BarcodeError):
+        code = "barcode_error"
+    elif isinstance(exc, FaceVerificationError):
+        code = "face_verification_error"
+    elif isinstance(exc, ModelError):
+        code = "model_error"
+    elif isinstance(exc, ImageError):
+        code = "image_error"
+    elif isinstance(exc, BlitzIDError):
+        code = "analysis_error"
+    else:
+        code = "internal_error"
+        return {"code": code, "message": f"internal error ({type(exc).__name__})"}
+    return {"code": code, "message": str(exc)}
+
+
 def _run_section(
     analysis_type: str, img: np.ndarray, engines: Engines, memo: _JobMemo
 ) -> dict[str, Any]:
-    """Run one analysis, capturing BlitzIDError as a section error."""
+    """Run one analysis, capturing any failure as a structured section error."""
     start = time.perf_counter()
     try:
         body = _SECTION_RUNNERS[analysis_type](img, engines, memo)
-    except BlitzIDError as e:
-        body = {"error": str(e)}
+        body["status"] = "ok"
+    except Exception as exc:
+        _LOG.warning("section %s failed: %s", analysis_type, type(exc).__name__)
+        body = {"status": "error", "error": _section_error(exc)}
     body["processing_time_ms"] = round((time.perf_counter() - start) * 1000, 1)
     return body
 
@@ -277,378 +447,3 @@ def _run_branches(
     if errors:
         raise errors[0]
     return sections
-
-
-class _JobMemo:
-    """Thread-safe per-job cache with single-flight shared loads.
-
-    Concurrent branches share detection, crop, OCR, and LLM results; each
-    key's loader runs at most once and a ``BlitzIDError`` is cached and
-    re-raised to later callers. Other failures propagate unchanged. The
-    value store is deliberately heterogeneous (``dict[str, Any]``): each
-    key carries its own payload type, with type safety at ``resolve[T]``.
-    """
-
-    def __init__(self, **initial: Any) -> None:
-        self._lock = Lock()
-        self._values: dict[str, Any] = dict(initial)
-        self._pending: dict[str, Future[object]] = {}
-
-    def get(self, key: str, default: Any = None) -> Any:
-        """Return an already-stored value or *default*."""
-        with self._lock:
-            return self._values.get(key, default)
-
-    def resolve[T](self, key: str, load: Callable[[], T]) -> T:
-        """Return the shared value for *key*, computing it once.
-
-        Waiters re-raise a failed owner's outcome; a cached
-        ``BlitzIDError`` is re-raised on later calls too.
-        """
-        with self._lock:
-            if key in self._values:
-                return cast(T, self._unwrap(key))
-            pending = self._pending.get(key)
-            if pending is None:
-                pending = Future()
-                self._pending[key] = pending
-                owner = True
-            else:
-                owner = False
-        if owner:
-            return self._load(key, load, pending)
-        result = pending.result()
-        if isinstance(result, BaseException):
-            raise result
-        return cast(T, result)
-
-    def _load[T](self, key: str, load: Callable[[], T], pending: Future[object]) -> T:
-        """Run the owning load for *key* and publish its outcome.
-
-        ``BaseException`` is caught, published to the pending future so
-        single-flight waiters unblock and see the failure instead of
-        hanging, then re-raised to the owner; only ``BlitzIDError`` is
-        cached for later callers.
-        """
-        try:
-            value = load()
-        except BaseException as exc:
-            with self._lock:
-                if isinstance(exc, BlitzIDError):
-                    self._values[key] = exc
-                self._pending.pop(key, None)
-            pending.set_result(exc)
-            raise
-        with self._lock:
-            self._values[key] = value
-            self._pending.pop(key, None)
-        pending.set_result(value)
-        return value
-
-    def _unwrap(self, key: str) -> object:
-        """Return a cached value, re-raising a cached failure."""
-        value: object = self._values[key]
-        if isinstance(value, BaseException):
-            raise value
-        return value
-
-
-def _face_item(img: np.ndarray, face: Face) -> dict[str, Any]:
-    """Build one face result item (bbox, confidence, landmarks, crop)."""
-    crop = crop_with_padding(img, face.bbox, FACE_CROP_PADDING)
-    return {
-        "bbox": list(face.bbox),
-        "confidence": face.confidence,
-        "landmarks": [[x, y] for x, y in face.landmarks],
-        "crop_base64": encode_jpeg_b64(crop),
-    }
-
-
-def _read_faces(img: np.ndarray, engines: Engines, memo: _JobMemo) -> list[Face]:
-    """Detect the image's faces (shared between sections)."""
-    detector = engines.detector
-    if detector is None:
-        raise ModelError("face engine unavailable (YuNet weights not loaded)")
-
-    def _load() -> list[Face]:
-        with engines.detector_lock:
-            return detector.detect_face_landmarks(img)
-
-    return memo.resolve("faces", _load)
-
-
-def _crop_usable(crop: np.ndarray | None, report: QualityReport) -> bool:
-    """Accept a crop only when it has a quad and no failing check."""
-    return (
-        crop is not None
-        and report.quad is not None
-        and report.checks.get("document_found") == "pass"
-        and report.verdict in {"pass", "warn"}
-    )
-
-
-def _read_document_crop(
-    img: np.ndarray, engines: Engines, memo: _JobMemo
-) -> np.ndarray | None:
-    """Run the classical crop once per job; None when no usable crop."""
-
-    def _load() -> np.ndarray | None:
-        cropper = engines.cropper
-        if cropper is None:
-            return None
-        try:
-            crop, report = cropper.crop_classical(img)
-        except BlitzIDError as exc:
-            _LOG.warning(
-                "classical document crop failed (%s); falling back to full-page OCR",
-                type(exc).__name__,
-            )
-            return None
-        return crop if _crop_usable(crop, report) else None
-
-    return memo.resolve("document_crop", _load)
-
-
-def _read_reading_texts(
-    img: np.ndarray, engines: Engines, memo: _JobMemo
-) -> tuple[list[OCRText], np.ndarray]:
-    """Read text lines for the structured and consistency sections.
-
-    Uses a quality-gated classical document crop when available and
-    falls back to full-page OCR; an ``ocr`` section's full-page pass is
-    shared directly instead of cropping.
-
-    Returns:
-        The OCR lines and the image they were read from, so downstream
-        parsing uses the crop's coordinate space when the lines came
-        from a crop and the original frame otherwise.
-    """
-    reader = engines.ocr_reader
-    if reader is None:
-        raise ModelError("ocr analysis requires the initialized RapidOCR engine")
-
-    if memo.get("full_page_ocr", False):
-        return _read_texts(img, engines, memo), img
-
-    def _load() -> tuple[list[OCRText], np.ndarray]:
-        crop = _read_document_crop(img, engines, memo)
-        if crop is None:
-            return _read_texts(img, engines, memo), img
-        with engines.ocr_lock:
-            return reader.read(crop), crop
-
-    return memo.resolve("reading_texts", _load)
-
-
-def _read_texts(img: np.ndarray, engines: Engines, memo: _JobMemo) -> list[OCRText]:
-    """Read the image's text lines (shared between sections)."""
-    reader = engines.ocr_reader
-    if reader is None:
-        raise ModelError("ocr analysis requires the initialized RapidOCR engine")
-
-    def _load() -> list[OCRText]:
-        with engines.ocr_lock:
-            return reader.read(img)
-
-    return memo.resolve("texts", _load)
-
-
-def _read_attributes(
-    img: np.ndarray, engines: Engines, memo: _JobMemo
-) -> list[FaceAttributes]:
-    """Predict attributes for the image's faces (shared between sections)."""
-    reader = engines.attribute_reader
-    if reader is None:
-        raise ModelError(
-            "attributes analysis requires the YuNet detector and FastFace weights"
-        )
-
-    def _load() -> list[FaceAttributes]:
-        return reader.read_faces(img, _read_faces(img, engines, memo))
-
-    return memo.resolve("attributes", _load)
-
-
-def _read_mrz(img: np.ndarray, engines: Engines, memo: _JobMemo) -> MRZRecord:
-    """Parse the MRZ, reusing shared OCR only when full OCR is needed."""
-    reader = engines.mrz_reader
-    if reader is None:
-        raise ModelError("mrz analysis requires the initialized RapidOCR engine")
-
-    def _load() -> MRZRecord:
-        if memo.get("full_ocr_required", False):
-            texts, source = _read_reading_texts(img, engines, memo)
-            return reader.parse(texts, img=source)
-        return reader.read(img)
-
-    return memo.resolve("mrz", _load)
-
-
-def _read_barcode(img: np.ndarray, engines: Engines, memo: _JobMemo) -> BarcodeRecord:
-    """Decode the PDF417/AAMVA record (shared between sections)."""
-    reader = engines.barcode_reader
-    if reader is None:
-        raise ModelError("barcode analysis requires the initialized zxing-cpp engine")
-
-    def _load() -> BarcodeRecord:
-        return reader.read(img)
-
-    return memo.resolve("barcode", _load)
-
-
-def _read_structured(
-    img: np.ndarray, engines: Engines, memo: _JobMemo
-) -> StructuredOCR:
-    """Read text lines, then rebuild a typed record via the LLM."""
-    reader = engines.structured_reader
-    if reader is None or engines.ocr_reader is None:
-        raise ModelError(
-            "structured analysis requires the initialized OCR and LLM engines "
-            "(BLITZID_LLM_* config)"
-        )
-
-    def _load() -> StructuredOCR:
-        texts, _source = _read_reading_texts(img, engines, memo)
-        with engines.structured_lock:
-            return reader.read(printed_lines(texts))
-
-    return memo.resolve("structured", _load)
-
-
-def _run_face(img: np.ndarray, engines: Engines, memo: _JobMemo) -> dict[str, Any]:
-    """Build the face section."""
-    faces = _read_faces(img, engines, memo)
-    return {"faces": [_face_item(img, face) for face in faces]}
-
-
-def _run_attributes(
-    img: np.ndarray, engines: Engines, memo: _JobMemo
-) -> dict[str, Any]:
-    """Build the attributes section (age group and gender per face)."""
-    attributes = _read_attributes(img, engines, memo)
-    return {"faces": [asdict(item) for item in attributes]}
-
-
-def _run_antispoof(img: np.ndarray, engines: Engines, memo: _JobMemo) -> dict[str, Any]:
-    """Build the antispoof section (live/paper/screen scores per face)."""
-    reader = engines.antispoof_reader
-    if reader is None:
-        raise ModelError(
-            "antispoof analysis requires the YuNet detector and MiniFASNet weights"
-        )
-    scores = reader.read_faces(img, _read_faces(img, engines, memo))
-    return {"faces": [asdict(item) for item in scores]}
-
-
-def _run_ocr(img: np.ndarray, engines: Engines, memo: _JobMemo) -> dict[str, Any]:
-    """Build the ocr section."""
-    texts = _read_texts(img, engines, memo)
-    return {
-        "lines": [
-            {
-                "bbox": list(text.bbox),
-                "text": text.text,
-                "confidence": text.confidence,
-            }
-            for text in texts
-        ]
-    }
-
-
-def _run_mrz(img: np.ndarray, engines: Engines, memo: _JobMemo) -> dict[str, Any]:
-    """Build the mrz section."""
-    return {"record": asdict(_read_mrz(img, engines, memo))}
-
-
-def _run_barcode(img: np.ndarray, engines: Engines, memo: _JobMemo) -> dict[str, Any]:
-    """Build the barcode section."""
-    return {"record": _read_barcode(img, engines, memo).to_dict()}
-
-
-def _run_structured(
-    img: np.ndarray, engines: Engines, memo: _JobMemo
-) -> dict[str, Any]:
-    """Build the structured section."""
-    return {"record": _read_structured(img, engines, memo).model_dump(mode="json")}
-
-
-def _run_forensics(img: np.ndarray, engines: Engines, memo: _JobMemo) -> dict[str, Any]:
-    """Build the advisory classical tamper-signal section."""
-    report = analyze_forensics(img, encoded_bytes=memo.get("encoded_image"))
-    return asdict(report)
-
-
-def _run_consistency(
-    img: np.ndarray, engines: Engines, memo: _JobMemo
-) -> dict[str, Any]:
-    """Cross-check the printed fields and photo against the document data.
-
-    A document's trustworthy copy is its code strip (MRZ) or its
-    PDF417 barcode; a US/Canadian license back carries the barcode and
-    no MRZ, so a failed MRZ parse is tolerated when the barcode engine
-    is available and the barcode decodes — the report then carries the
-    barcode rows. When neither copy is readable the original error
-    surfaces.
-    """
-    if engines.structured_reader is None or engines.ocr_reader is None:
-        raise ModelError(
-            "consistency analysis requires the initialized OCR and LLM "
-            "engines (BLITZID_LLM_* config) plus the MRZ or barcode engine"
-        )
-    mrz, barcode = _read_code_copies(img, engines, memo)
-    photo = None
-    if engines.attribute_reader is not None:
-        photo = document_photo(_read_attributes(img, engines, memo))
-    report = cross_check(
-        _read_structured(img, engines, memo),
-        mrz=mrz,
-        photo=photo,
-        barcode=barcode,
-    )
-    return asdict(report)
-
-
-def _read_code_copies(
-    img: np.ndarray, engines: Engines, memo: _JobMemo
-) -> tuple[MRZRecord | None, BarcodeRecord | None]:
-    """Read the MRZ and barcode copies, failing when neither is readable.
-
-    A failed MRZ parse is tolerated when the barcode engine is
-    available and the barcode decodes; when neither copy is usable the
-    precise MRZ error surfaces, else the generic requirement.
-    """
-    mrz: MRZRecord | None = None
-    mrz_error: BlitzIDError | None = None
-    if engines.mrz_reader is not None:
-        try:
-            mrz = _read_mrz(img, engines, memo)
-        except BlitzIDError as error:
-            mrz_error = error
-    barcode: BarcodeRecord | None = None
-    if engines.barcode_reader is not None:
-        try:
-            barcode = _read_barcode(img, engines, memo)
-        except BlitzIDError:
-            barcode = None
-    if mrz is None and barcode is None:
-        if mrz_error is not None:
-            raise mrz_error
-        raise ModelError("consistency analysis requires a readable MRZ or barcode")
-    return mrz, barcode
-
-
-_SECTION_RUNNERS: Mapping[
-    str, Callable[[np.ndarray, Engines, _JobMemo], dict[str, Any]]
-] = MappingProxyType(
-    {
-        "face": _run_face,
-        "attributes": _run_attributes,
-        "antispoof": _run_antispoof,
-        "ocr": _run_ocr,
-        "mrz": _run_mrz,
-        "barcode": _run_barcode,
-        "structured": _run_structured,
-        "consistency": _run_consistency,
-        "forensics": _run_forensics,
-    }
-)

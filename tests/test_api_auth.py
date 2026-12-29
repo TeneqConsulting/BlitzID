@@ -35,13 +35,8 @@ def test_health_is_public_but_minimal_when_auth_is_enabled(
     response = auth_client.get("/v1/health")
     assert response.status_code == 200
     body = response.json()
-    assert body["status"] == "ok"
+    assert body == {"status": "ok", "version": body["version"]}
     assert body["version"]
-    assert body["models"] is None
-    assert body["jobs"] is None
-    assert body["redis"] is None
-    assert body["revision"] is None
-    assert body["auth"] is None
 
 
 def test_health_details_are_visible_to_a_valid_key(
@@ -50,9 +45,9 @@ def test_health_details_are_visible_to_a_valid_key(
     response = auth_client.get("/v1/health", headers={"Authorization": VALID_KEY})
     assert response.status_code == 200
     body = response.json()
-    assert body["auth"] is True
+    assert body["auth"] == "ready"
     assert body["redis"] is True
-    assert set(body["models"]) == {
+    assert set(body["models"]) >= {
         "face",
         "verify",
         "attributes",
@@ -61,8 +56,11 @@ def test_health_details_are_visible_to_a_valid_key(
         "mrz",
         "barcode",
         "structured",
+        "consistency",
+        "forensics",
+        "crop",
     }
-    assert set(body["jobs"]) == {"queued", "running", "stored"}
+    assert set(body["jobs"]) == {"queued", "running", "results_pending_claim"}
 
 
 def test_health_detail_check_is_quota_free(auth_client: TestClient) -> None:

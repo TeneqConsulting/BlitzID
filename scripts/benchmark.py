@@ -28,6 +28,7 @@ import onnxruntime as ort  # type: ignore[import-untyped]
 
 from blitzid import (
     AntiSpoofReader,
+    BarcodeHeight,
     BarcodeReader,
     BarcodeRecord,
     DocumentCropper,
@@ -524,7 +525,7 @@ def _consistency_inputs() -> tuple[
         expiry_date=date(2024, 12, 10),
         sex="M",
         license_number="T64235789",
-        height="068 in",
+        height=BarcodeHeight(value=68, unit="in"),
         extra_tags={},
         symbology="PDF417",
     )

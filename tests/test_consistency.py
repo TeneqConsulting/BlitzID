@@ -87,9 +87,9 @@ class TestVerdicts:
         assert _verdicts(report) == dict.fromkeys(_verdicts(report), "match")
         assert report.consistent is True
 
-    def test_no_evidence_is_not_consistent(self) -> None:
+    def test_no_evidence_omits_all_unavailable_rows(self) -> None:
         report = cross_check(StructuredOCR(), _mrz(), today=_TODAY)
-        assert set(_verdicts(report).values()) == {"unavailable"}
+        assert report.comparisons == ()
         assert report.consistent is False
 
     def test_extended_document_number_matches_full_printed_value(self) -> None:
@@ -104,7 +104,7 @@ class TestVerdicts:
     def test_row_keeps_both_sides_and_confidence(self) -> None:
         report = cross_check(_structured(**_MATCHING), _mrz(), today=_TODAY)
         birth = report.comparisons[1]
-        assert birth.mrz_value == "650310"
+        assert birth.code_value == "1965-03-10"
         assert birth.printed_value == "1965-03-10"
         assert birth.printed_confidence == pytest.approx(0.9)
 
@@ -140,7 +140,7 @@ class TestVerdicts:
         report = cross_check(_structured(**values), _mrz(), today=_TODAY)
         row = report.comparisons[-1]
         assert row.verdict == "unavailable"
-        assert row.mrz_value == "F"
+        assert row.code_value == "F"
         assert row.printed_value is None
         assert report.consistent is True
 
@@ -153,6 +153,35 @@ class TestVerdicts:
         values = dict(_MATCHING, sex="f")
         report = cross_check(_structured(**values), _mrz(), today=_TODAY)
         assert _verdicts(report)["sex"] == "match"
+
+    def test_barcode_only_document_omits_mrz_comparisons(self) -> None:
+        from datetime import date as date_type
+        from types import MappingProxyType
+
+        from blitzid import BarcodeHeight, BarcodeRecord
+
+        barcode = BarcodeRecord(
+            jurisdiction="636014",
+            aamva_version="08",
+            jurisdiction_version="00",
+            family_name="DE BRUIJN",
+            given_name="WILLEKE LISELOTTE",
+            middle_name="",
+            birth_date=date_type(1965, 3, 10),
+            issue_date=date_type(2020, 3, 9),
+            expiry_date=date_type(2026, 3, 9),
+            sex="F",
+            license_number="SPECI2014",
+            height=BarcodeHeight(value=69, unit="in"),
+            extra_tags=MappingProxyType({}),
+        )
+        report = cross_check(
+            _structured(**_MATCHING), mrz=None, barcode=barcode, today=_TODAY
+        )
+        assert report.comparisons == ()
+        assert report.photo_comparisons == ()
+        assert report.barcode_comparisons
+        assert report.consistent is True
 
 
 class TestDates:
@@ -211,10 +240,9 @@ class TestDates:
 
 
 class TestPhotoCrossCheck:
-    def test_no_photo_rows_are_unavailable(self) -> None:
+    def test_no_photo_attributes_omit_photo_rows(self) -> None:
         report = cross_check(_structured(**_MATCHING), _mrz(), today=_TODAY)
-        rows = [row.verdict for row in report.photo_comparisons]
-        assert rows == ["unavailable", "unavailable"]
+        assert report.photo_comparisons == ()
         assert report.consistent is True
 
     def test_age_band_match(self) -> None:
@@ -259,6 +287,7 @@ class TestPhotoCrossCheck:
             today=_TODAY,
         )
         assert match.photo_comparisons[1].verdict == "match"
+        assert match.photo_comparisons[1].photo_value == "F"
         clash = cross_check(
             _structured(**_MATCHING),
             _mrz(),

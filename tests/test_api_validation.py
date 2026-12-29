@@ -36,6 +36,7 @@ from api_helpers import (
 
 from blitzid.api._analyze import Engines, run_job
 from blitzid.api._config import ApiConfig
+from blitzid.exceptions import ImageError
 
 
 class TestSubmitValidation:
@@ -53,8 +54,9 @@ class TestSubmitValidation:
 
     def test_missing_image_422(self) -> None:
         with _client(store=MemoryJobStore()) as client:
-            response = client.post(f"{_API}/analyze", data={"types": "face"})
+            response = client.post(f"{_API}/analyze", files={"types": (None, "face")})
             assert response.status_code == 422
+            assert response.json()["error"]["details"] == {"field": "image"}
 
     def test_nine_repeated_types_fields_are_accepted(self) -> None:
         types = [
@@ -84,6 +86,7 @@ class TestSubmitValidation:
                 headers={"Content-Type": "multipart/form-data; boundary=b"},
             )
         assert response.status_code == 400
+        assert response.json()["error"]["code"] == "invalid_upload"
 
     def test_unsupported_multipart_charset_400(self) -> None:
         body = (
@@ -322,7 +325,7 @@ class TestSubmitValidation:
         with _client(store=MemoryJobStore()) as client:
             response = _submit(client, types="face")
         assert response.status_code == 202
-        assert response.json()["status"] == "queued"
+        assert response.json()["status_path"].startswith("/v1/jobs/")
 
     @pytest.mark.parametrize("data", [b"", b"\x00\x01\x02not-an-image"])
     def test_corrupt_bytes_400(self, data: bytes) -> None:
@@ -355,6 +358,24 @@ class TestSubmitValidation:
                 assert set(page) == {"page", "face", "ocr"}
                 assert page["ocr"]["lines"][0]["text"] == "ID"
                 assert page["face"]["processing_time_ms"] >= 0
+
+    def test_pdf_partial_page_failure_keeps_completed_pages(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from blitzid.api import _analyze
+
+        def pages(*_args: Any, **_kwargs: Any) -> Any:
+            yield np.zeros((100, 100, 3), dtype=np.uint8)
+            raise ImageError("page 2 render failed")
+
+        monkeypatch.setattr(_analyze, "iter_pdf_pages", pages)
+        result = run_job(b"%PDF-1.4 stub", ["face"], _stub_engines())
+        assert result["state"] == "failed"
+        assert result["error_code"] == "pdf_failed"
+        assert result["failed_page"] == 2
+        assert result["input"]["page_count"] is None
+        assert [page["page"] for page in result["pages"]] == [1]
+        assert "face" in result["pages"][0]
 
     def test_pdf_too_many_pages_400(self, pdf_factory: Callable[..., bytes]) -> None:
         with _client(store=MemoryJobStore()) as client:
@@ -420,6 +441,15 @@ class TestSubmitValidation:
             assert _submit(client, types="ocr").status_code == 202
 
 
+def _assert_missing_engines(models: dict[str, bool]) -> None:
+    """Assert the engine flags for an engine-less deployment."""
+    assert models["face"] is False
+    assert models["ocr"] is False
+    assert models["structured"] is False
+    assert models["mrz"] is False
+    assert models["forensics"] is True
+
+
 class TestHealth:
     @pytest.mark.parametrize("revision", [None, "", "a" * 40])
     def test_package_version_and_build_revision(
@@ -433,7 +463,7 @@ class TestHealth:
             body = client.get(f"{_API}/health").json()
             schema = client.get("/openapi.json").json()
         assert body["version"] == schema["info"]["version"] == version("blitzid")
-        assert body["revision"] == (revision or None)
+        assert body.get("revision") == (revision or None)
 
     def test_reports_engines_redis_and_jobs(self) -> None:
         with _client(store=MemoryJobStore(), engines=_stub_engines()) as client:
@@ -441,18 +471,40 @@ class TestHealth:
             assert response.status_code == 200
             body = response.json()
             assert body["status"] == "ok"
-            assert body["models"] == {
-                "face": True,
-                "verify": True,
-                "attributes": True,
-                "antispoof": True,
-                "ocr": True,
-                "mrz": True,
-                "barcode": True,
-                "structured": True,
+            models = body["models"]
+            assert set(models) >= {
+                "face",
+                "verify",
+                "attributes",
+                "antispoof",
+                "ocr",
+                "mrz",
+                "barcode",
+                "structured",
+                "consistency",
+                "forensics",
+                "crop",
             }
+            for name in (
+                "face",
+                "verify",
+                "attributes",
+                "antispoof",
+                "ocr",
+                "mrz",
+                "barcode",
+                "structured",
+                "consistency",
+                "forensics",
+            ):
+                assert models[name] is True
+            assert isinstance(models["crop"], bool)
             assert body["redis"] is True
-            assert set(body["jobs"]) == {"queued", "running", "stored"}
+            assert set(body["jobs"]) == {
+                "queued",
+                "running",
+                "results_pending_claim",
+            }
 
     def test_degraded_without_engines_and_redis(
         self, monkeypatch: pytest.MonkeyPatch
@@ -463,19 +515,11 @@ class TestHealth:
             response = client.get(f"{_API}/health")
             assert response.status_code == 503
             body = response.json()
-            assert body["status"] == "degraded"
-            assert (body["version"], body["revision"]) == (version("blitzid"), "a" * 40)
-            assert body["redis"] is False
-            assert body["models"] == {
-                "face": False,
-                "verify": False,
-                "attributes": False,
-                "antispoof": False,
-                "ocr": False,
-                "mrz": False,
-                "barcode": False,
-                "structured": False,
-            }
+        assert body["status"] == "degraded"
+        assert (body["version"], body["revision"]) == (version("blitzid"), "a" * 40)
+        assert body["redis"] is False
+        assert body["jobs"] is None
+        _assert_missing_engines(body["models"])
 
     def test_missing_engines_stay_200(self) -> None:
         engines = Engines(detector=None, ocr_reader=None, mrz_reader=None)
@@ -524,12 +568,14 @@ def test_job_deadline_is_checked_after_the_last_section(
         _stub_engines(),
         deadline=time.monotonic() + 0.01,
     )
-    assert result == {"state": "failed", "error": "analysis deadline exceeded"}
+    assert result["state"] == "failed"
+    assert result["error"] == "analysis deadline exceeded"
+    assert result["error_code"] == "deadline_exceeded"
+    assert result["input"] == {"kind": "image", "types": ["face"], "page_count": None}
 
 
 def _assert_openapi_description(description: str) -> None:
     assert "## Quickstart" in description
-    assert "docs/integration.md#hosted-quickstart" in description
     assert "`POST /v1/verify` is a separate endpoint" in description
     assert "429 rate_limited" in description
     assert "429 quota_exceeded" in description
@@ -579,25 +625,13 @@ class TestOpenAPI:
                     [{"bearerAuth": []}]
                 ]
 
-    def test_job_result_is_typed_and_documented(self) -> None:
-        with _client(store=MemoryJobStore()) as client:
-            schema = client.get("/openapi.json").json()
-        operation = schema["paths"]["/v1/jobs/{job_id}"]["get"]
-        assert {"200", "404", "410"} <= set(operation["responses"])
-        claimed = operation["responses"]["200"]["content"]["application/json"]
-        assert claimed["schema"]["$ref"] == "#/components/schemas/JobResponse"
-        job = schema["components"]["schemas"]["JobResponse"]
-        assert job["properties"]["status"]["enum"] == [
-            "queued",
-            "running",
-            "done",
-            "failed",
-        ]
-        landmarks = schema["components"]["schemas"]["FaceItem"]["properties"][
-            "landmarks"
-        ]
+    @staticmethod
+    def _assert_job_schema(schemas: dict[str, Any]) -> None:
+        job = schemas["JobResponse"]["properties"]
+        assert job["status"]["enum"] == ["queued", "running", "done", "failed"]
+        landmarks = schemas["FaceItem"]["properties"]["landmarks"]
         assert landmarks["items"]["items"]["type"] == "number"
-        for section in (
+        expected = {
             "face",
             "attributes",
             "antispoof",
@@ -608,37 +642,55 @@ class TestOpenAPI:
             "consistency",
             "forensics",
             "pages",
-        ):
-            assert section in job["properties"]
-        forensics = schema["components"]["schemas"]["ForensicsSection"]
-        assert {
+        }
+        assert expected <= set(job)
+
+    @staticmethod
+    def _assert_business_schemas(schemas: dict[str, Any]) -> None:
+        forensics = schemas["ForensicsSection"]["properties"]
+        expected_forensics = {
             "width",
             "height",
-            "analyzed_width",
-            "analyzed_height",
             "flagged",
-            "advisory",
             "copy_move",
             "ela",
             "jpeg_grid",
             "metadata",
-        } <= set(forensics["properties"])
-        consistency = schema["components"]["schemas"]["ConsistencySection"]
-        assert {
+        }
+        assert expected_forensics <= set(forensics)
+        assert "advisory" not in forensics
+        assert "analyzed_width" not in forensics
+        consistency = schemas["ConsistencySection"]["properties"]
+        expected_consistency = {
             "comparisons",
             "photo_comparisons",
             "barcode_comparisons",
             "consistent",
-        } <= set(consistency["properties"])
-        barcode_row = schema["components"]["schemas"]["BarcodeComparison"]
-        assert {
+            "document_consistent",
+            "photo_consistent",
+            "summary",
+        }
+        assert expected_consistency <= set(consistency)
+        barcode_row = schemas["BarcodeComparison"]["properties"]
+        assert set(barcode_row) == {
             "field",
             "verdict",
             "barcode_value",
             "printed_value",
             "printed_confidence",
-            "mrz_value",
-        } == set(barcode_row["properties"])
+            "code_value",
+        }
+
+    def test_job_result_is_typed_and_documented(self) -> None:
+        with _client(store=MemoryJobStore()) as client:
+            schema = client.get("/openapi.json").json()
+        operation = schema["paths"]["/v1/jobs/{job_id}"]["get"]
+        assert {"200", "404", "410"} <= set(operation["responses"])
+        claimed = operation["responses"]["200"]["content"]["application/json"]
+        assert claimed["schema"]["$ref"] == "#/components/schemas/JobResponse"
+        schemas = schema["components"]["schemas"]
+        self._assert_job_schema(schemas)
+        self._assert_business_schemas(schemas)
 
     def test_uploads_are_documented_and_named(self) -> None:
         with _client(store=MemoryJobStore()) as client:
@@ -662,6 +714,7 @@ class TestOpenAPI:
         assert {"400", "413", "422", "503"} <= set(
             schema["paths"]["/v1/analyze"]["post"]["responses"]
         )
+        assert "408" in schema["paths"]["/v1/analyze"]["post"]["responses"]
 
     def test_protected_operations_document_auth_and_limit_responses(self) -> None:
         with _client(store=MemoryJobStore()) as client:
@@ -677,13 +730,18 @@ class TestOpenAPI:
         ]
         for operation in operations:
             responses = operation["responses"]
-            assert {"401", "403", "429"} <= set(responses)
-            for code in ("401", "403", "429"):
+            assert {"401", "403", "429", "503"} <= set(responses)
+            for code in ("401", "403", "429", "503"):
                 schema_ref = responses[code]["content"]["application/json"]["schema"]
                 assert schema_ref["$ref"] == "#/components/schemas/ErrorResponse"
             assert "Retry-After" in responses["429"]["headers"]
         error = schema["components"]["schemas"]["ErrorResponse"]
         assert set(error["properties"]) == {"error"}
+        assert set(schema["components"]["schemas"]["ErrorDetail"]["properties"]) == {
+            "code",
+            "message",
+            "details",
+        }
 
     def test_validation_errors_use_the_error_envelope_schema(self) -> None:
         with _client(store=MemoryJobStore()) as client:
@@ -704,6 +762,7 @@ class TestOpenAPI:
         assert "redis" in description
         assert "auth" in description
         assert "required engine" in description
+        assert "422" not in schema["paths"]["/v1/health"]["get"]["responses"]
 
 
 class TestIngestLimits:
