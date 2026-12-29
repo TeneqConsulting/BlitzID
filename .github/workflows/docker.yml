@@ -95,19 +95,19 @@ jobs:
           echo "$RESULT" | jq .
           test "$STATUS" = "done"
           echo "$RESULT" | jq -e '
-            .face.error == null and .ocr.error == null and .mrz.error == null and
-            .forensics.error == null and
+            .face.status == "ok" and .ocr.status == "ok" and
+            .mrz.status == "ok" and .forensics.status == "ok" and
             (.face.faces | type == "array" and length > 0) and
             (.ocr.lines | type == "array" and length > 0) and
             .mrz.record.mrz_type == "TD1" and .mrz.record.surname == "DE BRUIJN" and
-            (.forensics.advisory | contains("not proof of forgery")) and
             .forensics.metadata.format == "JPEG" and
             (.forensics.copy_move.regions | type == "array")'
           curl -fsS \
             -F image=@images/nl_td1_id_specimen.jpg \
             -F side=front http://127.0.0.1:8000/v1/crop \
-            | jq -e '.face_found == true and
-              (.crop_base64 | type == "string" and length > 0) and
+            | jq -e '.checks.face_present.found == true and
+              (.crop.base64 | type == "string" and length > 0) and
+              (.crop.width > 0 and .crop.height > 0) and
               (.quad | length == 4)' > /dev/null
 
       - name: Login to GHCR
