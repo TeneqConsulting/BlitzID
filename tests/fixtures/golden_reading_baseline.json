@@ -1,10 +1,10 @@
 {
  "images/nl_td1_id_specimen.jpg": {
   "mrz": {
-   "birth_date": "650310",
+   "birth_date": "1965-03-10",
    "document_code": "I<",
    "document_number": "SPECI2014",
-   "expiry_date": "240309",
+   "expiry_date": "2024-03-09",
    "given_names": "WILLEKE LISELOTTE",
    "issuer": "NLD",
    "mrz_type": "TD1",
@@ -12,7 +12,8 @@
    "optional_data1": "999999990<<<<<8",
    "optional_data2": "",
    "sex": "F",
-   "surname": "DE BRUIJN"
+   "surname": "DE BRUIJN",
+   "warning": null
   },
   "ocr": [
    {
@@ -714,10 +715,10 @@
  },
  "images/td3_passport_specimen.jpg": {
   "mrz": {
-   "birth_date": "740812",
+   "birth_date": "1974-08-12",
    "document_code": "P<",
    "document_number": "L898902C3",
-   "expiry_date": "120415",
+   "expiry_date": "2012-04-15",
    "given_names": "ANNA MARIA",
    "issuer": "UTO",
    "mrz_type": "TD3",
@@ -725,7 +726,8 @@
    "optional_data1": "ZE184226B",
    "optional_data2": "",
    "sex": "F",
-   "surname": "ERIKSSON"
+   "surname": "ERIKSSON",
+   "warning": null
   },
   "ocr": [
    {
