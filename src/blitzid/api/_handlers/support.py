@@ -15,8 +15,7 @@ from blitzid._image import crop_with_padding
 from blitzid.api._analyze import Engines
 from blitzid.api._auth import SaasError
 from blitzid.api._errors import api_error
-from blitzid.api._job_types import QueueFullError
-from blitzid.api._jobs import RedisJobStore
+from blitzid.api._jobs import QueueFullError, RedisJobStore
 from blitzid.api._schemas import ComparedFace, CropCheck, ErrorResponse, FaceRef
 from blitzid.api._sections import FACE_CROP_PADDING
 from blitzid.api._upload import encode_jpeg_b64
@@ -37,17 +36,17 @@ _AUTH_RESPONSES: Mapping[int | str, dict[str, Any]] = MappingProxyType(
     {
         401: {
             "model": ErrorResponse,
-            "description": "Missing, invalid, revoked, or expired API key.",
+            "description": "The API key is missing, invalid, revoked, or expired.",
         },
         403: {
             "model": ErrorResponse,
-            "description": "An active plan is required.",
+            "description": "The API key has no active plan.",
         },
         429: {
             "model": ErrorResponse,
             "description": (
-                "Rate limit, authentication limit, or monthly quota exceeded; "
-                "honor `Retry-After`."
+                "Rate, authentication, or monthly quota limit reached; slow "
+                "down and wait for `Retry-After`."
             ),
             "headers": {
                 "Retry-After": {
@@ -59,8 +58,8 @@ _AUTH_RESPONSES: Mapping[int | str, dict[str, Any]] = MappingProxyType(
         503: {
             "model": ErrorResponse,
             "description": (
-                "Authentication, job, or challenge store unavailable; honor "
-                "`Retry-After`."
+                "The authentication, job, or challenge service is unavailable; "
+                "wait for `Retry-After` before retrying."
             ),
             "headers": {
                 "Retry-After": {

@@ -66,6 +66,9 @@
           .introduction-description pre code {
             white-space: pre-wrap !important;
           }
+          .darklight-reference {
+            display: none !important;
+          }
         `,
       });
     })

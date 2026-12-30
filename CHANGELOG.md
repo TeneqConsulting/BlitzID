@@ -1,3 +1,20 @@
+## [0.9.2] - 2026-12-30
+
+### Changed
+
+- Added `/llms.txt` (and `/llm.txt` alias): a plain-Markdown guide for agents
+  covering endpoints, analysis types, inputs, integration flow, and errors.
+- Rewrote the API reference in plain language: explained each endpoint and
+  field by what it does, defined document and analysis terms, fixed response
+  examples, and documented every public endpoint's result.
+- Corrected error documentation (`422 validation_error` / `no_face`,
+  `400 engine_unavailable`), field enumerations, consistency row keys, additive
+  response fields, CORS notes, and integration recipe environment/auth
+  guidance; aligned dev Compose's API public URL with the local dashboard.
+- Grouped the internal API schemas, route handlers, and job store into
+  `_schemas/`, `_handlers/`, and `_jobs/` subpackages and documented the
+  multi-file module rule.
+
 # Changelog
 
 All notable changes to this project will be documented in this file.

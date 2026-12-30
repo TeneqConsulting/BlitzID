@@ -177,7 +177,7 @@ schema always matches the API release in the same build context.
 | `DATABASE_URL` | `sqlite+pysqlite:///./web.db` | Postgres in production (`postgresql+psycopg://…`) |
 | `SESSION_SECRET` | random per process | Signs the session cookie; required in production (32+ chars, no placeholders) |
 | `APP_BASE_URL` | `http://localhost:18081` | OAuth redirect base and Stripe return URLs; Coolify derives it from `BLITZID_WEB_DOMAIN` |
-| `BLITZID_API_PUBLIC_URL` | `https://api.blitzid.io` | API origin used by the Playground's browser calls and page CSP `connect-src`; Coolify derives it from `BLITZID_API_DOMAIN`, dev Compose sets `http://127.0.0.1:17800` |
+| `BLITZID_API_PUBLIC_URL` | `https://api.blitzid.io` | API origin used by the Playground's browser calls and page CSP `connect-src`; Coolify derives it from `BLITZID_API_DOMAIN`, dev Compose sets `http://localhost:17800` |
 | `REDIS_URL` | `redis://localhost:6379/0` | API-key cache invalidation; Compose passes it to the API as `BLITZID_API_REDIS_URL` |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | empty | Enables Google OIDC |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | empty | Enables GitHub OAuth |

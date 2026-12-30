@@ -7,8 +7,12 @@ photos of their documents.
 
 This guide lists the blocks, then recipes of increasing size, and it
 is for the two people who need it: developers wiring a flow into a
-product, and the admin running the service. Every command below runs
-against a local stack.
+product, and the admin running the service. Every recipe below uses
+`BLITZID_API_BASE` and `BLITZID_API_KEY` from the hosted quickstart. For a
+local stack, set them first: the self-hosted Compose stack listens on
+`http://localhost:8000` and needs no key by default, while the development
+Compose stack listens on `http://localhost:17800` and requires a key from the
+local dashboard on `http://localhost:8001` (`BLITZID_API_AUTH_REQUIRED=1`).
 
 ## What the service does, and what stays yours
 
@@ -47,6 +51,7 @@ curl -fsS -X POST "$BLITZID_API_BASE/v1/analyze" \
   -o submitted.json
 
 STATUS_PATH="$(jq -er .status_path submitted.json)" || exit 1
+POLL_SECONDS="$(jq -er '.poll_after_ms / 1000' submitted.json)" || exit 1
 case "$STATUS_PATH" in
   /v1/jobs/*) ;;
   *) echo "Unexpected job status path" >&2; exit 1 ;;
@@ -57,7 +62,7 @@ while :; do
     "$BLITZID_API_BASE$STATUS_PATH" || exit 1
   case "$(jq -r .status result.json)" in
     done|failed) break ;;
-    queued|running) sleep 1 ;;
+    queued|running) sleep "$POLL_SECONDS" ;;
     *) echo "Unexpected job status" >&2; exit 1 ;;
   esac
 done
@@ -65,10 +70,12 @@ done
 jq . result.json
 ```
 
-Finished results stay readable for a 60-second grace window after the
-first read, so retries are idempotent; after the window later reads
-return `410 result_expired`. Check each section's `status` even if the job
-is `done`.
+`POST /v1/analyze` returns `202` with `status_path` (relative to the API
+origin), an absolute `Location` header for the same status URL, and
+`poll_after_ms`; wait at least `poll_after_ms` between polls. Finished
+results stay readable for a 60-second grace window after the first read, so
+retries are idempotent; after the window later reads return `410 result_expired`.
+Check each section's `status` even if the job is `done`.
 
 ## For self-hosted admins
 
@@ -219,7 +226,8 @@ is an extra (`pip install blitzid[api]`).
 only needs to keep minors out:
 
 ```bash
-curl -F image=@id.jpg -F types=structured localhost:8000/v1/analyze
+curl -H "Authorization: Bearer $BLITZID_API_KEY" \
+  -F image=@id.jpg -F types=structured "$BLITZID_API_BASE/v1/analyze"
 ```
 
 Read `date_of_birth` from the `structured` record (or `age` from
@@ -271,27 +279,32 @@ off the holograms, a flat dark surface, no fingers over the edges.
 ### 3. Check each document photo before you trust it
 
 ```bash
-curl -F image=@id-front.jpg -F side=front localhost:8000/v1/crop
+curl -H "Authorization: Bearer $BLITZID_API_KEY" \
+  -F image=@id-front.jpg -F side=front "$BLITZID_API_BASE/v1/crop"
 ```
 
 The response carries `verdict` (`pass`, `warn`, `reject`) plus typed
 `checks` (each with `status`, measured `value`, pass `threshold` where
-applicable, and a `reason` on `warn`/`fail`) and `crop`: `{base64, width, height, mime}` for the
-perspective-corrected JPEG, with dimensions matching the encoded crop.
-Analyze the crop rather than the raw photo. A `reject` means the card
-was not found or is too small in frame. Pass `include_crop=false` to skip
-the base64 crop.
+applicable, and a `reason` on `warn`/`fail`), `crop`:
+`{base64, width, height, mime}` for the perspective-corrected JPEG, with
+dimensions matching the encoded crop, and `processing_time_ms`. Analyze the
+crop rather than the raw photo. `verdict` is `reject` when any check fails and
+`warn` when any check warns, so read the failing `checks[].reason` (such as
+`document_found`, `brightness`, `sharpness`, or `resolution`) and tailor the
+retake message to it. Pass `include_crop=false` to skip the base64 crop.
 
-A user whose document photo just failed is mid-signup and ready to
-blame their phone. Lead with the fix: "Retake the photo: the whole card must be in
-frame and the glare off the window."
+A user whose document photo just failed is mid-signup and ready to blame
+their phone. Lead with the fix named by the failing check: "Retake the photo:
+the whole card must be in frame" for a `document_found` failure, or "Take the
+photo in brighter light" for a `brightness` failure.
 
 ### 4. Read everything at once
 
 ```bash
-curl -F image=@id-front-crop.jpg \
+curl -H "Authorization: Bearer $BLITZID_API_KEY" \
+    -F image=@id-front-crop.jpg \
     -F types=face,ocr,mrz,structured,consistency \
-    localhost:8000/v1/analyze
+    "$BLITZID_API_BASE/v1/analyze"
 # {"job_id": "<uuid>", "status_path": "/v1/jobs/<uuid>", "expires_in": 900,
 #  "poll_after_ms": 250}
 ```
@@ -318,9 +331,10 @@ after the first read (retries are idempotent), then expire and return
 `BLITZID_API_JOB_TTL_SECONDS`. One job's sections share detection, OCR,
 and the LLM, so asking for every section costs about one of each.
 Sections carry `status: "ok"` or `status: "error"` with a structured
-`error: {code, message}`; a job whose requested sections all failed
-reports `status: "failed"` with the section errors kept. PDF jobs return
-`pages`.
+`error: {code, message}` and include `processing_time_ms` when measured; a job
+whose requested sections all failed reports `status: "failed"` with the section
+errors kept. PDF jobs return `pages`; if a page fails, `failed_page` gives its
+1-based page number and the completed pages remain in `pages`.
 
 The `structured` section returns typed fields keyed by name, with
 `confidence: null` when unrated and `empty: true` when no OCR text was
@@ -339,15 +353,17 @@ The `consistency` section returns up to three row blocks, plus a
 
 - `comparisons`: one row per field shared by the printed text and the
   code strip (`document_number`, `date_of_birth`, `date_of_expiry`,
-  `surname`, `given_names`, `sex`), with `code_value` and
-  `printed_value`. Empty when there is no MRZ or every row would be
+  `surname`, `given_names`, `sex`), with `code_value`, `printed_value`, and
+  `printed_confidence`. Empty when there is no MRZ or every row would be
   unavailable.
 - `photo_comparisons`: `age` (birth date's exact age against the
-  portrait's age band) and `sex` (M/F/X against the normalized predicted sex).
-  Empty when no photo attributes are available.
+  portrait's age band) and `sex` (M/F/X against the normalized predicted sex),
+  with `document_value`, `photo_value`, and `photo_confidence`. Empty when no
+  photo attributes are available.
 - `barcode_comparisons`: PDF417/AAMVA fields compared with the printed
   visual zone, e.g. `date_of_birth`, `date_of_expiry`, `surname`,
-  `license_number`, with an optional `code_value` for the matching MRZ
+  `license_number`, with `barcode_value`, `printed_value`,
+  `printed_confidence`, and an optional `code_value` for the matching MRZ
   field. The code value does not affect the barcode verdict. Empty when
   the document has no barcode.
 
@@ -424,8 +440,9 @@ endpoint for 1:1 matching, not an `analyze` type.
 ### 6. Match the selfie to the document portrait
 
 ```bash
-curl -F image1=@id-front-crop.jpg -F image2=@selfie.jpg \
-    -F face1_bbox=49,94,85,114 localhost:8000/v1/verify
+curl -H "Authorization: Bearer $BLITZID_API_KEY" \
+    -F image1=@id-front-crop.jpg -F image2=@selfie.jpg \
+    -F face1_bbox=49,94,85,114 "$BLITZID_API_BASE/v1/verify"
 ```
 
 Pin the portrait with `face1_bbox` from the `face` section. ID cards
@@ -436,8 +453,8 @@ second opinion.
 
 The response is the verdict plus the evidence: `faces.image1` and
 `faces.image2` with their `bbox`, `confidence`, a `crop_base64` thumbnail, and
-`alternatives` listing the candidates not picked; pass
-`include_crops=false` to omit the crops. Keep both crops with
+`alternatives` listing the candidates not picked, plus `processing_time_ms`;
+pass `include_crops=false` to omit the crops. Keep both crops with
 the application. When a user disputes a decision, those two thumbnails
 are what actually happened.
 
@@ -462,7 +479,7 @@ values come back normalized enough to compare directly.
 | Unhandled `500` | Internal error (`code: "internal_error"`, message names the exception type only) | Retry; report with request details if persistent |
 | `200` from `/v1/verify`, `verified: true` | Same person at your threshold | Accept; keep both crops as evidence |
 | `similarity` near your accept/reject edges | Borderline pair | Human review with both crops on screen |
-| `200` from `/v1/liveness/session` | `live` plus the action-specific `check` (`metric`, `value`, `threshold`, `passed`), `reason`, `signed_nose_shift`, and per-frame `frames` evidence; frames and geometry are validated before the challenge is consumed | Retry a failed frame without losing the challenge |
+| `200` from `/v1/liveness/session` | `live` plus the action-specific `check` (`metric`, `value`, `threshold`, `passed`), `reason`, `signed_nose_shift`, per-frame `frames` evidence, and `processing_time_ms`; frames and geometry are validated before the challenge is consumed | Retry a failed frame without losing the challenge |
 
 ## When things fail
 

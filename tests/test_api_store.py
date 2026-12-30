@@ -40,7 +40,6 @@ from api_helpers import (
 )
 
 from blitzid.api._analyze import Engines, _run_sections
-from blitzid.api._job_types import JobSnapshot, QueueFullError, StaleClaimError
 from blitzid.api._jobs import (
     CLAIM_PREFIX,
     JOB_PREFIX,
@@ -48,7 +47,10 @@ from blitzid.api._jobs import (
     QUEUE_KEY,
     RESULT_GRACE_SECONDS,
     RESULT_PREFIX,
+    JobSnapshot,
+    QueueFullError,
     RedisJobStore,
+    StaleClaimError,
 )
 
 _INTEGRATION = bool(os.environ.get("BLITZID_OCR_INTEGRATION"))
@@ -269,10 +271,10 @@ class TestRedisJobStore:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         store = self._store(ttl_seconds=1)
-        monkeypatch.setattr("blitzid.api._jobs.time.time", lambda: 1000.0)
+        monkeypatch.setattr("blitzid.api._jobs.store.time.time", lambda: 1000.0)
         self._submit(store, "a")
         store._redis.delete("blitzid:status:a")
-        monkeypatch.setattr("blitzid.api._jobs.time.time", lambda: 1002.1)
+        monkeypatch.setattr("blitzid.api._jobs.store.time.time", lambda: 1002.1)
         assert store.get("a").status == "missing"
 
     def test_active_read_does_not_prune_global_registry(

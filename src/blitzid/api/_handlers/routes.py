@@ -23,22 +23,7 @@ from blitzid.api._auth import (
 )
 from blitzid.api._config import ApiConfig
 from blitzid.api._errors import api_error
-from blitzid.api._handler_support import (
-    _AUTH_RESPONSES,
-    _ENGINE_CHECKS,
-    _authenticated,
-    _crop_checks,
-    _engine_unavailable,
-    _ensure_engines,
-    _face_evidence,
-    _parse_bbox,
-    _parse_bool_field,
-    _parse_float_field,
-    _parse_types,
-    _submit_safely,
-)
-from blitzid.api._job_types import JobSnapshot
-from blitzid.api._jobs import RedisJobStore
+from blitzid.api._jobs import JobSnapshot, RedisJobStore
 from blitzid.api._multipart import ParsedUploadForm, parse_upload_form
 from blitzid.api._routes import (
     ANALYZE_ROUTE,
@@ -74,6 +59,21 @@ from blitzid.exceptions import BlitzIDError, FaceVerificationError, ModelError
 from blitzid.face._motion import MOTION_METRICS, MOTION_THRESHOLDS, verify_action
 from blitzid.face.verifier import pick_face
 
+from .support import (
+    _AUTH_RESPONSES,
+    _ENGINE_CHECKS,
+    _authenticated,
+    _crop_checks,
+    _engine_unavailable,
+    _ensure_engines,
+    _face_evidence,
+    _parse_bbox,
+    _parse_bool_field,
+    _parse_float_field,
+    _parse_types,
+    _submit_safely,
+)
+
 _LOG = logging.getLogger(__name__)
 
 _SIDES = frozenset({"front", "back", "unknown"})
@@ -91,32 +91,54 @@ def _register_routes(app: FastAPI) -> None:
         openapi_extra={"security": [{"bearerAuth": []}]},
         status_code=202,
         response_model=JobCreated,
-        tags=["Jobs"],
-        summary="Submit an analysis job",
+        tags=["Analysis"],
+        summary="Start an analysis job",
         description=(
-            "Upload one image or PDF and request one or more analysis types. "
-            "The job is queued; poll the absolute `Location` header or join "
-            "`status_path` to the API origin until `status` is `done` or "
-            "`failed`. Finished results stay readable for a short "
-            "grace window so retries are idempotent; after that window later "
-            "reads return `410`. With API-key auth the job binds to the key's "
-            "organization and is readable only with a key from that "
-            "organization.\n\n"
-            "Analysis types: `face`, `attributes`, `antispoof`, `ocr`, `mrz`, "
-            "`barcode`, `structured`, `consistency`, `forensics`."
+            "Send one photo or PDF and choose one or more analysis types:\n"
+            "- `face`: find faces and landmarks.\n"
+            "- `attributes`: estimate age band and sex for each face.\n"
+            "- `antispoof`: check whether a face is a live person, not a photo "
+            "shown to the camera.\n"
+            "- `ocr`: read printed text.\n"
+            "- `mrz`: parse the machine-readable zone on a passport or ID card.\n"
+            "- `barcode`: parse the PDF417 barcode on a North American "
+            "driver's license.\n"
+            "- `structured`: extract named fields with an LLM.\n"
+            "- `consistency`: cross-check printed fields, code strip, barcode, "
+            "and portrait.\n"
+            "- `forensics`: advisory clues of editing (not proof).\n\n"
+            "Returns `202` with `job_id` and `status_path`. Poll that path "
+            "(`GET /v1/jobs/{job_id}`) until `status` is `done` or `failed`, "
+            "waiting at least `poll_after_ms` between polls.\n\n"
+            "When done, the response contains one named block per requested "
+            'type. A block is either a result (`status: "ok"`) or an error '
+            '(`status: "error"` with `code` and `message`). A failed block '
+            "does not discard the other blocks. PDF uploads return one entry "
+            "per page under `pages`; image uploads return blocks at the top "
+            "level.\n\n"
+            "A finished result stays readable for 60 seconds after the first "
+            "read, then returns `410`."
         ),
         responses={
             **_AUTH_RESPONSES,
-            400: {
+            202: {
                 "description": (
-                    "Rejected upload (undecodable or out of bounds) or an "
-                    "unavailable analysis engine."
+                    "Job accepted. Poll `status_path` until `status` is `done` "
+                    "or `failed`."
                 )
             },
-            413: {"description": "Upload exceeds the configured size cap."},
-            422: {"description": "Missing, unknown, or malformed request field."},
+            400: {
+                "description": (
+                    "The upload could not be read, is out of bounds, or an "
+                    "analysis engine is unavailable."
+                )
+            },
+            413: {"description": "Upload is larger than the configured limit."},
+            422: {"description": "A required field is missing or invalid."},
             503: {
-                "description": "Job queue full or job store unavailable.",
+                "description": (
+                    "The job queue is full or the job service is unavailable."
+                ),
                 "headers": {
                     "Retry-After": {
                         "description": "Seconds to wait before retrying.",
@@ -132,8 +154,7 @@ def _register_routes(app: FastAPI) -> None:
         org: Annotated[str | None, Depends(require_api_key)],
         form: Annotated[ParsedUploadForm, Depends(parse_upload_form)],
     ) -> JobCreated:
-        """Submit an analysis job (async-only queue), bound to the
-        authenticated organization."""
+        """Start an analysis job for the authenticated organization."""
         image = form.require_file("image")
         analysis_types = _parse_types(form.field_list("types"))
         include_crops = _parse_bool_field(
@@ -170,30 +191,38 @@ def _register_routes(app: FastAPI) -> None:
         openapi_extra={"security": [{"bearerAuth": []}]},
         response_model=JobResponse,
         response_model_exclude_unset=True,
-        tags=["Jobs"],
+        tags=["Analysis"],
         summary="Get a job result",
         description=(
-            "Returns `queued` or `running` while the job is pending. A "
-            "finished job returns `status: done` (or `failed`); the result "
-            "stays readable for a short grace window so retries are "
-            "idempotent, then expires and returns `410`. Unknown ids return "
-            "`404`. With API-key auth, a job owned by another organization "
-            "reads as `404` without consuming its result."
+            "Check a job started by `POST /v1/analyze`.\n\n"
+            '- `status: "queued"` or `"running"`: no result yet; poll '
+            "again after `poll_after_ms`.\n"
+            '- `status: "done"`: one named block per requested analysis '
+            'type. A block has `status: "ok"` and its data, or `status: '
+            '"error"` with `code` and `message`. PDF uploads put blocks '
+            "under `pages`; image uploads put them at the top level.\n"
+            '- `status: "failed"`: a job-level `error`; partial PDF pages '
+            "may still be returned with `failed_page`.\n\n"
+            "A finished result stays readable for 60 seconds after the first "
+            "read. Retrying in that window returns the same result; after it "
+            "expires, this endpoint returns `410`. Unknown job ids return "
+            "`404`. With API-key authentication, jobs from another "
+            "organization also return `404` without consuming the result."
         ),
         responses={
             **_AUTH_RESPONSES,
             200: {
                 "model": JobResponse,
-                "description": "Pending status, the result, or a failure.",
+                "description": ("Job status, or the finished result, or a failure."),
             },
             404: {
                 "description": (
                     "Unknown job id, or a job owned by another organization."
                 )
             },
-            410: {"description": "Result expired after its read grace window."},
+            410: {"description": "The result expired after its 60-second read window."},
             503: {
-                "description": "Job store unavailable.",
+                "description": "The job service is unavailable.",
                 "headers": {
                     "Retry-After": {
                         "description": "Seconds to wait before retrying.",
@@ -210,7 +239,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         org: Annotated[str | None, Depends(require_api_key)],
     ) -> dict[str, Any]:
-        """Poll a job; finished results stay readable for a grace window."""
+        """Return a job's status or its finished result."""
         if not _JOB_ID_RE.fullmatch(job_id):
             raise api_error(404, "not_found", "unknown job id")
         try:
@@ -231,20 +260,28 @@ def _register_routes(app: FastAPI) -> None:
         openapi_extra={"security": [{"bearerAuth": []}]},
         response_model=CropResponse,
         tags=["Documents"],
-        summary="Crop a document capture",
+        summary="Crop a document photo",
         description=(
-            "Run capture QC and return the canonical perspective crop, the "
-            "detected quad, and per-check verdicts."
+            "Find a document in a photo, correct its perspective, and return an "
+            "upright JPEG crop with quality checks (resolution, sharpness, "
+            "brightness, aspect ratio, and face presence). Returns the four "
+            "document corners, the crop, and the reason for each warning or "
+            "failure so the caller can ask for a better photo when needed."
         ),
         responses={
             **_AUTH_RESPONSES,
-            400: {"description": "Undecodable image or malformed multipart."},
-            413: {"description": "Upload exceeds the configured size cap."},
-            415: {"description": "PDF upload; this endpoint accepts images only."},
+            200: {"description": "Document cropped and checked."},
+            400: {
+                "description": (
+                    "The photo could not be read or the request is malformed."
+                )
+            },
+            413: {"description": "The upload is larger than the configured limit."},
+            415: {"description": "A PDF was sent; this endpoint accepts photos only."},
             422: {"description": "Unknown `side` or invalid boolean option."},
             503: {
                 "description": (
-                    "Document crop fallback model or auth store unavailable."
+                    "The document cropper or authentication service is unavailable."
                 ),
                 "headers": {
                     "Retry-After": {
@@ -259,7 +296,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         form: Annotated[ParsedUploadForm, Depends(parse_upload_form)],
     ) -> CropResponse:
-        """QC a document upload and return the canonical perspective crop."""
+        """Straighten a document photo and return its quality checks."""
         start = time.perf_counter()
         image = form.require_file("image")
         side = form.field("side")
@@ -311,24 +348,34 @@ def _register_routes(app: FastAPI) -> None:
         openapi_extra={"security": [{"bearerAuth": []}]},
         response_model=VerifyResponse,
         response_model_exclude_none=True,
-        tags=["Faces"],
+        tags=["Face comparison"],
         summary="Compare two faces",
         description=(
-            "Detect one face in each image and compare them 1:1. Optionally "
-            "pin a face with `x,y,w,h` and override the decision threshold."
+            "Check whether the main face in each photo is the same person. "
+            "Returns a yes/no decision (`verified`), the similarity score, the "
+            "threshold used, and the face locations and crops used for the "
+            "comparison. You can choose a specific face with `x,y,w,h` pixels "
+            "or set your own threshold."
         ),
         responses={
             **_AUTH_RESPONSES,
-            400: {"description": "Undecodable image or unavailable face engine."},
-            413: {"description": "An upload exceeds the configured size cap."},
-            415: {"description": "PDF upload; this endpoint accepts images only."},
+            200: {"description": "Comparison finished."},
+            400: {
+                "description": (
+                    "A photo could not be read or the face engine is unavailable."
+                )
+            },
+            413: {"description": "An upload is larger than the configured limit."},
+            415: {"description": "A PDF was sent; this endpoint accepts photos only."},
             422: {
                 "description": (
-                    "Invalid threshold or bbox, or no usable face in an image."
+                    "Invalid threshold or face box, or no usable face in a photo."
                 )
             },
             503: {
-                "description": "Face model or auth store unavailable.",
+                "description": (
+                    "The face engine or authentication service is unavailable."
+                ),
                 "headers": {
                     "Retry-After": {
                         "description": "Seconds to wait before retrying.",
@@ -342,7 +389,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         form: Annotated[ParsedUploadForm, Depends(parse_upload_form)],
     ) -> VerifyResponse:
-        """Compare one face from each image (synchronous)."""
+        """Compare the main face in two photos."""
         start = time.perf_counter()
         image1 = form.require_file("image1")
         image2 = form.require_file("image2")
@@ -423,16 +470,25 @@ def _register_routes(app: FastAPI) -> None:
         openapi_extra={"security": [{"bearerAuth": []}]},
         response_model=ChallengeResponse,
         tags=["Liveness"],
-        summary="Issue a liveness challenge",
+        summary="Start liveness challenge",
         description=(
-            "Issue a one-use, short-lived random action for the client to "
-            "perform while capturing the three frames."
+            "Ask the person to perform a random action: turn their head, "
+            "smile, or move closer. Returns a one-use `challenge_id`, the "
+            "action, and how long the challenge stays valid. Send the id and "
+            "three frames to `POST /v1/liveness/session` to check the result."
         ),
         responses={
             **_AUTH_RESPONSES,
+            200: {
+                "description": (
+                    "Challenge created. Send it with three frames to "
+                    "`/v1/liveness/session`."
+                )
+            },
             503: {
                 "description": (
-                    "Challenge or auth store unavailable (retry after `Retry-After`)."
+                    "The challenge or authentication service is unavailable; wait "
+                    "for `Retry-After` before retrying."
                 ),
                 "headers": {
                     "Retry-After": {
@@ -444,7 +500,7 @@ def _register_routes(app: FastAPI) -> None:
         },
     )
     def issue_liveness_challenge(request: Request) -> ChallengeResponse:
-        """Issue one random liveness action (one-use, short-lived)."""
+        """Return a one-use random action for a liveness check."""
         try:
             challenge_id, action = request.app.state.challenges.issue()
         except redis.RedisError as e:
@@ -466,25 +522,33 @@ def _register_routes(app: FastAPI) -> None:
         openapi_extra={"security": [{"bearerAuth": []}]},
         response_model=LivenessResponse,
         tags=["Liveness"],
-        summary="Check a liveness session",
+        summary="Verify liveness frames",
         description=(
-            "Consume the challenge and verify the requested action from the "
-            "first and last frames; the middle frame is geometry-validated "
-            "only. Frames are validated and faces picked before the challenge "
-            "is consumed, so upload/no-face errors do not burn it. Challenges "
-            "are one-use: an unknown, expired, or replayed id returns `410`."
+            "Check that the person performed the requested action, using the "
+            "first and last of three frames. The middle frame is checked for a "
+            "usable face and size only. Returns `live: true` when the action "
+            "passed and the measurement used to decide it. The challenge is "
+            "one-use; an unknown, expired, or already-used id returns `410`. "
+            "Upload and no-face errors are checked before the challenge is "
+            "used, so they do not invalidate it."
         ),
         responses={
             **_AUTH_RESPONSES,
-            400: {"description": "Face engine unavailable or malformed multipart."},
-            410: {"description": "Challenge unknown, expired, or already used."},
-            413: {"description": "A frame exceeds the configured size cap."},
-            415: {"description": "PDF upload; this endpoint accepts images only."},
-            422: {"description": "No usable face in a frame."},
+            200: {"description": "Liveness check finished."},
+            400: {
+                "description": (
+                    "The face engine is unavailable or the request is malformed."
+                )
+            },
+            410: {"description": "The challenge is unknown, expired, or already used."},
+            413: {"description": "A frame is larger than the configured limit."},
+            415: {"description": "A PDF was sent; this endpoint accepts photos only."},
+            422: {"description": "No usable face was found in a frame."},
             503: {
                 "description": (
-                    "Challenge, model, or auth store unavailable "
-                    "(retry after `Retry-After`)."
+                    "The challenge service, face engine, or authentication "
+                    "service is unavailable; wait for `Retry-After` before "
+                    "retrying."
                 ),
                 "headers": {
                     "Retry-After": {
@@ -499,7 +563,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         form: Annotated[ParsedUploadForm, Depends(parse_upload_form)],
     ) -> LivenessResponse:
-        """Verify one random action across three capture frames."""
+        """Check the requested action across three frames."""
         start = time.perf_counter()
         challenge_id = form.require_field("challenge_id")
         frame_parts = [
@@ -593,40 +657,40 @@ def _register_routes(app: FastAPI) -> None:
         response_model=HealthResponse,
         response_model_exclude_unset=True,
         tags=["Health"],
-        summary="Service health",
+        summary="Check service health",
         description=(
-            "Report engine, Redis, and job availability for orchestration. "
-            "Returns ``503`` when the job store is unreachable (the service "
-            "cannot accept or process jobs, so the container is unhealthy), "
-            "when hosted auth is not ready, or when an engine listed in "
-            "``BLITZID_API_HEALTH_REQUIRE_ENGINES`` is unavailable. Otherwise "
-            "a missing engine stays ``200`` with its ``models`` flag false — "
-            "submitting that analysis yields a precise ``400`` with code "
-            "`engine_unavailable`.\n\n"
-            "With hosted key auth enabled, anonymous callers receive only "
-            "`status` and `version` — engine flags, job counts, revision, and "
-            "backend readiness are visible to a valid API key only (quota- "
-            "and rate-free) or when auth is disabled (self-hosted)."
+            "Check whether the service can accept and process jobs. Returns "
+            "`ok` with HTTP `200`, or `degraded` with HTTP `503` when Redis "
+            "(the job store) is unreachable, hosted auth is not ready, or an "
+            "engine required by `BLITZID_API_HEALTH_REQUIRE_ENGINES` is "
+            "missing. A missing optional engine still returns `200` with its "
+            "entry false in `models`; submitting that analysis type then "
+            "returns `400` with code `engine_unavailable`.\n\n"
+            "When hosted key auth is enabled, callers without a valid key "
+            "receive only `status` and `version`. A valid key, or a "
+            "self-hosted installation, also receives `models`, `redis`, "
+            "`jobs`, `auth`, and `revision`."
         ),
         responses={
+            200: {"description": "Service is ready."},
             503: {
                 "model": HealthResponse,
                 "description": (
-                    "Job store unreachable, hosted auth not ready, or a "
-                    "required engine missing."
+                    "The job service is unreachable, hosted auth is not ready, or "
+                    "a required engine is missing."
                 ),
-            }
+            },
         },
     )
     def health(
         request: Request,
         response: Response,
     ) -> HealthResponse:
-        """Report engine, Redis, and job availability for orchestration.
+        """Report whether the service and its engines are ready.
 
-        With auth required, the detailed body is gated on a valid key;
-        anonymous callers (load balancers) get ``status`` and ``version``
-        only, and the status code still carries the health verdict.
+        With auth required, the detailed body is returned only for a valid
+        key; anonymous callers get ``status`` and ``version`` only, and the
+        status code still carries the health result.
         """
         store: RedisJobStore = request.app.state.store
         engines: Engines = request.app.state.engines

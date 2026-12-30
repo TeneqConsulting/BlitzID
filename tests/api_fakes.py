@@ -35,7 +35,7 @@ pytest.importorskip("fastapi")
 import redis
 
 from blitzid.api._analyze import Engines
-from blitzid.api._job_types import (
+from blitzid.api._jobs import (
     ClaimedJob,
     JobSnapshot,
     QueueFullError,

@@ -274,8 +274,13 @@ Checklist:
   - Shared top level: `_image.py` (input loading/normalization), `_models.py`
     (`ModelManager` — pinned download + CPU `onnxruntime.InferenceSession`,
     platformdirs cache), `_dates.py` (date coercion).
-  - Subpackage `__init__.py` files hold no re-exports; the only public import
-    path is the package root.
+  - Public domain subpackage `__init__.py` files (`face`, `reading`) hold no
+    re-exports; the only public import path is the package root.
+- Anything spanning two or more files is one subpackage, not sibling
+  `_foo.py` / `_foo_types.py` / `_foo_support.py` modules. Give it one import
+  path on the subpackage `__init__.py` and name internal modules by
+  responsibility. Internal API subpackages (`_schemas/`, `_handlers/`,
+  `_jobs/`) are the deliberate exception to the no-re-exports rule above.
 - The optional HTTP API lives in `src/blitzid/api/` behind the `api` extra;
   core modules must not import it.
 - `scripts/` are demos, diagnostics, and dataset benchmarks — not part of the

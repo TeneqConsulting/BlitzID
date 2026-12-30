@@ -35,7 +35,6 @@ from api_helpers import (
 )
 
 from blitzid.api._config import ApiConfig
-from blitzid.api._job_types import ClaimedJob, QueueFullError, StaleClaimError
 from blitzid.api._jobs import (
     CLAIM_PREFIX,
     JOB_PREFIX,
@@ -46,7 +45,10 @@ from blitzid.api._jobs import (
     QUEUED_ORG_PREFIX,
     RESULT_PREFIX,
     STATUS_PREFIX,
+    ClaimedJob,
+    QueueFullError,
     RedisJobStore,
+    StaleClaimError,
     _blocking_seconds,
 )
 from blitzid.api._routes import UPLOAD_ROUTES, file_count_for_path

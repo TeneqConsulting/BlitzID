@@ -80,6 +80,7 @@ def _handler(state: _FakeApi) -> type[BaseHTTPRequestHandler]:
                     "job_id": job_id,
                     "status_path": f"/v1/jobs/{job_id}",
                     "expires_in": 900,
+                    "poll_after_ms": 250,
                 },
             )
 

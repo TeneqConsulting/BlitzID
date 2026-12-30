@@ -150,6 +150,7 @@ def _assert_footer_navigation(footer: str) -> None:
     assert 'href="/docs">Docs</a>' in footer
     assert 'href="/#pricing">Pricing</a>' in footer
     assert 'href="https://github.com/TeneqConsulting/BlitzID"' in footer
+    assert 'href="/llms.txt">llms.txt</a>' in footer
     assert '<svg viewBox="0 0 16 16"' in footer
 
 
@@ -209,6 +210,7 @@ def _assert_docs_script(text: str) -> None:
     assert 'fetch("/openapi.json"' in text
     assert "--scalar-font: var(--font-body);" in text
     assert "--scalar-font-code: var(--font-code);" in text
+    assert ".darklight-reference" in text
     assert "--font-mono" not in text
 
 
@@ -353,6 +355,54 @@ def test_crawlers_can_read_the_login_noindex(client: TestClient) -> None:
     assert robots.can_fetch("Googlebot", "https://blitzid.io/login")
     assert not robots.can_fetch("Googlebot", "https://blitzid.io/dashboard")
     assert not robots.can_fetch("Googlebot", "https://blitzid.io/billing")
+
+
+def test_llms_txt_describes_capabilities_and_integration(
+    client: TestClient,
+) -> None:
+    response = client.get("/llms.txt")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    assert response.headers["cache-control"] == "public, max-age=300"
+    text = response.text
+    assert text.startswith("# BlitzID\n")
+    assert "## Analysis types" in text
+    assert "structured" in text and "LLM" in text
+    for analysis_type in (
+        "face",
+        "attributes",
+        "antispoof",
+        "ocr",
+        "mrz",
+        "barcode",
+        "structured",
+        "consistency",
+        "forensics",
+    ):
+        assert f"### `{analysis_type}`" in text
+    for route in (
+        "/v1/analyze",
+        "/v1/jobs/{job_id}",
+        "/v1/crop",
+        "/v1/verify",
+        "/v1/liveness/challenge",
+        "/v1/liveness/session",
+        "/v1/health",
+    ):
+        assert route in text
+    assert "Authorization: Bearer" in text
+    assert "GET <status_path>" in text
+    assert "60 seconds" in text
+    assert "result_expired" in text
+    assert "engine_unavailable" in text
+    assert "http://testserver/docs" in text
+    assert "https://api.blitzid.io/v1" in text
+
+
+def test_llm_txt_aliases_to_llms_txt(client: TestClient) -> None:
+    response = client.get("/llm.txt", follow_redirects=False)
+    assert response.status_code == 308
+    assert response.headers["location"] == "/llms.txt"
 
 
 def test_pricing_redirects_to_the_landing_section(client: TestClient) -> None:

@@ -21,8 +21,7 @@ import redis
 from blitzid.api._activity import ActivitySink, classify_analysis
 from blitzid.api._analyze import Engines, run_job
 from blitzid.api._config import ApiConfig
-from blitzid.api._job_types import ClaimedJob, StaleClaimError
-from blitzid.api._jobs import RedisJobStore
+from blitzid.api._jobs import ClaimedJob, RedisJobStore, StaleClaimError
 from blitzid.api._pdf import is_pdf_bytes
 from blitzid.api._routes import ANALYZE_ROUTE
 

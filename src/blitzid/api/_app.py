@@ -145,51 +145,104 @@ def _explicit_error(detail: object) -> tuple[str, str, dict[str, Any] | None] | 
 
 _OPENAPI_TAGS: list[dict[str, str]] = [
     {
-        "name": "Jobs",
-        "description": "Submit a document or image job and poll for its result.",
+        "name": "Analysis",
+        "description": (
+            "Start a job to read text, barcodes, faces, or LLM fields from a "
+            "photo or PDF."
+        ),
     },
     {
         "name": "Documents",
-        "description": "Capture QC and perspective cropping for document photos.",
+        "description": (
+            "Crop document photos and check their image quality before analysis."
+        ),
     },
-    {"name": "Faces", "description": "1:1 face comparison with evidence."},
+    {
+        "name": "Face comparison",
+        "description": (
+            "Compare faces in two photos to check whether they show the same person."
+        ),
+    },
     {
         "name": "Liveness",
-        "description": "Randomized action challenge and three-frame verification.",
+        "description": (
+            "Confirm a real person is present by asking for a simple action."
+        ),
     },
     {
         "name": "Health",
-        "description": "Engine, job store, and job availability for orchestration.",
+        "description": "Check whether the service and its analysis engines are ready.",
     },
 ]
 
 _OPENAPI_DESCRIPTION = """\
-Analyze identity documents and faces.
+Read identity documents, faces, barcodes, and machine-readable zones.
 
-## Quickstart
+## What you can do
 
-Create an API key in the [dashboard](/dashboard), then submit an image
-or PDF to `POST /v1/analyze` and poll the returned `status_path`.
-Finished results stay readable for a short grace window so retries are
-idempotent; after the grace window later reads return `410`.
-`POST /v1/verify` is a separate endpoint for 1:1 face comparison.
+- `POST /v1/analyze` starts a job for one photo or PDF. It returns a job id;
+  poll `GET /v1/jobs/{job_id}` until the job is `done` or `failed`.
+- `GET /v1/jobs/{job_id}` returns one named result block per requested
+  analysis type. A block has `status: "ok"` and its data, or
+  `status: "error"` with `code` and `message`. A failed block does not
+  discard the other blocks.
+- `POST /v1/crop` finds a document in a photo, corrects its perspective
+  (straightens it), and returns an upright JPEG with quality checks.
+- `POST /v1/verify` checks whether the main face in each of two photos is the
+  same person.
+- `POST /v1/liveness/challenge` returns a random action to perform. Send the
+  challenge id and three frames to `POST /v1/liveness/session` to check it.
+- `GET /v1/health` reports whether the service and its engines are ready.
+
+Analysis types: `face` (find faces and landmarks), `attributes` (estimate age
+band and sex for each face), `antispoof` (check whether a face is a live
+person, not a photo or screen), `ocr` (read printed text), `mrz` (parse the
+machine-readable zone on a passport or ID card), `barcode` (parse the PDF417
+barcode on a North American driver's license), `structured` (extract named
+fields with an LLM), `consistency` (cross-check printed fields, code strip,
+barcode, and portrait), and `forensics` (advisory clues of editing, not proof).
+
+A finished job result stays readable for 60 seconds after the first read so
+retries return the same result. After that window, polling returns `410`.
 
 ## Authentication
 
-Hosted requests use `Authorization: Bearer <api key>`. Jobs are scoped to the
-key's organization. Self-hosted deployments do not require a key by default.
+Hosted requests use `Authorization: Bearer <api key>`. Create a key in the
+[dashboard](/dashboard). Jobs are readable only with a key from the
+organization that created them. Self-hosted installations do not require a
+key unless a proxy enforces one.
 
 ## Errors
 
-Every error response uses one envelope: `{"error": {"code", "message",
-"details"}}` — `details` is optional machine-readable context. `400` bad
-upload or unavailable engine · `401` invalid key · `403` no active plan ·
-`404` unknown job id · `410` result expired after its read grace window ·
-`413` upload too large · `415` PDF on an image-only route · `422` invalid
-field or no usable face · `429 rate_limited` or `429 auth_rate_limited` check
-the key if applicable and honor `Retry-After` · `429 quota_exceeded` wait for
-the budget reset or upgrade · `503` temporarily unavailable (retry with
-backoff and honor `Retry-After` when present).
+Every failed request returns one envelope:
+
+```json
+{"error": {"code": "stable_code", "message": "what happened", "details": {}}}
+```
+
+`details` is optional. The main error codes are:
+
+- `400` — the upload could not be read (`invalid_upload`), or an analysis
+  engine is unavailable (`engine_unavailable`; check `/v1/health` and the
+  error message, which names the missing component).
+- `401 invalid_api_key` — the API key is missing, wrong, revoked, or expired.
+- `403 plan_required` — the key has no active plan.
+- `404 not_found` — the job id does not exist or belongs to another
+  organization.
+- `410 result_expired` or `410 challenge_expired` — the result or challenge
+  window has closed.
+- `408 request_timeout` — the upload took too long to send.
+- `413 payload_too_large` — the upload is larger than the configured limit.
+- `415 unsupported_media_type` — a PDF was sent to an image-only endpoint.
+- `422 validation_error` — a request field is missing or invalid.
+- `422 no_face` — no usable face was found in a photo or frame.
+- `429 rate_limited` or `429 auth_rate_limited` — slow down and wait for
+  `Retry-After`.
+- `429 quota_exceeded` — the monthly quota is used up; wait for the reset or
+  upgrade.
+- `503` — the service is temporarily unavailable (for example
+  `queue_full`, `store_unavailable`, or `model_error`); retry with backoff
+  and wait for `Retry-After` when present.
 
 """
 
@@ -225,9 +278,9 @@ def _normalize_422_response(
         isinstance(response, dict) and "content" not in response
     ):
         return
-    description = (
-        response.get("description") if isinstance(response, dict) else None
-    ) or "Invalid field or no usable face."
+    description = response.get("description") if isinstance(response, dict) else None
+    if not description or description.strip().lower() == "validation error":
+        description = "A request field is invalid or no usable face was found."
     responses["422"] = {
         "description": description,
         "content": {"application/json": {"schema": {"$ref": error_ref}}},
@@ -320,8 +373,9 @@ def _openapi_schema(app: FastAPI) -> dict[str, Any]:
         "type": "http",
         "scheme": "bearer",
         "description": (
-            "Hosted API key (`Authorization: Bearer $BLITZID_API_KEY`). "
-            "Self-hosted deployments need it only when a proxy enforces auth."
+            "API key for the hosted service, sent as "
+            "`Authorization: Bearer <API key>`. Self-hosted installations need "
+            "it only when a proxy enforces authentication."
         ),
     }
     # The empty alternative documents self-hosted calls without a key.

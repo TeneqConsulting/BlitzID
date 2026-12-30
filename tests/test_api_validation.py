@@ -575,8 +575,8 @@ def test_job_deadline_is_checked_after_the_last_section(
 
 
 def _assert_openapi_description(description: str) -> None:
-    assert "## Quickstart" in description
-    assert "`POST /v1/verify` is a separate endpoint" in description
+    assert "## What you can do" in description
+    assert "`POST /v1/verify` checks whether" in description
     assert "429 rate_limited" in description
     assert "429 quota_exceeded" in description
 
@@ -595,9 +595,9 @@ class TestOpenAPI:
             "http://localhost:8000",
         ]
         assert [tag["name"] for tag in schema["tags"]] == [
-            "Jobs",
+            "Analysis",
             "Documents",
-            "Faces",
+            "Face comparison",
             "Liveness",
             "Health",
         ]
@@ -609,10 +609,10 @@ class TestOpenAPI:
         with _client(store=MemoryJobStore()) as client:
             paths = client.get("/openapi.json").json()["paths"]
         expected = {
-            "/v1/analyze": "Jobs",
-            "/v1/jobs/{job_id}": "Jobs",
+            "/v1/analyze": "Analysis",
+            "/v1/jobs/{job_id}": "Analysis",
             "/v1/crop": "Documents",
-            "/v1/verify": "Faces",
+            "/v1/verify": "Face comparison",
             "/v1/liveness/challenge": "Liveness",
             "/v1/liveness/session": "Liveness",
             "/v1/health": "Health",
@@ -710,6 +710,17 @@ class TestOpenAPI:
         upload = schemas["AnalyzeUpload"]
         assert upload["properties"]["image"]["description"]
         assert upload["properties"]["types"]["examples"] == [["ocr", "mrz"]]
+        assert upload["properties"]["types"]["items"]["enum"] == [
+            "face",
+            "attributes",
+            "antispoof",
+            "ocr",
+            "mrz",
+            "barcode",
+            "structured",
+            "consistency",
+            "forensics",
+        ]
         assert set(upload["required"]) == {"image", "types"}
         assert {"400", "413", "422", "503"} <= set(
             schema["paths"]["/v1/analyze"]["post"]["responses"]
@@ -752,6 +763,40 @@ class TestOpenAPI:
         operation = schema["paths"]["/v1/analyze"]["post"]
         response_schema = operation["responses"]["422"]["content"]["application/json"]
         assert response_schema["schema"]["$ref"] == "#/components/schemas/ErrorResponse"
+
+    @staticmethod
+    def _assert_plain_operation(operation: dict[str, Any]) -> None:
+        assert operation.get("tags")
+        assert operation.get("summary")
+        assert operation.get("description")
+        forbidden = (
+            "Successful Response",
+            "Validation Error",
+            "1:1",
+            "canonical",
+            "per-check",
+            "honor",
+        )
+        for response in operation["responses"].values():
+            description = response.get("description", "")
+            assert description
+            assert not any(word in description for word in forbidden)
+
+    def test_every_public_operation_has_plain_language_docs(self) -> None:
+        with _client(store=MemoryJobStore()) as client:
+            schema = client.get("/openapi.json").json()
+        public_paths = {
+            path: operations
+            for path, operations in schema["paths"].items()
+            if path.startswith("/v1/")
+        }
+        assert len(public_paths) == 7
+        for operations in public_paths.values():
+            for method, operation in operations.items():
+                assert method in {"get", "post"}
+                self._assert_plain_operation(operation)
+        upload = schema["components"]["schemas"]["VerifyUpload"]["properties"]
+        assert "faces.image1" in upload["include_crops"]["description"]
 
     def test_health_status_description_matches_degraded_conditions(self) -> None:
         with _client(store=MemoryJobStore()) as client:
