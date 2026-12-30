@@ -21,11 +21,15 @@ from app.main import create_app
 
 def _assert_landing_hero(text: str) -> None:
     hero = text.split('<section class="hero">', 1)[1].split("</section>", 1)[0]
-    assert "<h1>ID documents <span>to JSON.</span></h1>" in hero
+    assert "<h1>ID documents <span>as structured JSON.</span></h1>" in hero
     assert "/static/passport-specimen.webp" in hero
-    assert 'href="/docs">Read the API docs</a>' in hero
-    assert 'href="/login">Get a free API key</a>' in hero
-    assert "Self-host the open-source API" in hero
+    assert (
+        'class="demo__doc-link" href="/static/passport-specimen.webp" target="_blank"'
+        in hero
+    )
+    assert 'href="/docs">View API reference</a>' in hero
+    assert 'href="/login">Create a free API key</a>' in hero
+    assert "Deploy the open-source API" in hero
     assert 'id="pricing"' in text
     assert "100 free requests/month, no card required" in " ".join(text.split())
     assert 'href="/privacy">Privacy</a>' in text
@@ -116,11 +120,11 @@ def _assert_landing_tamper_claims(flat: str, text: str) -> None:
 
 
 def _assert_landing_copy(text: str) -> None:
-    assert 'id="developers-title">Submit, poll, save</h2>' in text
+    assert 'id="developers-title">From document to structured result</h2>' in text
     lead = text.split('<p class="lead">', 1)[1].split("</p>", 1)[0]
     assert " ".join(lead.split()) == (
-        "Extract text, MRZ, barcodes, faces, antispoof scores, and tamper "
-        "signals from passports, driver's licenses, and ID cards."
+        "Choose OCR, MRZ, barcode, face, antispoof, or tamper-signal analyses "
+        "and get structured results for passports, driver's licenses, and ID cards."
     )
     flat = " ".join(text.split())
     _assert_landing_data_claims(flat, text)
@@ -132,6 +136,9 @@ def _assert_landing_retention(text: str) -> None:
         text
     )
     assert "Default retention" in text
+    assert "results stay readable for 60 seconds" in text
+    assert "2012-04-15" in text
+    assert "120415" not in text
     assert 'id="faq"' in text
     assert '<ol class="retention">' in text
     assert 'href="mailto:sales@teneq.co?subject=BlitzID%20Enterprise"' in text
@@ -200,6 +207,9 @@ def _assert_docs_script(text: str) -> None:
     assert "hideTestRequestButton: true" in text
     assert "showFallback" in text
     assert 'fetch("/openapi.json"' in text
+    assert "--scalar-font: var(--font-body);" in text
+    assert "--scalar-font-code: var(--font-code);" in text
+    assert "--font-mono" not in text
 
 
 def test_docs_render_the_interactive_reference(client: TestClient) -> None:
@@ -228,7 +238,7 @@ def _assert_share_images(head: str, title: str, description: str) -> None:
     fields = {
         "title": title,
         "description": description,
-        "image": "http://testserver/static/og.png?v=3",
+        "image": "http://testserver/static/og.png?v=5",
         "image:alt": (
             "BlitzID extracts a document number from a sample passport "
             "and returns it as JSON."
@@ -282,7 +292,7 @@ def test_public_share_metadata(
 
 
 def test_share_image_is_a_large_png(client: TestClient) -> None:
-    response = client.get("/static/og.png?v=3")
+    response = client.get("/static/og.png?v=5")
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/png"
     assert response.content.startswith(b"\x89PNG\r\n\x1a\n")

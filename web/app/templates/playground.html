@@ -19,13 +19,13 @@
       <h1 id="pg-title" tabindex="-1">Playground</h1>
     </div>
     <p class="lead">
-      Run a real ID check with a free key. Results expire after 15 minutes, and
-      your plan is untouched.
+      Try the API with a sample or your own document. Each run uses a temporary
+      key and does not consume your plan’s monthly quota.
     </p>
 
     <section id="pg-ready" class="pg-state" aria-label="Playground setup">
       <section class="app-panel" aria-labelledby="pg-doc-title">
-        <h2 id="pg-doc-title">Document</h2>
+        <h2 id="pg-doc-title">Choose a document</h2>
         <div class="pg-sources" role="radiogroup" aria-label="Document source">
           <label class="pg-source">
             <input
@@ -80,7 +80,7 @@
           </label>
         </div>
         <p class="app-meta pg-upload">
-          Or upload a photo or PDF (max 5 MB).
+          Or upload a photo or PDF instead, up to 5 MB.
         </p>
         <input
           class="app-input"
@@ -91,8 +91,8 @@
         />
         <p class="pg-error pg-ready-error" id="pg-upload-error" role="alert" hidden></p>
         <p class="app-note">
-          Results are read once and expire after 15 minutes. Use a sample to
-          avoid uploading a real ID.
+          After the first read, results stay readable for 60 seconds so retries
+          can recover them. Use a sample rather than a real ID when possible.
         </p>
       </section>
 
@@ -145,8 +145,8 @@
           <button class="button button--secondary" id="pg-reset" type="button">Reset</button>
         </div>
         <p class="app-note">
-          Each run creates a free key that expires after an hour. Your own keys
-          and quota stay untouched.
+          Each run creates a free key that expires after an hour. Your keys and
+          plan quota are not affected.
         </p>
       </section>
 

@@ -47,7 +47,7 @@ def test_dashboard_activity_shows_no_data_without_aggregates(
     assert 'id="activity-title">API activity</h2>' in dashboard
     assert "Last 7 days (UTC)" in dashboard
     assert "No data yet" in dashboard
-    assert 'href="/docs">Read the API docs</a>' in dashboard
+    assert 'href="/docs">Open the quickstart</a>' in dashboard
     assert 'class="activity-days"' not in dashboard
     assert "Accepted submissions" not in dashboard
 

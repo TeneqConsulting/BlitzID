@@ -6,10 +6,10 @@ pop", read this file instead. Source of truth for tokens is
 
 ## Brand
 
-- Passport ink (`--ink` #0d1b24) carries structure. Use ultramarine
-  (`--accent` #2c4a8e) for links and primary actions on light surfaces, and
+- Passport ink (`--ink` #111c28) carries structure. Use ultramarine
+  (`--accent` #2f5aa8) for links and primary actions on light surfaces, and
   soft blue (`--accent-on-dark` #c7d7f2) for the wordmark, focus, and accents
-  on ink. Dashboard meters reuse `--accent` on `--usage-track` #e3ebe8; plan
+  on ink. Dashboard meters reuse `--accent` on `--usage-track` #e4e9ee; plan
   selection uses `--accent`.
 - Security-print mint (`--data` #52d3be on dark, `--data-on-light` #16756b on
   light) is the brand spark: logo bolt, scan sweep, extracted data, and live
@@ -17,27 +17,36 @@ pop", read this file instead. Source of truth for tokens is
   (`--success` #1c6b45) marks success and active states; amber
   (`--warning` #8a4b12) warnings; stamp red (`--danger` #b42318) errors and
   destructive actions only.
-- Paper is cool archival paper (`--paper` #f2f5f3), not cream. Neutrals carry
-  a faint green-grey cast; borders are `--border` #d7e0dd, `--border-strong`
-  #b9c7c3, `--border-control` #6b7f7b.
+- Paper is muted cool grey (`--paper` #e6ebef), with soft-white panels
+  (`--surface` #f8fafc). This keeps large app surfaces subdued without reducing
+  text contrast. Borders are `--border` #d9e0e7, `--border-strong` #bcc8d3,
+  `--border-control` #718194.
 - Logo: ink tile, paper capture brackets (top-left + bottom-right, 2px on a
   32 grid), mint bolt at 0.78 scale. Do not add more corners. Favicon, header
   mark, and `og.svg` use the same geometry and tokens; OG is rasterized to
   `og.png` after artwork changes.
-- All text is JetBrains Mono. One typeface is the identity — never introduce
-  another family or a "modern" sans "for readability".
-- The voice is short and declarative ("ID documents to JSON.").
+- IBM Plex Sans (`--font-body`) carries the wordmark, headlines, prose,
+  controls, data, legal text, and social artwork. IBM Plex Mono (`--font-code`)
+  is reserved for request/response examples, JSON, and inline code; do not use
+  it for labels or prose. Create hierarchy through size, weight, spacing, and
+  color. Body and supporting copy are 16px; leads are 19px. Keep dense metadata
+  at 14px and reserve 12px for short technical labels. Important calls to action
+  use at least 16px of supporting text; do not shrink explanatory copy to fit a
+  card.
+- The voice is short and declarative ("ID documents as structured JSON.").
   Product-true over promotional. No aspirational marketing lines on app
   surfaces (`dashboard`, `login`, key pages): utility copy only.
 - The social card is `app/static/og.svg`. Rasterize it to `app/static/og.png`
-  with `rsvg-convert` and the bundled JetBrains Mono available to Fontconfig.
+  with `rsvg-convert` and IBM Plex Sans available to Fontconfig.
   Bump the share image version in `app/templating.py` when the artwork changes.
 
 ## Composition
 
 - Poster-first hero: brand, one headline, one supporting sentence, one CTA
   group, one dominant visual. The hero demo (sample + JSON) is that visual
-  and is product, not decoration.
+  and is product, not decoration. Give the specimen the larger result-pane
+  share and link it to the full-resolution asset with a keyboard-visible focus
+  state.
 - One job per section; the page must be understood by scanning headlines.
 - No card grids as filler, no cards in the hero, no pill/label soup. The mono
   eyebrow labels (`app-kicker`, section labels) are a closed system: reuse the
@@ -46,6 +55,10 @@ pop", read this file instead. Source of truth for tokens is
   border plus a tinted surface; recommended plans use a full border or tint,
   never an inset top bar.
 - No gradient-text, no floating badges or promo stickers over hero media.
+- Dashboard and Playground share the same `--content-max` container and app
+  header. On desktop, Playground uses a wide document column beside analysis
+  and run controls; on mobile, samples use a two-column grid and the run action
+  remains sticky. Do not reintroduce a separate narrow Playground container.
 
 ## Motion
 

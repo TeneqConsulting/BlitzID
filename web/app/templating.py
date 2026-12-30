@@ -19,7 +19,7 @@ _PUBLIC_METADATA_PATHS = {
     "terms": "/terms",
 }
 # Sharing services cache by URL; bump the version when the artwork changes.
-_SHARE_IMAGE = "/static/og.png?v=3"
+_SHARE_IMAGE = "/static/og.png?v=5"
 
 
 def render_page(

@@ -4,6 +4,7 @@
 {% block description %}Turn passports, licenses, and ID cards into JSON: OCR, MRZ, barcodes, face signals, and tamper checks. Hosted API or self-hosted. {{ "{:,}".format(plans.free.request_quota) }} free requests/month.{% endblock %}
 
 {% block head %}
+    <link rel="preload" href="/static/fonts/ibm-plex-mono-latin.woff2" as="font" type="font/woff2" crossorigin />
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -34,18 +35,18 @@
       <section class="hero">
         <div class="container hero__grid">
           <div class="hero__copy">
-            <h1>ID documents <span>to JSON.</span></h1>
+            <h1>ID documents <span>as structured JSON.</span></h1>
             <p class="lead">
-              Extract text, MRZ, barcodes, faces, antispoof scores, and tamper
-              signals from passports, driver's licenses, and ID cards.
+              Choose OCR, MRZ, barcode, face, antispoof, or tamper-signal analyses
+              and get structured results for passports, driver's licenses, and ID cards.
             </p>
             <div class="actions">
-              <a class="button button--primary button--lg" href="{{ '/dashboard' if signed_in else '/login' }}">{{ "Open dashboard" if signed_in else "Get a free API key" }}</a>
-              <a class="button button--on-dark button--lg" href="/docs">Read the API docs</a>
+              <a class="button button--primary button--lg" href="{{ '/dashboard' if signed_in else '/login' }}">{{ "Open dashboard" if signed_in else "Create a free API key" }}</a>
+              <a class="button button--on-dark button--lg" href="/docs">View API reference</a>
             </div>
             <p class="hero__selfhost">
-              Prefer to run it yourself?
-              <a href="https://github.com/TeneqConsulting/BlitzID/blob/HEAD/docs/integration.md#run-the-stack">Self-host the open-source API</a>.
+              Running your own infrastructure?
+              <a href="https://github.com/TeneqConsulting/BlitzID/blob/HEAD/docs/integration.md#run-the-stack">Deploy the open-source API</a>.
             </p>
           </div>
 
@@ -61,7 +62,9 @@
             <div class="demo__panels">
               <div class="demo__result" id="panel-result" role="tabpanel" aria-labelledby="tab-result">
                 <div class="demo__doc">
-                  <img src="/static/passport-specimen.webp" width="615" height="418" alt="ICAO sample passport for Anna Maria Eriksson, document number L898902C3" />
+                  <a class="demo__doc-link" href="/static/passport-specimen.webp" target="_blank" rel="noopener" aria-label="Open the full-size passport specimen in a new tab">
+                    <img src="/static/passport-specimen.webp" width="615" height="418" alt="ICAO sample passport for Anna Maria Eriksson, document number L898902C3" />
+                  </a>
                   <svg class="demo__hit" viewBox="0 0 615 418" aria-hidden="true">
                     <path data-field="document_number" data-at="0.19" d="M452 74V62H464 M540 62H552V74 M552 86V98H540 M464 98H452V86" vector-effect="non-scaling-stroke" />
                     <path data-field="name" data-at="0.27" d="M202 108V96H214 M385 96H397V108 M397 118V130H385 M214 130H202V118" vector-effect="non-scaling-stroke" />
@@ -73,7 +76,7 @@
                   <p>mrz.record</p>
                   <pre class="demo__out">{
 <span class="demo__line" data-field="document_number" data-at="0.19">  <span class="tok-key">"document_number"</span>: <span class="demo__match">"L898902C3"</span>,</span>
-<span class="demo__line" data-field="expiry_date" data-at="0.72">  <span class="tok-key">"expiry_date"</span>: <span class="tok-str">"120415"</span>,</span>
+<span class="demo__line" data-field="expiry_date" data-at="0.72">  <span class="tok-key">"expiry_date"</span>: <span class="tok-str">"2012-04-15"</span>,</span>
 <span class="demo__line" data-field="name" data-at="0.27">  <span class="tok-key">"surname"</span>: <span class="tok-str">"ERIKSSON"</span>,</span>
 <span class="demo__line" data-field="name" data-at="0.27">  <span class="tok-key">"given_names"</span>: <span class="tok-str">"ANNA MARIA"</span></span>
 }</pre>
@@ -168,10 +171,10 @@ for (;;) {
       <section class="section" id="outputs" aria-labelledby="outputs-title">
         <div class="container">
           <div class="section-head">
-            <h2 id="outputs-title">What one job returns</h2>
+            <h2 id="outputs-title">Choose the data each job returns</h2>
             <p>
-              Request only the analyses you need. Each returns its own section
-              of the job result.
+              Request analyses independently. Every response keeps each analysis
+              in its own result section, ready to parse and store.
             </p>
           </div>
 
@@ -321,10 +324,10 @@ for (;;) {
       <section class="section section--soft" id="developers" aria-labelledby="developers-title">
         <div class="container">
           <div class="section-head">
-            <h2 id="developers-title">Submit, poll, save</h2>
+            <h2 id="developers-title">From document to structured result</h2>
             <p>
-              Submit an image or PDF, poll until the job finishes, and save
-              the first completed response. No SDK required.
+              Upload an image or PDF, poll the job, then read the completed response.
+              Use the API directly; no SDK is required.
             </p>
           </div>
 
@@ -431,7 +434,8 @@ for (;;) {
                 <li>
                   <strong>Hosted retention</strong>
                   <p>
-                    Results are read once and unread results expire. See the
+                    Results stay readable for 60 seconds after the first read;
+                    unread results expire with the job. See the
                     <a href="/privacy">Privacy Notice</a> for retention and processors.
                   </p>
                 </li>
@@ -459,8 +463,8 @@ for (;;) {
                   <p>When the job finishes, Redis removes the upload and keeps only the result.</p>
                 </li>
                 <li>
-                  <h4>Read the result once</h4>
-                  <p>The first fetch removes the result. If unread, it expires after 15 minutes by default.</p>
+                  <h4>Read and retain the result</h4>
+                  <p>After the first read, results stay readable for 60 seconds. Unread results expire with the job, after 15 minutes by default.</p>
                 </li>
               </ol>
               <p class="app-meta">

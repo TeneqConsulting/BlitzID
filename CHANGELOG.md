@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.9.1] - 2026-12-30
+
+### Changed
+
+- Refined the landing page, dashboard, and Playground with subdued surfaces,
+  readable IBM Plex Sans interface text, IBM Plex Mono code, and direct copy.
+  Self-hosted IBM Plex fonts replace JetBrains Mono; the favicon and share card
+  match the refreshed palette.
+- Enlarged the landing specimen and added a full-resolution view while keeping
+  the demo interactive.
+- Aligned Playground with the dashboard container, added a desktop workbench
+  layout, and replaced the mobile sample carousel with a two-column grid.
+
 ## [0.9.0] - 2026-12-29
 
 ### Changed

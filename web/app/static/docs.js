@@ -35,7 +35,7 @@
         customCss: `
           :root {
             --scalar-font: var(--font-body);
-            --scalar-font-code: var(--font-mono);
+            --scalar-font-code: var(--font-code);
           }
           .light-mode {
             --scalar-color-1: var(--ink);

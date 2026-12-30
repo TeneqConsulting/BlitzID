@@ -76,10 +76,14 @@ licenses; `pip`/`uv` package metadata is the source of truth for those.
 
 ## Website assets
 
-- [JetBrains Mono](https://www.jetbrains.com/lp/mono/) — the bundled
-  `web/app/static/fonts/jetbrains-mono-latin.woff2` is redistributed under
+- [IBM Plex Sans](https://github.com/IBM/plex) — the bundled
+  `web/app/static/fonts/ibm-plex-sans-latin.woff2` is redistributed under
   the SIL Open Font License 1.1; the full text is in
-  [LICENSES/OFL-1.1.txt](LICENSES/OFL-1.1.txt).
+  `web/app/static/fonts/IBM-Plex-Sans-OFL.txt`.
+- [IBM Plex Mono](https://github.com/IBM/plex) — the bundled
+  `web/app/static/fonts/ibm-plex-mono-latin.woff2` is redistributed under
+  the SIL Open Font License 1.1; the full text is in
+  `web/app/static/fonts/IBM-Plex-Mono-OFL.txt`.
 - [Scalar API Reference](https://github.com/scalar/scalar) — the pinned
   standalone bundle is downloaded at image build time and served locally
   under the MIT license; the full text is in

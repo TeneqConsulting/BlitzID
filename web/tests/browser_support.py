@@ -598,10 +598,15 @@ def _landing_layout_metrics(browser: Browser, base: str, width: int) -> dict[str
         const result = document.querySelector('#tab-result');
         const request = document.querySelector('#tab-request');
         const resultBackground = getComputedStyle(result).backgroundColor;
+        const specimen = document.querySelector('.demo__doc-link');
         request.click();
         return {
           innerWidth: window.innerWidth,
           overflow: document.documentElement.scrollWidth - window.innerWidth,
+          bodyFont: getComputedStyle(document.body).fontFamily,
+          jsonFont: getComputedStyle(document.querySelector('.demo__out')).fontFamily,
+          specimenHref: specimen.href,
+          specimenTarget: specimen.target,
           jsonTop: json.top,
           docTop: doc.top,
           labelClipped: label.scrollWidth > label.clientWidth,
@@ -627,6 +632,10 @@ def _expected_pricing_columns(width: int) -> int:
 def _assert_landing_viewport(landing: dict[str, Any], width: int) -> None:
     assert landing["innerWidth"] == width
     assert landing["overflow"] <= 1
+    assert "IBM Plex Sans" in landing["bodyFont"]
+    assert "IBM Plex Mono" in landing["jsonFont"]
+    assert landing["specimenHref"].endswith("/static/passport-specimen.webp")
+    assert landing["specimenTarget"] == "_blank"
     assert not landing["labelClipped"]
     assert landing["selectedTabChangesColor"]
     assert landing["pricingColumns"] == _expected_pricing_columns(width)

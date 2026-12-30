@@ -517,11 +517,15 @@ def test_playground_static_assets_and_phone_css(client: TestClient) -> None:
         "/static/passport-specimen.webp",
         "/static/nl_td1_id_specimen.jpg",
         "/static/nys_driver_license_sample.webp",
+        "/static/fonts/ibm-plex-sans-latin.woff2",
+        "/static/fonts/ibm-plex-mono-latin.woff2",
     ):
         assert client.get(asset).status_code == 200
     css = client.get("/static/app.css").text
     assert "env(safe-area-inset-bottom)" in css
-    assert "scroll-snap-type: x mandatory" in css
+    assert "--font-mono" not in css
+    assert "font-family: var(--font-code);" in css
+    assert "scroll-snap-type: x mandatory" not in css
     coarse_start = css.index("@media (pointer: coarse)")
     coarse_block = css[coarse_start : css.index("}", coarse_start)]
     assert "min-height: 44px" in coarse_block

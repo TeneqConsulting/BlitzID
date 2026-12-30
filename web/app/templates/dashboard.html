@@ -94,14 +94,17 @@
             {% else %}
             <span class="app-heading__avatar app-heading__avatar--initials" aria-hidden="true">{{ (org.name or "?")[:1] | upper }}</span>
             {% endif %}
-            <h1>{{ org.name }}</h1>
+            <div>
+              <h1>{{ org.name }}</h1>
+              <p class="app-heading__description">Manage API access, usage, and billing for this workspace.</p>
+            </div>
           </div>
         </div>
 
         {% set first_key_cta = entitled and not keys %}
         <nav class="dashboard-nav" aria-label="Dashboard sections">
           <a href="#keys">API keys</a>
-          {% if entitled %}<a href="#usage-title">Usage &amp; limits</a>{% endif %}
+          {% if entitled %}<a href="#usage-title">Usage</a>{% endif %}
           <a href="#api-activity">Activity</a>
           <a href="#current-plan">Billing</a>
           <a href="#account">Account</a>
@@ -114,13 +117,13 @@
           {% if alert_at == "keys" %}{% include "_dashboard_alerts.html" %}{% endif %}
           <div>
             <h2 id="first-key-title">Create your first API key</h2>
-            <p class="app-note">Save your key on the next screen. It’s shown only once.</p>
+            <p class="app-note">Create a key to authenticate API requests. You’ll copy it once on the next screen.</p>
           </div>
           <form class="key-create" method="post" action="/dashboard/keys">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
             <label class="app-label" for="key-name">Key name <span class="app-meta">(optional)</span></label>
             <div class="key-create__row">
-              <input class="app-input" id="key-name" name="name" maxlength="100" placeholder="Default" autocomplete="off" />
+              <input class="app-input" id="key-name" name="name" maxlength="100" placeholder="e.g. Production server" autocomplete="off" />
               <button class="button button--primary" type="submit">Create API key</button>
             </div>
           </form>
@@ -131,7 +134,7 @@
           {% if entitled %}
           <section class="app-panel" aria-labelledby="usage-title">
             <div class="app-panel__head">
-              <h2 id="usage-title">Usage &amp; limits</h2>
+              <h2 id="usage-title">Monthly usage</h2>
             </div>
             <div class="usage-split">
               <div>
@@ -318,6 +321,7 @@
               <a href="/docs">API docs</a>
             </div>
           </div>
+          <p class="app-note app-panel__description">Create, rotate, and revoke keys used to authenticate API requests.</p>
           {% if alert_at == "keys" %}{% include "_dashboard_alerts.html" %}{% endif %}
 
           {% if key_to_revoke %}
@@ -351,7 +355,7 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
              <label class="app-label" for="key-name">New key name <span class="app-meta">(optional)</span></label>
             <div class="key-create__row">
-               <input class="app-input" id="key-name" name="name" maxlength="100" placeholder="Default" autocomplete="off" />
+               <input class="app-input" id="key-name" name="name" maxlength="100" placeholder="e.g. Production server" autocomplete="off" />
               <button class="button button--primary" type="submit">Create key</button>
             </div>
           </form>
@@ -396,7 +400,7 @@
             </table>
           </div>
            {% else %}
-           <p class="empty-state">No endpoint requests this month.</p>
+            <p class="empty-state">No metered endpoint usage for {{ month_label }}.</p>
           {% endif %}
         </section>
 
@@ -411,7 +415,7 @@
             <div>
               <h3>{% if activity.collection_start %}No activity in the last {{ window_days }} days{% else %}No data yet{% endif %}</h3>
             </div>
-            <a class="button button--soft" href="/docs">Read the API docs</a>
+            <a class="button button--soft" href="/docs">Open the quickstart</a>
            </div>
            {% else %}
            <dl class="activity-metrics">
@@ -494,7 +498,7 @@
              <p>Rate-limit hits: {{ activity.callouts.rate_limited }}. Space out requests.</p>
              {% endif %}
              {% if activity.callouts.quota_limited %}
-             <p>Quota-limit hits: {{ activity.callouts.quota_limited }}.{% if entitled %} See <a href="#usage-title">Usage &amp; limits</a>.{% endif %}</p>
+             <p>Quota-limit hits: {{ activity.callouts.quota_limited }}.{% if entitled %} See <a href="#usage-title">Monthly usage</a>.{% endif %}</p>
              {% endif %}
            </div>
            {% endif %}

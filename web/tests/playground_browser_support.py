@@ -363,7 +363,7 @@ def _wait_visible(browser: Browser, selector: str, timeout: float = 10.0) -> Non
 
 def _layout_metrics(browser: Browser) -> dict[str, Any]:
     metrics: dict[str, Any] = browser.execute(
-        """
+        r"""
         const sources = document.querySelector('.pg-sources');
         const source = document.querySelector('.pg-source');
         const sticky = document.querySelector('.pg-sticky');
@@ -376,7 +376,8 @@ def _layout_metrics(browser: Browser) -> dict[str, Any]:
           innerWidth: window.innerWidth,
           readyVisible: !ready.hidden,
           sourcesDisplay: getComputedStyle(sources).display,
-          scrollSnapType: getComputedStyle(sources).scrollSnapType,
+          sourceColumnCount: getComputedStyle(sources).gridTemplateColumns
+            .split(/\s+/).filter(Boolean).length,
           sourceMinWidth: getComputedStyle(source).minWidth,
           sourceImageFit: getComputedStyle(
             document.querySelector('.pg-source img')
@@ -410,15 +411,15 @@ def _assert_ready_metrics(metrics: dict[str, Any], width: int) -> None:
 
 
 def _assert_ready_responsiveness(metrics: dict[str, Any], width: int) -> None:
+    expected_columns = 2 if width <= 720 or 901 <= width <= 1100 else 4
+    assert metrics["sourcesDisplay"] == "grid", metrics
+    assert metrics["sourceColumnCount"] == expected_columns, metrics
     if width <= 560:
         assert metrics["stickyDisplay"] != "none", metrics
         assert metrics["stickyFitsViewport"], metrics
-        assert metrics["sourcesDisplay"] == "flex", metrics
-        assert "x" in metrics["scrollSnapType"], metrics
-        assert "mandatory" in metrics["scrollSnapType"], metrics
+        assert metrics["sourceMinWidth"] == "0px", metrics
     else:
         assert metrics["stickyDisplay"] == "none", metrics
-        assert metrics["sourcesDisplay"] == "grid", metrics
 
 
 def _assert_ready_layouts(browser: Browser) -> None:

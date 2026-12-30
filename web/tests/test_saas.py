@@ -433,7 +433,7 @@ def test_dashboard_key_table_usage_accessibility_and_hints(
     token = csrf_token(client)
     initial = client.get("/dashboard").text
     assert "(optional)</span></label>" in initial
-    assert 'placeholder="Default"' in initial
+    assert 'placeholder="e.g. Production server"' in initial
     assert 'for="key-name"' in initial
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
     dashboard = client.get("/dashboard").text
@@ -468,7 +468,7 @@ def test_dashboard_shows_endpoint_usage(
     _activate(app, plan="starter")
     token = csrf_token(client)
     client.post("/dashboard/keys", data={"name": "Prod", "csrf_token": token})
-    assert "No endpoint requests this month." in client.get("/dashboard").text
+    assert "No metered endpoint usage for" in client.get("/dashboard").text
     usage_day = utcnow().date()
     with app.state.db.session_factory() as db:
         key = db.scalars(select(ApiKey)).one()
