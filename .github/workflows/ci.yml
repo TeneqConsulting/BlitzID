@@ -134,7 +134,7 @@ jobs:
           done
           curl -fsS http://127.0.0.1:18081/healthz \
             | jq -e '.status == "ok" and .service == "web" and .version == "ci" and .environment == "production"'
-          curl -fsS http://127.0.0.1:18081/ | grep -q "ID documents <span>to JSON."
+          curl -fsS http://127.0.0.1:18081/ | grep -q "ID documents <span>as structured JSON."
           curl -fsS http://127.0.0.1:18081/docs | grep -q "/static/scalar.js"
           curl -fsS http://127.0.0.1:18081/openapi.json \
             | jq -e '.info.title == "BlitzID API" and (.info.description | contains("Quickstart"))'
