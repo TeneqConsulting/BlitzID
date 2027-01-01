@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -22,6 +23,7 @@ from saas_support import (
 from sqlalchemy import select
 
 from app import auth
+from app.main import create_app
 from app.models import (
     ApiKey,
     Organization,
@@ -54,6 +56,47 @@ def test_first_key_flow_is_primary_and_reveal_keeps_quickstart(
     shown = client.get(response.headers["location"])
     assert shown.status_code == 200
     _assert_reveal_quickstart_text(shown.text)
+
+
+_LOCAL_API_URL = "http://127.0.0.1:17800"
+
+
+def _local_api_app(app: Any) -> Any:
+    local = create_app(replace(app.state.settings, api_public_url=_LOCAL_API_URL))
+    local.state.oauth_providers = app.state.oauth_providers
+    local.state.billing = app.state.billing
+    local.state.key_cache = app.state.key_cache
+    return local
+
+
+def test_reveal_quickstart_uses_the_configured_api_url(
+    app: Any,
+    sign_in: Callable[[TestClient], None],
+    csrf_token: Callable[[TestClient], str],
+) -> None:
+    client = TestClient(_local_api_app(app))
+    sign_in(client)
+    created = client.post(
+        "/dashboard/keys",
+        data={"name": "Local", "csrf_token": csrf_token(client)},
+        follow_redirects=False,
+    )
+    shown = client.get(created.headers["location"])
+    assert shown.status_code == 200
+    _assert_reveal_quickstart_text(shown.text, api_base_url=_LOCAL_API_URL)
+    assert "api.blitzid.io" not in shown.text
+
+
+def test_landing_quickstart_uses_the_configured_api_url(app: Any) -> None:
+    landing = TestClient(_local_api_app(app)).get("/")
+    assert landing.status_code == 200
+    for snippet in (
+        f"BLITZID_API_BASE:-{_LOCAL_API_URL}}}",
+        f'os.environ.get("BLITZID_API_BASE", "{_LOCAL_API_URL}")',
+        f'process.env.BLITZID_API_BASE ?? "{_LOCAL_API_URL}"',
+    ):
+        assert snippet in landing.text
+    assert "api.blitzid.io" not in landing.text
 
 
 def test_paid_plan_intent_survives_oauth_and_waits_for_confirmation(

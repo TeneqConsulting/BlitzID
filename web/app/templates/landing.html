@@ -92,7 +92,7 @@
                     <button type="button" role="tab" id="tab-js" aria-controls="panel-js" aria-selected="false" tabindex="-1">js</button>
                   </div>
                 </div>
-                <pre class="code-block" id="panel-curl" role="tabpanel" aria-labelledby="tab-curl">export BLITZID_API_BASE="${BLITZID_API_BASE:-https://api.blitzid.io}"
+                <pre class="code-block" id="panel-curl" role="tabpanel" aria-labelledby="tab-curl">export BLITZID_API_BASE="${BLITZID_API_BASE:-{{ api_base_url }}}"
 export BLITZID_API_KEY="REPLACE_WITH_YOUR_KEY"
 curl -fsS -X POST "$BLITZID_API_BASE/v1/analyze" \
   -H "Authorization: Bearer $BLITZID_API_KEY" \
@@ -103,7 +103,7 @@ import time
 
 import requests
 
-api_base = os.environ.get("BLITZID_API_BASE", "https://api.blitzid.io")
+api_base = os.environ.get("BLITZID_API_BASE", "{{ api_base_url }}")
 api_key = os.environ["BLITZID_API_KEY"]
 with open("td3_passport_specimen.jpg", "rb") as image:
     submitted = requests.post(
@@ -132,7 +132,7 @@ while True:
 import { writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const apiBase = process.env.BLITZID_API_BASE ?? "https://api.blitzid.io";
+const apiBase = process.env.BLITZID_API_BASE ?? "{{ api_base_url }}";
 const apiKey = process.env.BLITZID_API_KEY;
 if (!apiKey) throw new Error("Set BLITZID_API_KEY");
 

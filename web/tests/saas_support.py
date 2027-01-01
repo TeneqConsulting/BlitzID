@@ -634,15 +634,18 @@ def _assert_first_use_dashboard(dashboard: str) -> None:
         assert f'href="{anchor}"' in dashboard
 
 
-def _assert_reveal_quickstart_text(page: str) -> None:
+def _assert_reveal_quickstart_text(
+    page: str, api_base_url: str = "https://api.blitzid.io"
+) -> None:
     assert "Save this key before leaving this page." in page
     assert "cannot be recovered" in page
     assert "Copy button not working?" in page
     assert "Try the sample ID" in page
     assert "REPLACE_WITH_YOUR_KEY" in page
-    base = "${BLITZID_API_BASE:-https://api.blitzid.io}"
+    base = f"${{BLITZID_API_BASE:-{api_base_url}}}"
     assert f'export BLITZID_API_BASE="{base}"' in page
     assert 'target="_blank"' in page
+    assert "opens in a new tab" not in page
     match = KEY_RE.search(page)
     assert match is not None
     assert page.count(match.group(0)) == 1

@@ -653,6 +653,7 @@ def reveal_key(
         plaintext=payload["plaintext"],
         created_name=payload["name"],
         rotated=bool(payload.get("rotated")),
+        api_base_url=request.app.state.settings.api_public_url.rstrip("/"),
     )
 
 

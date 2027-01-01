@@ -2251,7 +2251,7 @@ samp {
 .activity-days {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  grid-template-rows: auto clamp(75px, 11vw, 124px) auto;
+  grid-template-rows: auto clamp(85px, calc(11vw + 10px), 134px) auto;
   gap: var(--sp-1);
   margin: var(--sp-2) 0 0;
   padding: 0;

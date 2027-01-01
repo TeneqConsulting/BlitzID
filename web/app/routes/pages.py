@@ -23,7 +23,13 @@ router = APIRouter()
 @router.get("/", response_class=HTMLResponse)
 def landing(request: Request) -> HTMLResponse:
     """The one-page marketing site."""
-    return render_page(request, "landing.html", "home", plans=PUBLIC_PLANS)
+    return render_page(
+        request,
+        "landing.html",
+        "home",
+        plans=PUBLIC_PLANS,
+        api_base_url=request.app.state.settings.api_public_url.rstrip("/"),
+    )
 
 
 @router.get("/pricing")
