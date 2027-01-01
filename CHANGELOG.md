@@ -1,3 +1,13 @@
+## [0.9.5] - 2027-01-01
+
+### Changed
+
+- The dashboard's key-created quickstart and the landing page code samples
+  use the API URL configured for the website (`BLITZID_API_PUBLIC_URL`)
+  instead of a hardcoded `https://api.blitzid.io`.
+- The key-created page no longer labels its links "(opens in a new tab)".
+- The dashboard's Daily activity chart is 10px taller.
+
 ## [0.9.4] - 2027-01-01
 
 ### Fixed
