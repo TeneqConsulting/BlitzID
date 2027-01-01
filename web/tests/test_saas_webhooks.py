@@ -129,6 +129,7 @@ def test_webhook_subscription_and_invoice_updates(
     sign_in(client)
     org_id = _org_id(app)
     _activate(app)
+    end = (utcnow() + timedelta(days=7)).replace(microsecond=0)
     subscription = _event(
         "evt_2",
         "customer.subscription.updated",
@@ -137,7 +138,10 @@ def test_webhook_subscription_and_invoice_updates(
             "status": "active",
             "items": {
                 "data": [
-                    {"price": {"id": "price_pro"}, "current_period_end": 1798761600}
+                    {
+                        "price": {"id": "price_pro"},
+                        "current_period_end": end.timestamp(),
+                    }
                 ]
             },
         },
@@ -155,12 +159,12 @@ def test_webhook_subscription_and_invoice_updates(
         assert org is not None and org.plan == "pro"
     dashboard = client.get("/dashboard").text
     assert "$80 / month" in dashboard and "12,500 left" in dashboard
-    assert 'datetime="2027-01-01"' in dashboard
+    assert f'datetime="{end.date().isoformat()}"' in dashboard
 
     app.state.billing.subscriptions["sub_test"] = SubscriptionSnapshot(
         status="past_due",
         price_id="price_pro",
-        current_period_end=datetime(2027, 1, 1, tzinfo=UTC),
+        current_period_end=end,
         customer_id="cus_test",
     )
     failed = _event(
@@ -180,7 +184,7 @@ def test_webhook_subscription_and_invoice_updates(
     app.state.billing.subscriptions["sub_test"] = SubscriptionSnapshot(
         status="active",
         price_id="price_pro",
-        current_period_end=datetime(2027, 1, 1, tzinfo=UTC),
+        current_period_end=end,
         customer_id="cus_test",
     )
     paid = _event(
