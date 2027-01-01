@@ -1,3 +1,10 @@
+## [0.9.4] - 2027-01-01
+
+### Fixed
+
+- The website's Stripe webhook test no longer depends on a fixed calendar
+  date, which broke CI once that date passed.
+
 ## [0.9.3] - 2027-01-01
 
 ### Changed
