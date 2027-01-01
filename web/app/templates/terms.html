@@ -259,7 +259,9 @@
           </p>
           <p>
             <strong>Quotas and rate limits.</strong> Monthly request quotas and
-            per-minute rate limits are enforced per organization. Requests
+            per-minute rate limits are enforced per organization. Job status
+            polling does not count toward the per-minute rate limit; poll no
+            faster than the `poll_after_ms` delay the API returns. Requests
             over the per-minute limit or the monthly quota are rejected and
             are not billed. Successful metered requests count toward the
             monthly quota; requests rejected by validation, rate limits, or

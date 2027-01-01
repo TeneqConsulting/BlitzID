@@ -265,10 +265,12 @@ def test_job_polling_is_free_and_unrecorded(auth_client: TestClient) -> None:
     assert response.status_code in {200, 404, 410}
     assert fake.recorded == []
     assert fake.charge_flags == [False]
+    assert fake.rate_flags == [False]
 
     auth_client.post("/v1/liveness/challenge", headers={"Authorization": VALID_KEY})
     assert len(fake.recorded) == 1
     assert fake.charge_flags == [False, True]
+    assert fake.rate_flags == [False, True]
 
 
 def test_key_record_without_an_organization_fails_closed(

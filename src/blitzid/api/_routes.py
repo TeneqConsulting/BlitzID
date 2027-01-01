@@ -24,7 +24,7 @@ HEALTH_ROUTE = f"{API_PREFIX}/health"
 
 #: Job polls and health checks are excluded from activity metrics.
 ANALYTICS_EXCLUDED_ROUTES = frozenset({JOB_ROUTE, HEALTH_ROUTE})
-#: Job polls consume no quota or usage but stay rate limited.
+#: Job polls consume no quota, usage, or per-minute rate budget.
 UNMETERED_ENDPOINTS = frozenset({JOB_ROUTE})
 
 

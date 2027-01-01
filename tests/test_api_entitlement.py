@@ -18,10 +18,10 @@ from blitzid.api._auth import SaasError
 from blitzid.api._entitlement import PLAN_LIMITS, entitled
 
 
-def test_job_polls_share_the_organization_rate_budget(
+def test_job_polls_skip_quota_and_rate_budgets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Unmetered job polling consumes the shared org per-minute budget."""
+    """Unmetered job polling consumes neither quota nor rate budget."""
     resolver = object.__new__(_auth.PostgresApiAuth)
     resolver._redis = fakeredis.FakeRedis(decode_responses=True)
     resolver._lookup_limit_per_minute = 1200
@@ -29,13 +29,13 @@ def test_job_polls_share_the_organization_rate_budget(
     monkeypatch.setattr(resolver, "_lookup", lambda _prefix: record)
     resolver._replace_known_prefixes(["abcdefgh"])
     key = "Bearer blz_live_abcdefgh." + "s" * 43
-    for _ in range(PLAN_LIMITS["free"][1] or 0):
-        result = resolver.authenticate_and_enforce(key, charge_quota=False)
+    for _ in range((PLAN_LIMITS["free"][1] or 0) + 1):
+        result = resolver.authenticate_and_enforce(
+            key, charge_quota=False, charge_rate=False
+        )
         assert result is not None
-    with pytest.raises(SaasError) as exc:
-        resolver.authenticate_and_enforce(key, charge_quota=False)
-    assert exc.value.code == "rate_limited"
     assert not resolver._redis.keys("quota:*")
+    assert not resolver._redis.keys("rl:*")
 
 
 def test_scheduled_cancellation_falls_back_to_free_at_the_period_end() -> None:

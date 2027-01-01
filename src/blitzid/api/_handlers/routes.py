@@ -109,7 +109,8 @@ def _register_routes(app: FastAPI) -> None:
             "- `forensics`: advisory clues of editing (not proof).\n\n"
             "Returns `202` with `job_id` and `status_path`. Poll that path "
             "(`GET /v1/jobs/{job_id}`) until `status` is `done` or `failed`, "
-            "waiting at least `poll_after_ms` between polls.\n\n"
+            "waiting at least `poll_after_ms` between polls. Polls do not "
+            "consume quota or the per-minute rate limit.\n\n"
             "When done, the response contains one named block per requested "
             'type. A block is either a result (`status: "ok"`) or an error '
             '(`status: "error"` with `code` and `message`). A failed block '
@@ -207,7 +208,8 @@ def _register_routes(app: FastAPI) -> None:
             "read. Retrying in that window returns the same result; after it "
             "expires, this endpoint returns `410`. Unknown job ids return "
             "`404`. With API-key authentication, jobs from another "
-            "organization also return `404` without consuming the result."
+            "organization also return `404` without consuming the result. "
+            "Polls do not consume quota or the per-minute rate limit."
         ),
         responses={
             **_AUTH_RESPONSES,

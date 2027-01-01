@@ -71,9 +71,10 @@ variable to your app's origin.
    and an absolute `Location` header pointing to the same status URL. Poll
    `GET <status_path>` with the same `Authorization` header, waiting at least
    `poll_after_ms` between polls.
-3. While `status` is `queued` or `running`, poll again. When `status` is
-   `done`, the response contains one named block per requested type, plus
-   `input`, `processing_time_ms`, and `expires_at`. When `status` is `failed`,
+3. While `status` is `queued` or `running`, poll again. Polls consume no
+   quota or per-minute rate budget. When `status` is `done`, the response
+   contains one named block per requested type, plus `input`,
+   `processing_time_ms`, and `expires_at`. When `status` is `failed`,
    read `error.code` and `error.message`.
 4. For an image upload, result blocks are top-level fields such as `mrz` or
    `face`. For a PDF, blocks are inside `pages`, one object per page with a

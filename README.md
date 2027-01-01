@@ -609,10 +609,10 @@ behind their own auth proxy or a trusted network boundary. Hosted deployments
 set `BLITZID_API_AUTH_REQUIRED=1` and `BLITZID_SAAS_DATABASE_URL`, which enables
 Bearer keys, plan checks, rate limits, and monthly quotas; the website's
 dashboard creates and rotates those keys. Job status polling
-(`GET /v1/jobs/{id}`) is free: it consumes no quota and is not recorded
-as usage. Successful metered requests consume quota and are recorded as
-usage after the response; validation errors, server errors, and
-limit rejections are not counted.
+(`GET /v1/jobs/{id}`) is free: it consumes no quota or per-minute rate
+budget and is not recorded as usage. Successful metered requests consume
+quota and are recorded as usage after the response; validation errors,
+server errors, and limit rejections are not counted.
 
 Browser-direct API access is opt-in per origin through
 `BLITZID_API_CORS_ORIGINS`: only the configured origins receive CORS

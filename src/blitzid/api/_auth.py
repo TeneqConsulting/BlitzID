@@ -247,8 +247,9 @@ class PostgresApiAuth:
                 quota check. Usage (and the counter increment) is recorded
                 only after a successful metered response.
             charge_rate: Whether the request counts against the per-minute
-                rate limit. Health detail checks pass False so monitoring
-                does not consume a key's rate budget.
+                rate limit. Health detail checks and unmetered job polls pass
+                False so monitoring and polling do not consume a key's rate
+                budget.
 
         Returns:
             The cached key record, request time, and an optional quota
@@ -741,7 +742,9 @@ def require_api_key(request: Request) -> str | None:
     endpoint = getattr(route, "path", "")
     metered = endpoint not in UNMETERED_ENDPOINTS
     usage = resolver.authenticate_and_enforce(
-        request.headers.get("authorization"), charge_quota=metered
+        request.headers.get("authorization"),
+        charge_quota=metered,
+        charge_rate=metered,
     )
     if usage is None:
         raise SaasError(

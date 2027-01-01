@@ -237,7 +237,8 @@ Every failed request returns one envelope:
 - `422 validation_error` — a request field is missing or invalid.
 - `422 no_face` — no usable face was found in a photo or frame.
 - `429 rate_limited` or `429 auth_rate_limited` — slow down and wait for
-  `Retry-After`.
+  `Retry-After`. Job polls (`GET /v1/jobs/{job_id}`) do not count toward the
+  per-minute limit and never return `429 rate_limited`.
 - `429 quota_exceeded` — the monthly quota is used up; wait for the reset or
   upgrade.
 - `503` — the service is temporarily unavailable (for example

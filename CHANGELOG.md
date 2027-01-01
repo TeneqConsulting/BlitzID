@@ -1,3 +1,13 @@
+## [0.9.3] - 2027-01-01
+
+### Changed
+
+- `GET /v1/jobs/{job_id}` no longer counts toward the per-minute rate limit.
+  Job polling consumes no quota, usage, or rate budget; wait at least
+  `poll_after_ms` between polls. Metered requests are rate limited as before.
+- Documented the polling exemption in the README, integration guide, API
+  reference, `llms.txt`, and the Terms of Service.
+
 ## [0.9.2] - 2026-12-30
 
 ### Changed

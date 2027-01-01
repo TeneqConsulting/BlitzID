@@ -72,7 +72,9 @@ jq . result.json
 
 `POST /v1/analyze` returns `202` with `status_path` (relative to the API
 origin), an absolute `Location` header for the same status URL, and
-`poll_after_ms`; wait at least `poll_after_ms` between polls. Finished
+`poll_after_ms`; wait at least `poll_after_ms` between polls. Polling
+consumes no quota or per-minute rate budget and is not recorded as usage.
+Finished
 results stay readable for a 60-second grace window after the first read, so
 retries are idempotent; after the window later reads return `410 result_expired`.
 Check each section's `status` even if the job is `done`.
@@ -491,7 +493,7 @@ values come back normalized enough to compare directly.
 | `415` | PDF upload (`unsupported_media_type`) | Ask for a photo | "Take a photo instead of a file" |
 | `410` / `404` | Result expired after the read grace window (`result_expired`), or unknown id | Store results during the grace window; check `expires_at` | (internal) |
 | `410 challenge_expired` | Liveness challenge unknown, expired, or replayed | Request a fresh challenge | "Let's try that motion again" |
-| `429 rate_limited` + `Retry-After` | Per-minute rate limit | Retry after `Retry-After` | "One moment, please try again" |
+| `429 rate_limited` + `Retry-After` | Per-minute rate limit on metered requests; job polls are exempt | Retry after `Retry-After` | "One moment, please try again" |
 | `429 auth_rate_limited` | Too many invalid credentials | Check the key and honor `Retry-After` | "One moment, please try again" |
 | `429 quota_exceeded` | Monthly plan quota used | Wait for the budget reset or raise the plan limit; do not hot-loop | "Your monthly limit is reached" |
 | `503` | Queue, store, model, or enforcement backend unavailable (`queue_full`, `store_unavailable`, `model_error`, `auth_unavailable`) | Retry with backoff and honor `Retry-After` when present | "One moment, please try again" |
